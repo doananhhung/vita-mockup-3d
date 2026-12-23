@@ -9,6 +9,7 @@ import {
   renderContactSheet,
   renderPreview,
   renderVideo,
+  runBenchmark,
   validateScene,
 } from "./index.js";
 
@@ -108,9 +109,33 @@ async function main(): Promise<void> {
       console.log(JSON.stringify(res, null, 2));
       return;
     }
+    case "bench": {
+      const durationRaw = parseFlag(rest, "--duration");
+      const fpsRaw = parseFlag(rest, "--fps");
+      const widthRaw = parseFlag(rest, "--width");
+      const heightRaw = parseFlag(rest, "--height");
+      const clipA = parseFlag(rest, "--clip-a");
+      const clipB = parseFlag(rest, "--clip-b");
+      const workDir = parseFlag(rest, "--out-dir");
+      const keepArtifacts = rest.includes("--keep") || workDir !== undefined;
+      const anisoAb = rest.includes("--aniso-ab");
+      const res = await runBenchmark({
+        ...(durationRaw !== undefined ? { durationSec: Number(durationRaw) } : {}),
+        ...(fpsRaw !== undefined ? { fps: Number(fpsRaw) } : {}),
+        ...(widthRaw !== undefined ? { width: Number(widthRaw) } : {}),
+        ...(heightRaw !== undefined ? { height: Number(heightRaw) } : {}),
+        ...(clipA !== undefined ? { clipAPath: clipA } : {}),
+        ...(clipB !== undefined ? { clipBPath: clipB } : {}),
+        ...(workDir !== undefined ? { workDir } : {}),
+        keepArtifacts,
+        anisoAb,
+      });
+      console.log(JSON.stringify(res, null, 2));
+      return;
+    }
     default:
       console.error(
-        "Commands: preflight | devices | inspect <file> | validate <scene.json> | preview --scene <f> --out <png> | contact-sheet --scene <f> --out <png> | render --scene <f> --out <mp4>",
+        "Commands: preflight | devices | inspect <file> | validate <scene.json> | preview --scene <f> --out <png> | contact-sheet --scene <f> --out <png> | render --scene <f> --out <mp4> | bench [--duration 2] [--aniso-ab] [--out-dir <dir>]",
       );
       process.exitCode = 1;
   }

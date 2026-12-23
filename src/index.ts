@@ -32,3 +32,10 @@ export {
   type RenderVideoOptions,
   type RenderVideoResult,
 } from "./renderer.js";
+export {
+  runBenchmark,
+  type BenchmarkAnisoAbMetrics,
+  type BenchmarkRunMetrics,
+  type RunBenchmarkOptions,
+  type RunBenchmarkResult,
+} from "./bench.js";

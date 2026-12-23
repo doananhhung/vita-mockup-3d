@@ -15,6 +15,22 @@ CPU-only 3D device mockup video renderer built in Rust (compiled to WebAssembly 
 - `ffmpeg` and `ffprobe` available in `PATH` (FFmpeg 5.1+ with `-fps_mode cfr`).
 - No GPU, Chromium, or C/C++/Rust toolchain required at runtime.
 
+## Installation
+
+Standard registry or local tarball install:
+
+```bash
+npm install vita-mockup-3d
+```
+
+In restricted sandboxes where `npm install https://...tgz` is blocked with `EALLOWREMOTE` (such as Vita Dream Sandbox), download the release tarball first and install from the local file:
+
+```bash
+curl -fsSL -o vita-mockup-3d.tgz https://github.com/doananhhung/vita-mockup-3d/releases/download/v1.0.1/vita-mockup-3d-1.0.1.tgz
+npm install ./vita-mockup-3d.tgz
+rm -f ./vita-mockup-3d.tgz
+```
+
 ## CLI Quick Start
 
 ```bash
@@ -38,7 +54,12 @@ npx vita-mockup-3d preview --scene ./scene.v1.json --out ./preview.png --progres
 
 # 7. Render the final H.264 MP4 video
 npx vita-mockup-3d render --scene ./scene.v1.json --out ./mockup.mp4
+
+# 8. Run a fast single-command benchmark (1 Cold + 1 Warm Disk pair, auto-cleaned)
+npx vita-mockup-3d bench --duration 2
 ```
+
+Pass `--duration 5` to match the full 150-frame GS-1 benchmark, `--aniso-ab` to also measure steep-yaw Aniso 8x vs Bilinear 1x previews, and `--out-dir <dir>` to retain generated outputs.
 
 ## Programmatic API
 
@@ -50,6 +71,7 @@ import {
   renderContactSheet,
   renderPreview,
   renderVideo,
+  runBenchmark,
 } from "vita-mockup-3d";
 
 const check = await preflight();
@@ -92,18 +114,20 @@ Every quality, concurrency, and cache limit is configurable via `runtime` option
 | :--- | :--- | :--- |
 | `VITA_MSAA_SAMPLES` | `4` | Pass 1 MSAA samples (`4` for 4x RGSS MSAA, `1` for fast draft). |
 | `VITA_ANISO_MAX_TAPS` | `8` | Maximum anisotropic taps in Pass 2 (`1` disables anisotropy for A/B tests). |
-| `VITA_TILE_SIZE` | `32` | Rasterizer tile size in pixels (`8`-`128`). |
+| `VITA_TILE_SIZE` | `32` | Rasterizer tile size in pixels (`8` to `128`). |
 | `VITA_WORKER_COUNT` | `min(cpus, 8)` | Worker threads used for parallel Pass 1 rendering. |
 | `VITA_GLASS_REFLECTION` | `0.04` | Default optical clear-glass reflection intensity over the screen. |
+| `VITA_CACHE_DIR` | `<cwd>/.cache/vita-mockup-3d` | Directory for compressed Pass 1 disk cache (stored outside `node_modules`). |
 | `VITA_MAX_CACHE_RAM_BYTES` | `536870912` | Max bytes kept in Pass 1 RAM LRU cache (`512 MiB`). |
 | `VITA_MAX_CACHE_DISK_BYTES` | `402653184` | Max bytes kept in Pass 1 disk cache (`384 MiB`). |
 | `VITA_MIN_SCREEN_PX` | `320` | Projected screen width threshold for readability warnings. |
 | `VITA_VIDEO_CRF` | `20` | H.264 x264 CRF quality factor. |
 | `VITA_VIDEO_PRESET` | `veryfast` | H.264 x264 encoding preset. |
 
-## Bundled Assets & Licenses
+## Bundled Assets, Benchmarks & Licenses
 
-- Default v1 device: `iphone-15-pro-max` in calibrated **Black Titanium (black finish only)**; multi-color presets are intentionally excluded from v1 until per-color PBR calibration is completed.
+- Default v1 device: `iphone-15-pro-max` in calibrated **Black Titanium (black finish only)**. Multi-color presets are intentionally excluded from v1 until per-color PBR calibration is completed.
+- Recorded Linux ARM64 2-vCPU benchmark vs Chromium Three.js and Remotion: [BENCHMARK_ARM64.md](./BENCHMARK_ARM64.md).
+- AI Agent operational playbook: [AGENT_GUIDE.md](./AGENT_GUIDE.md).
 - Package code (`src/`, `bindings/`, `core/`): MIT License ([LICENSE](./LICENSE)).
 - Bundled 3D device model (`assets/models/iphone-15-pro-max.glb`): CC BY 4.0 ([CREDITS.md](./CREDITS.md)).
-- AI Agent operational playbook: [AGENT_GUIDE.md](./AGENT_GUIDE.md).

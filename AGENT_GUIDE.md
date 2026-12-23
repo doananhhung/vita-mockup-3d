@@ -2,6 +2,18 @@
 
 Follow this workflow when generating 3D device mockup videos or transparent stills inside a CPU-only sandbox.
 
+## 0. Sandbox Installation (`EALLOWREMOTE` Note)
+
+If `npm install https://...tgz` fails with `EALLOWREMOTE`, download the release tarball locally first and install from disk:
+
+```bash
+curl -fsSL -o vita-mockup-3d.tgz https://github.com/doananhhung/vita-mockup-3d/releases/download/v1.0.1/vita-mockup-3d-1.0.1.tgz
+npm install ./vita-mockup-3d.tgz
+rm -f ./vita-mockup-3d.tgz
+```
+
+Pass 1 disk cache defaults to `<cwd>/.cache/vita-mockup-3d` (override with `VITA_CACHE_DIR`), keeping `node_modules/vita-mockup-3d` clean at ~11.6 MB.
+
 ## 1. Standard 5-Step Workflow
 
 1. **Preflight once per session:** Run `npx vita-mockup-3d preflight` and `npx vita-mockup-3d devices` to verify WASM SIMD, FFmpeg, bundled `deviceId`s, and `envPreset`s.
@@ -17,9 +29,9 @@ Follow this workflow when generating 3D device mockup videos or transparent stil
 | `deviceId` | `"iphone-15-pro-max"` | Default flagship smartphone (Black Titanium, 2.5D bevel, clear screen glass). |
 | `materialMode` | `"realistic"` (v1 only) | v1 is calibrated exclusively for Black Titanium (black finish). Do not attempt to recolor the body in v1. |
 | `lighting.envPreset` | `"studio"` | Dark or navy gradient backgrounds; pairs with soft spotlight pool (`spotIntensity: 0.32`). |
-| `lighting.envPreset` | `"studio_bright"` | White/light backgrounds (`spotIntensity: 0.10`) while keeping Black Titanium surfaces clean and readable. |
+| `lighting.envPreset` | `"studio_bright"` | White or light backgrounds (`spotIntensity: 0.10`) while keeping Black Titanium surfaces clean and readable. |
 | `shadow.mode` | `"floating"` or `"floor"` | `"floating"` for hovering shots; `"floor"` for grounded 360 turntable with real shadow catcher. |
-| `glassReflectionIntensity` | `0.035` to `0.05` | Optical clear-glass gleam when tilted while keeping OLED blacks unwashed straight-on. |
+| `glassReflectionIntensity` | `0.035` to `0.05` | Optical clear-glass gleam when tilted while keeping OLED blacks deep across all yaw angles. |
 
 ## 3. Fast Iteration Rules (Pass 1 Cache Reuse)
 
@@ -28,7 +40,19 @@ Pass 1 caches 3D body renders by a 7-factor hash (`model`, `materialMode`, `reso
 - **Zero Pass 1 re-render (instant clip/background swap):** Changing `screenClip`, `background`, or `glassReflectionIntensity` reuses 100% of cached Pass 1 frames.
 - **Triggers Pass 1 re-render:** Changing `deviceId`, `resolution`, `motion`, `lighting`, or `shadow` creates a new cache bucket automatically.
 
-## 4. Minimal Multi-Beat `scene.v1.json` Template
+## 4. Fast Regression Benchmark (`bench`)
+
+When checking performance in a sandbox, avoid authoring multi-step Chromium/Remotion harnesses from scratch. Compare directly against the recorded ARM64 baseline in [BENCHMARK_ARM64.md](./BENCHMARK_ARM64.md) using the single-command built-in benchmark:
+
+```bash
+# Fast 2-second (60-frame) Cold + Warm Disk check (~1 min on 2-vCPU ARM64)
+npx vita-mockup-3d bench --duration 2
+
+# Full 5-second (150-frame) GS-1 match + steep-yaw Aniso 8x/1x preview timing
+npx vita-mockup-3d bench --duration 5 --aniso-ab
+```
+
+## 5. Minimal Multi-Beat `scene.v1.json` Template
 
 ```json
 {

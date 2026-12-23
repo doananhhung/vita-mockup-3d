@@ -785,7 +785,7 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
   const wasm = loadWasmBindings();
   const { modelPath, hdrPath, glbBytes, hdrBytes, meta } = await loadDeviceAssets(scene);
 
-  const cacheDir = options.cacheDir ?? path.join(PACKAGE_ROOT, ".cache", "pass1");
+  const cacheDir = options.cacheDir ?? runtime.cacheDir;
   const cache =
     options.cache ?? new Pass1Cache(cacheDir, runtime.maxCacheRamBytes, runtime.maxCacheDiskBytes);
 

@@ -346,8 +346,9 @@ fn render_tile_pass1(
 /// Computes unscaled Fresnel specular reflection of the environment on clear optical screen glass.
 ///
 /// Uses LOD 0 (`roughness = 0.0`) for razor-sharp clear-glass reflections (never frosted/blurry),
-/// physical dielectric Schlick Fresnel (`F0 = 0.04`), and subtracts dark studio negative-fill
-/// ambient (`<= 0.14`) so OLED blacks never turn milky or hazy at straight-on angles.
+/// physical dielectric Schlick Fresnel (`F0 = 0.04`), and subtracts broad studio ambient fill
+/// panels (`<= 1.20`) so OLED blacks stay deep black even at steep grazing angles (`60-70 deg`),
+/// while crisp reflections from slim linear studio light tubes (`1.45-3.80`) still gleam cleanly.
 fn shade_screen_glass_spec(frame: &Frame, t: &ScreenTri, at: Vec2) -> Vec3 {
     let b = t.perspective_bary(at.x, at.y);
     let s = frame.streams;
@@ -368,11 +369,13 @@ fn shade_screen_glass_spec(frame: &Frame, t: &ScreenTri, at: Vec2) -> Vec3 {
     let draw = &frame.draws[t.draw as usize];
     // Sample LOD 0 (mirror-sharp clear glass, zero mipmap blur).
     let env = frame.shade.env_radiance(refl, 0.0) * draw.material.env_intensity;
-    // Suppress dark studio ambient walls so only crisp studio softboxes reflect onto clear glass.
-    const STUDIO_BLACK_FLOOR: f32 = 0.14;
+    // Suppress dark studio walls and broad ambient fill panels (<= 1.18 in studio & studio_bright)
+    // so only slim linear studio light tubes reflect onto clear OLED screen glass.
+    const STUDIO_BLACK_FLOOR: f32 = 1.20;
     let env_highlights = (env - Vec3::splat(STUDIO_BLACK_FLOOR)).max(Vec3::ZERO);
-    // Pre-gain by 6.0x to utilize full 8-bit glass_spec quantization range without banding.
-    (env_highlights * (fresnel * 6.0)).max(Vec3::ZERO)
+    // Pre-gain by 3.0x (calibrated for anti-reflective Ceramic Shield sheen without washing out
+    // dark OLED UIs even when a slim studio tube reflects directly across the screen at ~64 deg).
+    (env_highlights * (fresnel * 3.0)).max(Vec3::ZERO)
 }
 
 /// Whether the barycentrics `l` are in the triangle, edges included.

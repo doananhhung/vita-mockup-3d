@@ -1,4 +1,5 @@
 import os from "node:os";
+import path from "node:path";
 
 /**
  * Central configurable runtime parameters for Vita Mockup 3D.
@@ -19,6 +20,8 @@ export interface RuntimeConfig {
   workerCount: number;
   /** Default Fresnel glass reflection intensity on the screen (`0.04` default). */
   glassReflectionIntensity: number;
+  /** Directory used for compressed Pass 1 disk cache (`VITA_CACHE_DIR` or `<cwd>/.cache/vita-mockup-3d`). */
+  cacheDir: string;
   /** Maximum bytes kept in Pass 1 in-memory LRU cache (`512 MiB` default). */
   maxCacheRamBytes: number;
   /** Maximum bytes kept in Pass 1 disk cache (`384 MiB` default). */
@@ -63,6 +66,9 @@ export function resolveRuntimeConfig(overrides?: Partial<RuntimeConfig>): Runtim
     workerCount: Math.max(1, Math.round(workerRaw)),
     glassReflectionIntensity:
       overrides?.glassReflectionIntensity ?? readEnvNumber("VITA_GLASS_REFLECTION", 0.04),
+    cacheDir:
+      overrides?.cacheDir ??
+      (process.env.VITA_CACHE_DIR?.trim() || path.join(process.cwd(), ".cache", "vita-mockup-3d")),
     maxCacheRamBytes:
       overrides?.maxCacheRamBytes ??
       Math.round(readEnvNumber("VITA_MAX_CACHE_RAM_BYTES", 512 * 1024 * 1024)),
