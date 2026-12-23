@@ -1,0 +1,109 @@
+# vita-mockup-3d
+
+CPU-only 3D device mockup video renderer built in Rust (compiled to WebAssembly SIMD `v128`) and TypeScript for GPU-free sandboxes such as Vita Dream (Linux ARM64, 2 vCPU).
+
+## Core Architecture
+
+`vita-mockup-3d` splits rendering into two passes so screen video swaps and background edits avoid re-rendering 3D geometry:
+
+1. **Pass 1 (3D Body & Projection, Cached):** Rasterizes the device body, 2.5D curved glass bevel, shadows, exact 4x RGSS MSAA screen coverage mask, unscaled clear-glass Fresnel reflections, and exact planar 3x3 screen homography. Outputs are cropped to a tight bounding box and stored deflate-compressed (`VP1C` v2) in RAM LRU and disk cache under a 7-factor SHA-256 key.
+2. **Pass 2 (Linear Screen Composite & Encode):** Samples the screen video frame in linear light using clamped anisotropic filtering via the analytical homography Jacobian, adds optical clear-glass reflection, bypasses ACES tone mapping on UI pixels so brand hex colors stay exact, composites over `transparent`, `solid`, or `linear_gradient` backgrounds, and pipes raw RGB24 frames directly into FFmpeg (`libx264 yuv420p +faststart` + AAC audio).
+
+## Requirements
+
+- Node.js `>= 20.0.0` with WebAssembly SIMD support.
+- `ffmpeg` and `ffprobe` available in `PATH` (FFmpeg 5.1+ with `-fps_mode cfr`).
+- No GPU, Chromium, or C/C++/Rust toolchain required at runtime.
+
+## CLI Quick Start
+
+```bash
+# 1. Verify runtime, WASM SIMD, FFmpeg, models, and HDRI presets
+npx vita-mockup-3d preflight
+
+# 2. List bundled devices and environment lighting presets
+npx vita-mockup-3d devices
+
+# 3. Inspect a screen recording (resolution, VFR detection, audio)
+npx vita-mockup-3d inspect ./recording.mp4
+
+# 4. Validate a scene JSON file
+npx vita-mockup-3d validate ./scene.v1.json
+
+# 5. Render a fast 3x3 contact sheet to review motion and framing
+npx vita-mockup-3d contact-sheet --scene ./scene.v1.json --out ./sheet.png
+
+# 6. Render a single preview PNG (transparent by default)
+npx vita-mockup-3d preview --scene ./scene.v1.json --out ./preview.png --progress 0.5 --transparent true
+
+# 7. Render the final H.264 MP4 video
+npx vita-mockup-3d render --scene ./scene.v1.json --out ./mockup.mp4
+```
+
+## Programmatic API
+
+```ts
+import {
+  listDevices,
+  listEnvPresets,
+  preflight,
+  renderContactSheet,
+  renderPreview,
+  renderVideo,
+} from "vita-mockup-3d";
+
+const check = await preflight();
+if (!check.ok) throw new Error(check.errors.join("; "));
+
+const sheet = await renderContactSheet({
+  scene: {
+    schemaVersion: "1.0",
+    deviceId: "iphone-15-pro-max",
+    materialMode: "realistic",
+    resolution: { width: 1080, height: 1920 },
+    fps: 30,
+    durationSec: 5,
+    motion: { archetype: "hero_reveal", yawStartDeg: -24, yawEndDeg: 18 },
+    lighting: { envPreset: "studio" },
+    shadow: { mode: "floating", opacity: 0.52 },
+    background: { type: "linear_gradient", topRgb: [10, 14, 24], bottomRgb: [26, 34, 52] },
+    screenClip: { path: "./recording.mp4", keepAudio: true },
+  },
+  outputPath: "./out/sheet.png",
+});
+
+const result = await renderVideo({
+  scene: {
+    schemaVersion: "1.0",
+    deviceId: "iphone-15-pro-max",
+    durationSec: 5,
+    motion: { archetype: "hero_reveal" },
+    screenClip: { path: "./recording.mp4", keepAudio: true },
+  },
+  outputPath: "./out/mockup.mp4",
+});
+```
+
+## Runtime Configuration (`VITA_*` Env Vars)
+
+Every quality, concurrency, and cache limit is configurable via `runtime` options or environment variables:
+
+| Env Variable | Default | Purpose |
+| :--- | :--- | :--- |
+| `VITA_MSAA_SAMPLES` | `4` | Pass 1 MSAA samples (`4` for 4x RGSS MSAA, `1` for fast draft). |
+| `VITA_ANISO_MAX_TAPS` | `8` | Maximum anisotropic taps in Pass 2 (`1` disables anisotropy for A/B tests). |
+| `VITA_TILE_SIZE` | `32` | Rasterizer tile size in pixels (`8`-`128`). |
+| `VITA_WORKER_COUNT` | `min(cpus, 8)` | Worker threads used for parallel Pass 1 rendering. |
+| `VITA_GLASS_REFLECTION` | `0.04` | Default optical clear-glass reflection intensity over the screen. |
+| `VITA_MAX_CACHE_RAM_BYTES` | `536870912` | Max bytes kept in Pass 1 RAM LRU cache (`512 MiB`). |
+| `VITA_MAX_CACHE_DISK_BYTES` | `402653184` | Max bytes kept in Pass 1 disk cache (`384 MiB`). |
+| `VITA_MIN_SCREEN_PX` | `320` | Projected screen width threshold for readability warnings. |
+| `VITA_VIDEO_CRF` | `20` | H.264 x264 CRF quality factor. |
+| `VITA_VIDEO_PRESET` | `veryfast` | H.264 x264 encoding preset. |
+
+## Bundled Assets & Licenses
+
+- Default v1 device: `iphone-15-pro-max` in calibrated **Black Titanium (black finish only)**; multi-color presets are intentionally excluded from v1 until per-color PBR calibration is completed.
+- Package code (`src/`, `bindings/`, `core/`): MIT License ([LICENSE](./LICENSE)).
+- Bundled 3D device model (`assets/models/iphone-15-pro-max.glb`): CC BY 4.0 ([CREDITS.md](./CREDITS.md)).
+- AI Agent operational playbook: [AGENT_GUIDE.md](./AGENT_GUIDE.md).

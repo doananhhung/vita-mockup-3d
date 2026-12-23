@@ -1,0 +1,363 @@
+use std::sync::{Arc, OnceLock};
+
+use glam::{Vec2, Vec4};
+
+use crate::Rgb;
+use crate::color::{linear_to_srgb, srgb_to_linear};
+
+/// An RGBA8 image that materials sample. Sampling supports trilinear mipmaps and
+/// anisotropic filtering in linear light. Clones share the mipmap levels.
+#[derive(Clone)]
+pub struct Texture {
+    pub width: u32,
+    pub height: u32,
+    levels: Arc<Vec<Level>>,
+    /// True for color data (sRGB decoded to linear on sample). False for linear maps.
+    pub srgb: bool,
+    /// UV scale applied before sampling: `uv * repeat + offset`.
+    pub repeat: Vec2,
+    /// UV offset applied before sampling, after `repeat`.
+    pub offset: Vec2,
+}
+
+#[derive(Clone)]
+struct Level {
+    width: u32,
+    height: u32,
+    data: Vec<[u8; 4]>,
+}
+
+impl std::fmt::Debug for Texture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Texture")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("srgb", &self.srgb)
+            .field("levels", &self.levels.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Texture {
+    /// Makes a texture from tightly packed rows of straight (not premultiplied) RGBA8.
+    pub fn from_rgba8(width: u32, height: u32, rgba: &[u8], srgb: bool) -> Self {
+        let (width, height) = (width.max(1), height.max(1));
+        let mut data = rgba.as_chunks::<4>().0.to_vec();
+        data.resize((width * height) as usize, [0; 4]);
+        Self::from_level(
+            Level {
+                width,
+                height,
+                data,
+            },
+            srgb,
+        )
+    }
+
+    /// Makes a texture from tightly packed rows of RGB8 (alpha = 255).
+    pub fn from_rgb8(width: u32, height: u32, rgb: &[u8], srgb: bool) -> Self {
+        Self::from_rgb8_with_max_levels(width, height, rgb, srgb, usize::MAX)
+    }
+
+    /// Makes a texture from tightly packed rows of RGB8 (alpha = 255) with a capped mipmap depth.
+    ///
+    /// Used by Pass 2 per-frame video compositing where capping mipmaps to ~5 levels avoids
+    /// building unused tiny levels while preserving full anisotropic quality down to 16x minification.
+    pub fn from_rgb8_with_max_levels(
+        width: u32,
+        height: u32,
+        rgb: &[u8],
+        srgb: bool,
+        max_levels: usize,
+    ) -> Self {
+        let (width, height) = (width.max(1), height.max(1));
+        let pixel_count = (width * height) as usize;
+        let mut data = Vec::with_capacity(pixel_count);
+        for chunk in rgb.chunks_exact(3).take(pixel_count) {
+            data.push([chunk[0], chunk[1], chunk[2], 255]);
+        }
+        data.resize(pixel_count, [0, 0, 0, 255]);
+        Self::from_level_limited(
+            Level {
+                width,
+                height,
+                data,
+            },
+            srgb,
+            max_levels.max(1),
+        )
+    }
+
+    /// Decodes a PNG, JPEG or WebP image as a color texture.
+    pub fn decode(bytes: &[u8]) -> Result<Self, image::ImageError> {
+        let image = image::load_from_memory(bytes)?.to_rgba8();
+        Ok(Self::from_rgba8(
+            image.width(),
+            image.height(),
+            image.as_raw(),
+            true,
+        ))
+    }
+
+    /// Decodes a PNG, JPEG or WebP image of linear data (normal, roughness, metalness, AO).
+    pub fn decode_linear(bytes: &[u8]) -> Result<Self, image::ImageError> {
+        let image = image::load_from_memory(bytes)?.to_rgba8();
+        Ok(Self::from_rgba8(
+            image.width(),
+            image.height(),
+            image.as_raw(),
+            false,
+        ))
+    }
+
+    /// Makes an opaque color texture from `f(u, v)` for `u, v` in `0..1`.
+    pub fn from_fn(width: u32, height: u32, f: impl Fn(f32, f32) -> Rgb) -> Self {
+        Self::from_fn_data(width, height, true, |u, v| {
+            let [r, g, b] = f(u, v).to_srgb8();
+            [r, g, b, 255]
+        })
+    }
+
+    /// Makes a texture from `f(u, v)` returning raw RGBA8 bytes.
+    pub fn from_fn_data(
+        width: u32,
+        height: u32,
+        srgb: bool,
+        f: impl Fn(f32, f32) -> [u8; 4],
+    ) -> Self {
+        let (width, height) = (width.max(1), height.max(1));
+        let mut data = Vec::with_capacity((width * height) as usize);
+        for y in 0..height {
+            let v = (y as f32 + 0.5) / height as f32;
+            for x in 0..width {
+                data.push(f((x as f32 + 0.5) / width as f32, v));
+            }
+        }
+        Self::from_level(
+            Level {
+                width,
+                height,
+                data,
+            },
+            srgb,
+        )
+    }
+
+    fn from_level(level: Level, srgb: bool) -> Self {
+        Self::from_level_limited(level, srgb, usize::MAX)
+    }
+
+    fn from_level_limited(level: Level, srgb: bool, max_levels: usize) -> Self {
+        let (width, height) = (level.width, level.height);
+        Self {
+            width,
+            height,
+            levels: Arc::new(mip_chain(level, srgb, max_levels)),
+            srgb,
+            repeat: Vec2::ONE,
+            offset: Vec2::ZERO,
+        }
+    }
+
+    /// Sets how many times the texture repeats along U and V.
+    pub fn repeat(mut self, u: f32, v: f32) -> Self {
+        self.repeat = Vec2::new(u, v);
+        self
+    }
+
+    /// Bilinear sample of the full-size image with wrap repeat. Returns linear RGBA.
+    pub fn sample(&self, uv: Vec2) -> Vec4 {
+        self.sample_lod_mode(uv, 0.0, false)
+    }
+
+    fn sample_lod_mode(&self, uv: Vec2, lod: f32, clamp_edge: bool) -> Vec4 {
+        let uv = uv * self.repeat + self.offset;
+        let levels = self.levels.as_slice();
+        let max = (levels.len() - 1) as f32;
+        let lod = if lod.is_finite() {
+            lod.clamp(0.0, max)
+        } else {
+            0.0
+        };
+        let l0 = lod.floor() as usize;
+        let a = self.bilinear(&levels[l0], uv, clamp_edge);
+        let f = lod - l0 as f32;
+        if f < 1e-3 || l0 + 1 >= levels.len() {
+            return a;
+        }
+        a.lerp(self.bilinear(&levels[l0 + 1], uv, clamp_edge), f)
+    }
+
+    /// Anisotropic sample (default up to 8 taps, wrap repeat) for 3D scene materials.
+    pub(crate) fn sample_grad(&self, uv: Vec2, dx: Vec2, dy: Vec2) -> Vec4 {
+        self.sample_grad_with(uv, dx, dy, 8.0, false)
+    }
+
+    /// Anisotropic sample with edge clamping and configurable max taps (used by Pass 2 screens).
+    pub fn sample_grad_clamped(&self, uv: Vec2, dx: Vec2, dy: Vec2, max_anisotropy: f32) -> Vec4 {
+        self.sample_grad_with(uv, dx, dy, max_anisotropy.max(1.0), true)
+    }
+
+    fn sample_grad_with(
+        &self,
+        uv: Vec2,
+        dx: Vec2,
+        dy: Vec2,
+        max_anisotropy: f32,
+        clamp_edge: bool,
+    ) -> Vec4 {
+        let texels = Vec2::new(self.width as f32, self.height as f32) * self.repeat;
+        let (x, y) = ((dx * texels).length(), (dy * texels).length());
+        let (major, minor, axis) = if x >= y { (x, y, dx) } else { (y, x, dy) };
+        let count = (major / minor.max(1e-6))
+            .ceil()
+            .clamp(1.0, max_anisotropy);
+        let lod = (major / count).max(1e-6).log2();
+        if count <= 1.0 || !count.is_finite() {
+            return self.sample_lod_mode(uv, lod, clamp_edge);
+        }
+        let sum = (0..count as usize).fold(Vec4::ZERO, |sum, i| {
+            let t = (i as f32 + 0.5) / count - 0.5;
+            sum + self.sample_lod_mode(uv + axis * t, lod, clamp_edge)
+        });
+        sum / count
+    }
+
+    fn bilinear(&self, level: &Level, uv: Vec2, clamp_edge: bool) -> Vec4 {
+        let (w, h) = (level.width as i32, level.height as i32);
+        let x = uv.x * level.width as f32 - 0.5;
+        let y = uv.y * level.height as f32 - 0.5;
+        let (x, y) = if clamp_edge {
+            (
+                x.clamp(0.0, (w - 1).max(0) as f32),
+                y.clamp(0.0, (h - 1).max(0) as f32),
+            )
+        } else {
+            (x, y)
+        };
+        let (x0, y0) = (x.floor(), y.floor());
+        let (fx, fy) = (x - x0, y - y0);
+        let (xi, yi, xi1, yi1) = if clamp_edge {
+            let xi = (x0 as i32).clamp(0, w - 1);
+            let yi = (y0 as i32).clamp(0, h - 1);
+            (xi, yi, (xi + 1).min(w - 1), (yi + 1).min(h - 1))
+        } else {
+            let xi = (x0 as i32).rem_euclid(w);
+            let yi = (y0 as i32).rem_euclid(h);
+            (xi, yi, (xi + 1) % w, (yi + 1) % h)
+        };
+        let lut = self.srgb.then(srgb_lut);
+        let texel = |x: i32, y: i32| decode(level.data[(y * w + x) as usize], lut);
+        let top = texel(xi, yi).lerp(texel(xi1, yi), fx);
+        let bottom = texel(xi, yi1).lerp(texel(xi1, yi1), fx);
+        top.lerp(bottom, fy)
+    }
+}
+
+/// Level 0 and up to `max_levels - 1` mipmap levels below it.
+fn mip_chain(level: Level, srgb: bool, max_levels: usize) -> Vec<Level> {
+    let mut levels = vec![level];
+    while levels.len() < max_levels
+        && let Some(last) = levels.last()
+        && (last.width > 1 || last.height > 1)
+    {
+        let next = downsample(last, srgb);
+        levels.push(next);
+    }
+    levels
+}
+
+#[inline]
+fn decode(c: [u8; 4], lut: Option<&[f32; 256]>) -> Vec4 {
+    match lut {
+        Some(lut) => Vec4::new(
+            lut[c[0] as usize],
+            lut[c[1] as usize],
+            lut[c[2] as usize],
+            f32::from(c[3]) / 255.0,
+        ),
+        None => Vec4::from_array(c.map(f32::from)) / 255.0,
+    }
+}
+
+const ENCODE_LUT_SIZE: usize = 4096;
+
+fn linear_to_srgb_u8_lut() -> &'static [u8; ENCODE_LUT_SIZE] {
+    static LUT: OnceLock<[u8; ENCODE_LUT_SIZE]> = OnceLock::new();
+    LUT.get_or_init(|| {
+        std::array::from_fn(|i| {
+            (linear_to_srgb(i as f32 / (ENCODE_LUT_SIZE - 1) as f32) * 255.0 + 0.5)
+                .clamp(0.0, 255.0) as u8
+        })
+    })
+}
+
+fn downsample(level: &Level, srgb: bool) -> Level {
+    let width = (level.width / 2).max(1);
+    let height = (level.height / 2).max(1);
+    let src_w = level.width as usize;
+    let src_h = level.height as usize;
+    let src = level.data.as_slice();
+    let mut data = Vec::with_capacity((width * height) as usize);
+
+    if srgb {
+        let dec = srgb_lut();
+        let enc = linear_to_srgb_u8_lut();
+        let max_idx = (ENCODE_LUT_SIZE - 1) as f32;
+        for y in 0..height as usize {
+            let sy0 = y * 2;
+            let sy1 = (sy0 + 1).min(src_h - 1);
+            let row0 = sy0 * src_w;
+            let row1 = sy1 * src_w;
+            for x in 0..width as usize {
+                let sx0 = x * 2;
+                let sx1 = (sx0 + 1).min(src_w - 1);
+                let p00 = src[row0 + sx0];
+                let p10 = src[row0 + sx1];
+                let p01 = src[row1 + sx0];
+                let p11 = src[row1 + sx1];
+                let r = (dec[p00[0] as usize] + dec[p10[0] as usize] + dec[p01[0] as usize] + dec[p11[0] as usize]) * 0.25;
+                let g = (dec[p00[1] as usize] + dec[p10[1] as usize] + dec[p01[1] as usize] + dec[p11[1] as usize]) * 0.25;
+                let b = (dec[p00[2] as usize] + dec[p10[2] as usize] + dec[p01[2] as usize] + dec[p11[2] as usize]) * 0.25;
+                let a = ((u16::from(p00[3]) + u16::from(p10[3]) + u16::from(p01[3]) + u16::from(p11[3]) + 2) >> 2) as u8;
+                data.push([
+                    enc[((r * max_idx) as usize).min(ENCODE_LUT_SIZE - 1)],
+                    enc[((g * max_idx) as usize).min(ENCODE_LUT_SIZE - 1)],
+                    enc[((b * max_idx) as usize).min(ENCODE_LUT_SIZE - 1)],
+                    a,
+                ]);
+            }
+        }
+    } else {
+        for y in 0..height as usize {
+            let sy0 = y * 2;
+            let sy1 = (sy0 + 1).min(src_h - 1);
+            let row0 = sy0 * src_w;
+            let row1 = sy1 * src_w;
+            for x in 0..width as usize {
+                let sx0 = x * 2;
+                let sx1 = (sx0 + 1).min(src_w - 1);
+                let p00 = src[row0 + sx0];
+                let p10 = src[row0 + sx1];
+                let p01 = src[row1 + sx0];
+                let p11 = src[row1 + sx1];
+                data.push([
+                    ((u16::from(p00[0]) + u16::from(p10[0]) + u16::from(p01[0]) + u16::from(p11[0]) + 2) >> 2) as u8,
+                    ((u16::from(p00[1]) + u16::from(p10[1]) + u16::from(p01[1]) + u16::from(p11[1]) + 2) >> 2) as u8,
+                    ((u16::from(p00[2]) + u16::from(p10[2]) + u16::from(p01[2]) + u16::from(p11[2]) + 2) >> 2) as u8,
+                    ((u16::from(p00[3]) + u16::from(p10[3]) + u16::from(p01[3]) + u16::from(p11[3]) + 2) >> 2) as u8,
+                ]);
+            }
+        }
+    }
+    Level {
+        width,
+        height,
+        data,
+    }
+}
+
+pub(crate) fn srgb_lut() -> &'static [f32; 256] {
+    static LUT: OnceLock<[f32; 256]> = OnceLock::new();
+    LUT.get_or_init(|| std::array::from_fn(|i| srgb_to_linear(i as f32 / 255.0)))
+}

@@ -1,0 +1,19 @@
+[package]
+name = "vita_mockup_core"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "CPU-only 2-pass 3D device mockup renderer core (adapted from fframes-three-d)"
+
+[lib]
+doctest = false
+
+[dependencies]
+glam = "0.30"
+gltf = { version = "1.4", default-features = false, features = ["utils", "names", "KHR_materials_emissive_strength", "KHR_lights_punctual", "KHR_materials_unlit"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "hdr", "webp"] }
+base64 = "0.22"
+rayon = "1.10"
+ttf-parser = "0.25.1"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"

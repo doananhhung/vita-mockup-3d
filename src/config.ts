@@ -1,0 +1,76 @@
+import os from "node:os";
+
+/**
+ * Central configurable runtime parameters for Vita Mockup 3D.
+ *
+ * Every quality, concurrency, and resource limit is exposed here (and overridable via
+ * options or environment variables) rather than hardcoded across modules so values can
+ * be calibrated directly from sandbox benchmarks.
+ */
+
+export interface RuntimeConfig {
+  /** MSAA samples per pixel in Pass 1 (`4` for 4x RGSS MSAA, `1` for fast draft). */
+  msaaSamples: 1 | 4;
+  /** Maximum anisotropic filtering taps in Pass 2 (`8` default, `1` for bilinear A/B). */
+  anisoMaxTaps: number;
+  /** Rasterizer tile size in pixels (`32` default). */
+  tileSize: number;
+  /** Number of Pass 1 worker threads (`1` = main thread, `>1` = parallel worker_threads pool). */
+  workerCount: number;
+  /** Default Fresnel glass reflection intensity on the screen (`0.04` default). */
+  glassReflectionIntensity: number;
+  /** Maximum bytes kept in Pass 1 in-memory LRU cache (`512 MiB` default). */
+  maxCacheRamBytes: number;
+  /** Maximum bytes kept in Pass 1 disk cache (`384 MiB` default). */
+  maxCacheDiskBytes: number;
+  /** Minimum projected screen width in pixels before warning about readability. */
+  minScreenPx: number;
+  /** H.264 CRF quality factor (`18`–`23`, default `20`). */
+  videoCrf: number;
+  /** H.264 x264 preset (`veryfast` default). */
+  videoPreset: string;
+}
+
+function readEnvNumber(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw.trim() === "") {
+    return fallback;
+  }
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) {
+    throw new Error(`Invalid numeric value for environment variable ${name}: "${raw}"`);
+  }
+  return parsed;
+}
+
+function defaultWorkerCount(): number {
+  const cores = typeof os.availableParallelism === "function"
+    ? os.availableParallelism()
+    : os.cpus().length;
+  // On 2-vCPU sandboxes use 2 workers; on larger dev hosts cap default at 8 to stay RAM-safe.
+  return Math.max(1, Math.min(cores, 8));
+}
+
+export function resolveRuntimeConfig(overrides?: Partial<RuntimeConfig>): RuntimeConfig {
+  const msaaRaw = overrides?.msaaSamples ?? readEnvNumber("VITA_MSAA_SAMPLES", 4);
+  const msaaSamples: 1 | 4 = msaaRaw >= 4 ? 4 : 1;
+  const workerRaw = overrides?.workerCount ?? readEnvNumber("VITA_WORKER_COUNT", defaultWorkerCount());
+
+  return {
+    msaaSamples,
+    anisoMaxTaps: overrides?.anisoMaxTaps ?? readEnvNumber("VITA_ANISO_MAX_TAPS", 8),
+    tileSize: overrides?.tileSize ?? Math.round(readEnvNumber("VITA_TILE_SIZE", 32)),
+    workerCount: Math.max(1, Math.round(workerRaw)),
+    glassReflectionIntensity:
+      overrides?.glassReflectionIntensity ?? readEnvNumber("VITA_GLASS_REFLECTION", 0.04),
+    maxCacheRamBytes:
+      overrides?.maxCacheRamBytes ??
+      Math.round(readEnvNumber("VITA_MAX_CACHE_RAM_BYTES", 512 * 1024 * 1024)),
+    maxCacheDiskBytes:
+      overrides?.maxCacheDiskBytes ??
+      Math.round(readEnvNumber("VITA_MAX_CACHE_DISK_BYTES", 384 * 1024 * 1024)),
+    minScreenPx: overrides?.minScreenPx ?? readEnvNumber("VITA_MIN_SCREEN_PX", 320),
+    videoCrf: overrides?.videoCrf ?? Math.round(readEnvNumber("VITA_VIDEO_CRF", 20)),
+    videoPreset: overrides?.videoPreset ?? (process.env.VITA_VIDEO_PRESET || "veryfast"),
+  };
+}

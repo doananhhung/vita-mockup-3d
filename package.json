@@ -1,0 +1,45 @@
+{
+  "name": "vita-mockup-3d",
+  "version": "1.0.0",
+  "description": "CPU-only 3D device mockup video renderer with 2-pass split, compressed Pass 1 cache, and WASM SIMD for Vita Dream Sandbox",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "vita-mockup-3d": "./dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist/",
+    "pkg/",
+    "assets/",
+    "README.md",
+    "AGENT_GUIDE.md",
+    "CREDITS.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build:ts": "tsc -p tsconfig.json",
+    "build:wasm": "cargo build --release --target wasm32-unknown-unknown -p vita_mockup_wasm && wasm-bindgen --target nodejs --out-dir pkg target/wasm32-unknown-unknown/release/vita_mockup_wasm.wasm",
+    "typecheck": "tsc --noEmit",
+    "test:rust": "cargo test -p vita_mockup_core",
+    "test:smoke": "node test/gs1-smoke.mjs",
+    "test:v1": "node test/v1-suite.mjs"
+  },
+  "dependencies": {
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.10",
+    "typescript": "^5.8.2"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "license": "MIT"
+}

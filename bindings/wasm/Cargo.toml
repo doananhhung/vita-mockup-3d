@@ -1,0 +1,16 @@
+[package]
+name = "vita_mockup_wasm"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Thin wasm-bindgen wrapper around vita_mockup_core for Node.js (1a WASM SIMD)"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+vita_mockup_core = { path = "../../core" }
+wasm-bindgen = "=0.2.100"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+glam = "0.30"
