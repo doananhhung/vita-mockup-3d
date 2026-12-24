@@ -28,14 +28,13 @@ import {
   decodeBackgroundImageRgb24,
   encodeRgbaToPng,
   inspectMedia,
-  openScreenDecodePipe,
   openVideoEncodePipe,
   remuxStep2Video,
   validateBackgroundImage,
-  type DecodedFrameStream,
   type MediaInfo,
   type VideoEncoderPipe,
 } from "./media.js";
+import { createLayerClips, openScreenFrames, type LayerClip, type ScreenFrames } from "./screen.js";
 import {
   blendRgbaOverRgba,
   createOverlaySession,
@@ -838,41 +837,25 @@ export async function renderMissingPass1GroupsInWorkers(params: {
   }
 }
 
-async function decodeSingleScreenFrame(
-  segment: ScreenSegmentConfig,
-  fps: number,
-  meta: DeviceMeta,
-  localFrameIndex: number,
-): Promise<{ screenRgb?: Uint8Array; screenW: number; screenH: number }> {
-  const targetW = Math.min(720, meta.screens[0]?.recommendedResolutionPx[0] ?? 540);
-  const screenAspect = meta.screens[0]?.aspectRatio ?? 9 / 19.5;
-  const targetH = Math.max(2, Math.round(targetW / screenAspect) & ~1);
-  const decoder = openScreenDecodePipe(segment.path, fps, targetW, targetH, {
-    startSec: segment.startSec,
-    ...(segment.endSec !== undefined ? { endSec: segment.endSec } : {}),
-    playbackRate: segment.playbackRate,
-  });
+function clipLabel(shot: ResolvedShot, device: ResolvedDeviceLayer): string {
+  return `shot "${shot.id}", device "${device.id}" screen clip`;
+}
+
+/** The screen picture of one layer for a single still. */
+async function readScreenStill(clip: LayerClip, localFrameIndex: number): Promise<SampledScreenEntry | undefined> {
+  const screen = openScreenFrames(clip, [localFrameIndex]);
   try {
-    let last: Buffer | null = null;
-    for (let i = 0; i <= localFrameIndex; i++) {
-      const frame = await decoder.nextFrame();
-      if (!frame) {
-        last = segment.holdEndFrame === false ? null : last;
-        break;
-      }
-      last = frame;
-    }
-    return last ? { screenRgb: last, screenW: targetW, screenH: targetH } : { screenW: 0, screenH: 0 };
+    const buffer = await screen.at(localFrameIndex);
+    return buffer ? { buffer, width: screen.width, height: screen.height } : undefined;
   } finally {
-    await decoder.close();
+    await screen.close();
   }
 }
 
 /**
  * The version 1.0 scene when the single-scene renderer handles it, else `null`. Draft mode and
- * safe-zone guides exist only in the multi-shot renderer, which cannot honour every clip option yet:
- * those are refused there, because ignoring them would show the wrong part of the clip. The Step 2
- * cache is only for multi-shot scenes, whatever the settings say.
+ * safe-zone guides exist only in the multi-shot renderer. The Step 2 cache is only for multi-shot
+ * scenes, whatever the settings say.
  */
 function asSingleScene(
   input: AnySceneConfigInput,
@@ -880,25 +863,7 @@ function asSingleScene(
 ): SceneConfig | null {
   const scene = validateSceneAny(input);
   if (scene.schemaVersion === "2.0") return null;
-  const needs = options.draft
-    ? "draft mode"
-    : options.safeZone && options.safeZone !== "none"
-      ? "a safe-zone guide"
-      : null;
-  if (!needs) return scene;
-  const clip = scene.screenClip;
-  const ignored = clip && [
-    clip.fit !== "contain" && "fit",
-    clip.padRgb.some((value) => value !== 0) && "padRgb",
-    clip.sourceStartSec !== 0 && "sourceStartSec",
-    clip.sourceEndSec !== undefined && "sourceEndSec",
-    clip.playAtSec !== 0 && "playAtSec",
-    clip.endBehavior !== "hold" && "endBehavior",
-  ].filter(Boolean);
-  if (ignored?.length) {
-    throw new Error(`screenClip.${ignored.join(", ")} cannot be combined with ${needs} yet; remove one of them.`);
-  }
-  return null;
+  return options.draft || (options.safeZone && options.safeZone !== "none") ? null : scene;
 }
 
 export interface RenderPreviewOptions {
@@ -1140,6 +1105,7 @@ async function renderPreviewDeviceLayer(params: {
   modelAssetsById: Map<string, LoadedModelAssets>;
   hdrMap: Map<string, LoadedHdrAsset>;
   runtime: RuntimeConfig;
+  clip?: LayerClip;
 }): Promise<{ devRgba: Uint8Array; pass1Ms: number; screenWidthPx: number; opacity: number }> {
   const { width, height } = params.timeline.resolution;
   const modelAssets = params.modelAssetsById.get(params.dev.deviceId)!;
@@ -1148,9 +1114,9 @@ async function renderPreviewDeviceLayer(params: {
   const session = params.sessionsByKey.get(sKey) ?? new params.wasm.MockupSession(modelAssets.glbBytes, hdrAsset.hdrBytes);
   params.sessionsByKey.set(sKey, session);
   const { cachedFrame, pass1Ms, screenWidthPx } = renderSingleDeviceFramePass1(session, params.timeline, params.shot, params.dev, params.localFrameIndex, params.runtime, modelAssets.meta);
-  const screen = params.dev.screenSegment ? await decodeSingleScreenFrame(params.dev.screenSegment, params.timeline.fps, modelAssets.meta, params.localFrameIndex) : { screenRgb: undefined, screenW: 0, screenH: 0 };
+  const screen = params.clip ? await readScreenStill(params.clip, params.localFrameIndex) : undefined;
   const paramsJson = JSON.stringify({ anisoMaxTaps: params.runtime.anisoMaxTaps, glassReflectionIntensity: params.dev.glassReflectionIntensity ?? params.shot.glassReflectionIntensity ?? params.runtime.glassReflectionIntensity, background: params.layered ? { type: "transparent" } : toRustBackground(params.shot.background), rgbaOutput: true });
-  let devRgba = compositePass2(params.wasm, cachedFrame, screen.screenRgb, screen.screenW, screen.screenH, params.layered ? undefined : params.bgRgb, paramsJson);
+  let devRgba = compositePass2(params.wasm, cachedFrame, screen?.buffer, screen?.width ?? 0, screen?.height ?? 0, params.layered ? undefined : params.bgRgb, paramsJson);
   const blurPx = computeEffectiveDeviceBlurPx(params.dev, params.localFrameIndex, params.timeline.fps, width, height);
   if (blurPx > 0.4) devRgba = applyOpticalBlurRgba(devRgba, width, height, blurPx);
   return { devRgba, pass1Ms, screenWidthPx, opacity: computeEffectiveDeviceOpacity(params.dev, params.localFrameIndex, params.timeline.fps) };
@@ -1182,9 +1148,14 @@ async function renderDevicePreviewPng(params: DevicePreviewParams): Promise<Rend
     ? (params.transparentBg ? new Uint8Array(width * height * 4) : renderBackgroundFrameRgba(params.shot.background, width, height, params.shot.backgroundOrbs, params.localFrameIndex / params.timeline.fps, params.bgRgb))
     : null;
   const t2Start = performance.now();
+  const clipWarnings: string[] = [];
+  const prepareClip = createLayerClips(params.timeline.fps, params.runtime, clipWarnings);
   try {
     for (const dev of params.shot.devices) {
-      const layer = await renderPreviewDeviceLayer({ wasm, sessionsByKey, timeline: params.timeline, shot: params.shot, dev, localFrameIndex: params.localFrameIndex, layered, ...(params.bgRgb ? { bgRgb: params.bgRgb } : {}), modelAssetsById: params.modelAssetsById, hdrMap: params.hdrMap, runtime: params.runtime });
+      const clip = dev.screenSegment
+        ? await prepareClip(dev.screenSegment, params.modelAssetsById.get(dev.deviceId)!.meta, params.shot.frameCount, clipLabel(params.shot, dev))
+        : undefined;
+      const layer = await renderPreviewDeviceLayer({ ...(clip ? { clip } : {}), wasm, sessionsByKey, timeline: params.timeline, shot: params.shot, dev, localFrameIndex: params.localFrameIndex, layered, ...(params.bgRgb ? { bgRgb: params.bgRgb } : {}), modelAssetsById: params.modelAssetsById, hdrMap: params.hdrMap, runtime: params.runtime });
       totalPass1Ms += layer.pass1Ms;
       maxScreenW = Math.max(maxScreenW, layer.screenWidthPx);
       if (finalRgba) blendRgbaWithOpacityOverRgba(finalRgba, layer.devRgba, layer.opacity);
@@ -1196,7 +1167,7 @@ async function renderDevicePreviewPng(params: DevicePreviewParams): Promise<Rend
     if (overlayRgba) blendRgbaOverRgba(rgba, overlayRgba);
     await mkdir(path.dirname(path.resolve(params.outputPath)), { recursive: true });
     await encodeRgbaToPng(rgba, width, height, params.outputPath);
-    return { outputPath: params.outputPath, width, height, pass1Ms: totalPass1Ms, pass2Ms: Math.max(0, performance.now() - t2Start - totalPass1Ms), screenProjectedWidthPx: maxScreenW, draftMode: params.draftMode, warnings };
+    return { outputPath: params.outputPath, width, height, pass1Ms: totalPass1Ms, pass2Ms: Math.max(0, performance.now() - t2Start - totalPass1Ms), screenProjectedWidthPx: maxScreenW, draftMode: params.draftMode, warnings: [...clipWarnings, ...warnings] };
   } finally {
     for (const s of sessionsByKey.values()) s.free();
   }
@@ -1263,73 +1234,12 @@ interface SampledScreenEntry {
   height: number;
 }
 
-function assignSampledFrame(
-  wantedLocal: Map<number, number[]>,
-  localFrame: number,
-  frame: Buffer | null,
-  deviceLayerId: string,
-  width: number,
-  height: number,
-  screenFrames: Map<string, SampledScreenEntry>,
-): void {
-  if (!frame) return;
-  const globals = wantedLocal.get(localFrame);
-  if (!globals) return;
-  for (const gf of globals) {
-    screenFrames.set(`${gf}:${deviceLayerId}`, { buffer: Buffer.from(frame), width, height });
-  }
-}
-
-async function advanceScreenFrame(
-  decoder: DecodedFrameStream | null,
-  previousFrame: Buffer | undefined,
-  holdEndFrame: boolean,
-): Promise<Buffer | undefined> {
-  if (!decoder) return previousFrame;
-  const nextFrame = await decoder.nextFrame();
-  if (nextFrame) return nextFrame;
-  return holdEndFrame ? previousFrame : undefined;
-}
-
-async function decodeDeviceSampledFrames(
-  dev: ResolvedDeviceLayer,
-  items: Array<{ globalFrame: number; localFrame: number }>,
-  fps: number,
-  screenW: number,
-  screenH: number,
-  screenFrames: Map<string, SampledScreenEntry>,
-): Promise<void> {
-  if (!dev.screenSegment) return;
-  const wantedLocal = new Map<number, number[]>();
-  let maxLocal = 0;
-  for (const item of items) {
-    maxLocal = Math.max(maxLocal, item.localFrame);
-    const globals = wantedLocal.get(item.localFrame) ?? [];
-    globals.push(item.globalFrame);
-    wantedLocal.set(item.localFrame, globals);
-  }
-  const decoder = openScreenDecodePipe(dev.screenSegment.path, fps, screenW, screenH, {
-    startSec: dev.screenSegment.startSec,
-    ...(dev.screenSegment.endSec !== undefined ? { endSec: dev.screenSegment.endSec } : {}),
-    playbackRate: dev.screenSegment.playbackRate,
-  });
-  const holdEndFrame = dev.screenSegment.holdEndFrame !== false;
-  try {
-    let currentFrame: Buffer | undefined;
-    for (let lf = 0; lf <= maxLocal; lf++) {
-      currentFrame = await advanceScreenFrame(decoder, currentFrame, holdEndFrame);
-      assignSampledFrame(wantedLocal, lf, currentFrame ?? null, dev.id, screenW, screenH, screenFrames);
-    }
-  } finally {
-    await decoder.close();
-  }
-}
-
 async function decodeSampledScreenFrames(
   timeline: NormalizedTimeline,
   sampledFrameIndices: number[],
-  cellWidth: number,
   modelAssetsById: Map<string, LoadedModelAssets>,
+  runtime: RuntimeConfig,
+  warnings: string[],
 ): Promise<Map<string, SampledScreenEntry>> {
   const screenFrames = new Map<string, SampledScreenEntry>();
   const sampledByShot = new Map<number, Array<{ globalFrame: number; localFrame: number }>>();
@@ -1339,12 +1249,22 @@ async function decodeSampledScreenFrames(
     list.push({ globalFrame, localFrame: localFrameIndex });
     sampledByShot.set(shot.shotIndex, list);
   }
-  const screenW = Math.min(540, Math.max(240, cellWidth)) & ~1;
+  const prepareClip = createLayerClips(timeline.fps, runtime, warnings);
   for (const [shotIdx, items] of sampledByShot.entries()) {
-    for (const dev of timeline.shots[shotIdx]!.devices) {
-      const devMeta = modelAssetsById.get(dev.deviceId)!.meta;
-      const screenH = Math.max(2, Math.round(screenW / (devMeta.screens[0]?.aspectRatio ?? 9 / 19.5)) & ~1);
-      await decodeDeviceSampledFrames(dev, items, timeline.fps, screenW, screenH, screenFrames);
+    const shot = timeline.shots[shotIdx]!;
+    const ordered = [...items].sort((a, b) => a.localFrame - b.localFrame);
+    for (const dev of shot.devices) {
+      if (!dev.screenSegment) continue;
+      const clip = await prepareClip(dev.screenSegment, modelAssetsById.get(dev.deviceId)!.meta, shot.frameCount, clipLabel(shot, dev));
+      const screen = openScreenFrames(clip, ordered.map((item) => item.localFrame));
+      try {
+        for (const item of ordered) {
+          const buffer = await screen.at(item.localFrame);
+          if (buffer) screenFrames.set(`${item.globalFrame}:${dev.id}`, { buffer, width: screen.width, height: screen.height });
+        }
+      } finally {
+        await screen.close();
+      }
     }
   }
   return screenFrames;
@@ -1474,14 +1394,15 @@ export async function renderContactSheet(
     loadHdrAssetsForShots(cellTimeline.shots),
     createOverlaySession({ width: cellWidth, height: cellHeight, overlays: cellTimeline.overlays, edgeScrims: cellTimeline.edgeScrims, safeZone, layoutSafeZone: cellTimeline.safeZone }),
   ]);
-  const screenFrames = await decodeSampledScreenFrames(cellTimeline, sampledFrameIndices, cellWidth, modelAssetsById);
+  const warnings: string[] = [];
+  const screenFrames = await decodeSampledScreenFrames(cellTimeline, sampledFrameIndices, modelAssetsById, runtime, warnings);
   const sheetW = cols * cellWidth + (cols + 1) * gapPx;
   const sheetH = rows * cellHeight + (rows + 1) * gapPx;
   const canvas = createSheetCanvas(sheetW, sheetH);
   await renderContactSheetCells({ wasm: loadWasmBindings(), cellTimeline, sampledFrameIndices, modelAssetsById, hdrMap, screenFrames, overlaySession, runtime, canvas, sheetW, cols, gapPx });
   await mkdir(path.dirname(path.resolve(options.outputPath)), { recursive: true });
   await encodeRgbaToPng(canvas, sheetW, sheetH, options.outputPath);
-  return { outputPath: options.outputPath, width: sheetW, height: sheetH, cols, rows, cellWidth, cellHeight, sampledFrameIndices, elapsedMs: performance.now() - t0, warnings: [] };
+  return { outputPath: options.outputPath, width: sheetW, height: sheetH, cols, rows, cellWidth, cellHeight, sampledFrameIndices, elapsedMs: performance.now() - t0, warnings };
 }
 
 export interface RenderVideoOptions {
@@ -1525,53 +1446,40 @@ export interface RenderVideoResult {
 }
 
 interface ScreenProbeResult {
-  mediaInfoByPath: Map<string, MediaInfo>;
+  clips: Map<ResolvedDeviceLayer, LayerClip>;
   screenClipHashes: Array<{ shotIndex: number; deviceLayerId?: string; path: string; size: number; mtimeMs: number; segment: ScreenSegmentConfig }>;
   inputMediaInfo?: MediaInfo;
   audioSeg?: ScreenSegmentConfig;
 }
 
-async function probeSingleDeviceClip(
-  shotIndex: number,
-  dev: ResolvedDeviceLayer,
-  fps: number,
-  mediaInfoByPath: Map<string, MediaInfo>,
-  screenClipHashes: ScreenProbeResult["screenClipHashes"],
+async function probeScreenClips(
+  timeline: NormalizedTimeline,
+  modelAssetsById: Map<string, LoadedModelAssets>,
+  runtime: RuntimeConfig,
   warnings: string[],
-): Promise<MediaInfo | null> {
-  const seg = dev.screenSegment;
-  if (!seg) return null;
-  const resolvedPath = path.resolve(seg.path);
-  const fileStat = await stat(resolvedPath).catch(() => {
-    throw new Error(`Screen clip file not found: "${seg.path}"`);
-  });
-  screenClipHashes.push({ shotIndex, deviceLayerId: dev.id, path: resolvedPath, size: fileStat.size, mtimeMs: fileStat.mtimeMs, segment: seg });
-  const cached = mediaInfoByPath.get(resolvedPath);
-  if (cached) return cached;
-  const info = await inspectMedia(seg.path);
-  mediaInfoByPath.set(resolvedPath, info);
-  if (info.isVfr) {
-    warnings.push(`Input clip "${path.basename(seg.path)}" is VFR (r=${info.rFrameRate.toFixed(2)}, avg=${info.avgFrameRate.toFixed(2)}); normalized to ${fps} fps CFR via true PTS.`);
-  }
-  return info;
-}
-
-async function probeScreenClips(timeline: NormalizedTimeline, warnings: string[]): Promise<ScreenProbeResult> {
-  const mediaInfoByPath = new Map<string, MediaInfo>();
+): Promise<ScreenProbeResult> {
+  const prepareClip = createLayerClips(timeline.fps, runtime, warnings);
+  const clips = new Map<ResolvedDeviceLayer, LayerClip>();
   const screenClipHashes: ScreenProbeResult["screenClipHashes"] = [];
-  let firstSeg: ScreenSegmentConfig | undefined;
+  let inputMediaInfo: MediaInfo | undefined;
   let audioSeg: ScreenSegmentConfig | undefined;
   for (const shot of timeline.shots) {
     for (const dev of shot.devices) {
-      const info = await probeSingleDeviceClip(shot.shotIndex, dev, timeline.fps, mediaInfoByPath, screenClipHashes, warnings);
-      if (!info || !dev.screenSegment) continue;
-      if (!firstSeg) firstSeg = dev.screenSegment;
-      if (!audioSeg && dev.screenSegment.keepAudio && info.hasAudio) audioSeg = dev.screenSegment;
+      const segment = dev.screenSegment;
+      if (!segment) continue;
+      const resolvedPath = path.resolve(segment.path);
+      const fileStat = await stat(resolvedPath).catch(() => {
+        throw new Error(`Screen clip file not found: "${segment.path}"`);
+      });
+      screenClipHashes.push({ shotIndex: shot.shotIndex, deviceLayerId: dev.id, path: resolvedPath, size: fileStat.size, mtimeMs: fileStat.mtimeMs, segment });
+      const clip = await prepareClip(segment, modelAssetsById.get(dev.deviceId)!.meta, shot.frameCount, clipLabel(shot, dev));
+      clips.set(dev, clip);
+      inputMediaInfo ??= clip.probe.info;
+      if (!audioSeg && segment.keepAudio && clip.probe.info.hasAudio) audioSeg = segment;
     }
   }
-  const inputMediaInfo = firstSeg ? mediaInfoByPath.get(path.resolve(firstSeg.path)) : undefined;
   return {
-    mediaInfoByPath,
+    clips,
     screenClipHashes,
     ...(inputMediaInfo ? { inputMediaInfo } : {}),
     ...(audioSeg ? { audioSeg } : {}),
@@ -1755,31 +1663,13 @@ async function runStep1Phase(params: {
   return { pass1RenderedFrames, pass1CacheHitsRam: probe.pass1CacheHitsRam, pass1CacheHitsDisk: probe.pass1CacheHitsDisk, workerCountUsed, pass1Ms: performance.now() - tStart };
 }
 
-function openDeviceScreenDecoder(
-  seg: ScreenSegmentConfig | undefined,
-  fps: number,
-  mediaInfoByPath: Map<string, MediaInfo>,
-  screenAspect: number,
-): { decoder: DecodedFrameStream | null; screenDecodeW: number; screenDecodeH: number } {
-  if (!seg) return { decoder: null, screenDecodeW: 0, screenDecodeH: 0 };
-  const info = mediaInfoByPath.get(path.resolve(seg.path));
-  const screenDecodeW = Math.min(720, Math.max(360, info?.width ?? 540)) & ~1;
-  const screenDecodeH = Math.max(2, Math.round(screenDecodeW / screenAspect) & ~1);
-  const decoder = openScreenDecodePipe(seg.path, fps, screenDecodeW, screenDecodeH, {
-    startSec: seg.startSec,
-    ...(seg.endSec !== undefined ? { endSec: seg.endSec } : {}),
-    playbackRate: seg.playbackRate,
-  });
-  return { decoder, screenDecodeW, screenDecodeH };
-}
-
 interface EncodeShotStep2Params {
   wasm: WasmModuleBindings;
   timeline: NormalizedTimeline;
   shot: ResolvedShot;
   deviceStep1Keys: string[];
   cache: Pass1Cache;
-  mediaInfoByPath: Map<string, MediaInfo>;
+  clips: Map<ResolvedDeviceLayer, LayerClip>;
   modelAssetsById: Map<string, LoadedModelAssets>;
   runtime: RuntimeConfig;
   encoder: VideoEncoderPipe;
@@ -1805,11 +1695,7 @@ async function encodeGraphicShotFrames(
 interface DeviceStreamState {
   device: ResolvedDeviceLayer;
   step1Key: string;
-  decoder: DecodedFrameStream | null;
-  screenDecodeW: number;
-  screenDecodeH: number;
-  holdEndFrame: boolean;
-  lastScreenFrame?: Buffer | undefined;
+  screen: ScreenFrames | undefined;
   pass2ParamsJson: string;
 }
 
@@ -1818,9 +1704,7 @@ function buildDeviceStreamStates(
   layered: boolean,
 ): DeviceStreamState[] {
   return params.shot.devices.map((device, idx) => {
-    const devMeta = params.modelAssetsById.get(device.deviceId)!.meta;
-    const screenAspect = devMeta.screens[0]?.aspectRatio ?? 9 / 19.5;
-    const opened = openDeviceScreenDecoder(device.screenSegment, params.timeline.fps, params.mediaInfoByPath, screenAspect);
+    const clip = params.clips.get(device);
     const glassRef = device.glassReflectionIntensity ?? params.shot.glassReflectionIntensity ?? params.runtime.glassReflectionIntensity;
     const pass2ParamsJson = JSON.stringify({
       anisoMaxTaps: params.runtime.anisoMaxTaps,
@@ -1831,8 +1715,7 @@ function buildDeviceStreamStates(
     return {
       device,
       step1Key: params.deviceStep1Keys[idx]!,
-      ...opened,
-      holdEndFrame: device.screenSegment?.holdEndFrame !== false,
+      screen: clip ? openScreenFrames(clip, Array.from({ length: params.shot.frameCount }, (_, i) => i)) : undefined,
       pass2ParamsJson,
     };
   });
@@ -1859,10 +1742,10 @@ async function compositeLayeredShotFrame(params: {
     const loaded = await params.cache.get(st.step1Key, params.localFrame);
     if (!loaded) throw new Error(`Missing Step 1 cache entry for key=${st.step1Key} frame=${params.localFrame}`);
     readMs += performance.now() - tRead;
-    st.lastScreenFrame = await advanceScreenFrame(st.decoder, st.lastScreenFrame, st.holdEndFrame);
+    const screenFrame = await st.screen?.at(params.localFrame);
     const opacity = computeEffectiveDeviceOpacity(st.device, params.localFrame, params.fps);
     if (opacity <= 1e-4) continue;
-    let devRgba = compositePass2(params.wasm, loaded.frame, st.lastScreenFrame, st.screenDecodeW, st.screenDecodeH, undefined, st.pass2ParamsJson);
+    let devRgba = compositePass2(params.wasm, loaded.frame, screenFrame, screenFrame ? st.screen!.width : 0, screenFrame ? st.screen!.height : 0, undefined, st.pass2ParamsJson);
     const blurPx = computeEffectiveDeviceBlurPx(st.device, params.localFrame, params.fps, params.width, params.height);
     if (blurPx > 0.4) devRgba = applyOpticalBlurRgba(devRgba, params.width, params.height, blurPx);
     blendRgbaWithOpacityOverRgb24(frameRgb, devRgba, opacity);
@@ -1881,8 +1764,8 @@ async function compositeSingleFastShotFrame(
   const loaded = await cache.get(state.step1Key, localFrame);
   if (!loaded) throw new Error(`Missing Step 1 cache entry for key=${state.step1Key} frame=${localFrame}`);
   const readMs = performance.now() - tRead;
-  state.lastScreenFrame = await advanceScreenFrame(state.decoder, state.lastScreenFrame, state.holdEndFrame);
-  const frameRgb = compositePass2(wasm, loaded.frame, state.lastScreenFrame, state.screenDecodeW, state.screenDecodeH, bgRgb, state.pass2ParamsJson);
+  const screenFrame = await state.screen?.at(localFrame);
+  const frameRgb = compositePass2(wasm, loaded.frame, screenFrame, screenFrame ? state.screen!.width : 0, screenFrame ? state.screen!.height : 0, bgRgb, state.pass2ParamsJson);
   return { frameRgb, readMs };
 }
 
@@ -1911,9 +1794,7 @@ async function encodeShotStep2Frames(params: EncodeShotStep2Params): Promise<{ r
       compositeMs += performance.now() - tP2;
     }
   } finally {
-    for (const st of states) {
-      if (st.decoder) await st.decoder.close();
-    }
+    for (const st of states) await st.screen?.close();
   }
   return { readMs, compositeMs };
 }
@@ -1925,7 +1806,7 @@ interface Step2PipelineParams {
   cache: Pass1Cache;
   step2Cache: Step2Cache;
   step2CacheKey?: string;
-  mediaInfoByPath: Map<string, MediaInfo>;
+  clips: Map<ResolvedDeviceLayer, LayerClip>;
   modelAssetsById: Map<string, LoadedModelAssets>;
   audioSeg?: ScreenSegmentConfig;
   outputPath: string;
@@ -2006,7 +1887,7 @@ async function runStep2EncodePipeline(
   let step3Applied = useInlineStep3;
   try {
     for (let sIdx = 0; sIdx < params.timeline.shots.length; sIdx++) {
-      const shotTiming = await encodeShotStep2Frames({ wasm: params.wasm, timeline: params.timeline, shot: params.timeline.shots[sIdx]!, deviceStep1Keys: params.shotDeviceStep1Keys[sIdx]!, cache: params.cache, mediaInfoByPath: params.mediaInfoByPath, modelAssetsById: params.modelAssetsById, runtime: params.runtime, encoder, ...(inlineStep3 ? { inlineStep3 } : {}) });
+      const shotTiming = await encodeShotStep2Frames({ wasm: params.wasm, timeline: params.timeline, shot: params.timeline.shots[sIdx]!, deviceStep1Keys: params.shotDeviceStep1Keys[sIdx]!, cache: params.cache, clips: params.clips, modelAssetsById: params.modelAssetsById, runtime: params.runtime, encoder, ...(inlineStep3 ? { inlineStep3 } : {}) });
       extraPass1ReadMs += shotTiming.readMs;
       pass2AndEncodeMs += shotTiming.compositeMs;
     }
@@ -2111,10 +1992,11 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
   const { timeline, runtime } = applyDraftTransform(normalizeScene(options.scene), resolveRuntimeConfig(options.runtime), draftMode);
   const warnings: string[] = [];
   await Promise.all([validateSceneAudioInputs(timeline), validateOverlayAssets(timeline.overlays)]);
-  const [modelAssetsById, hdrMap, bgImageHashes, screenProbe] = await Promise.all([
+  const [modelAssetsById, hdrMap, bgImageHashes] = await Promise.all([
     loadModelAssetsForShots(timeline.deviceId, timeline.shots), loadHdrAssetsForShots(timeline.shots),
-    fingerprintBackgroundImages(timeline), probeScreenClips(timeline, warnings),
+    fingerprintBackgroundImages(timeline),
   ]);
+  const screenProbe = await probeScreenClips(timeline, modelAssetsById, runtime, warnings);
   const effectiveCacheDir = options.cache ? options.cache.directory : (options.cacheDir ?? runtime.cacheDir);
   const cache = options.cache ?? new Pass1Cache(effectiveCacheDir, runtime.maxCacheRamBytes, runtime.maxCacheDiskBytes);
   const step2Cache = new Step2Cache(effectiveCacheDir, runtime.maxCacheDiskBytes);
@@ -2134,7 +2016,7 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
   const step1Stats = await runStep1Phase({ wasm, timeline, shotDeviceStep1Keys, modelAssetsById, hdrMap, cache, effectiveCacheDir, runtime });
   const step2Timing = await runStep2EncodePipeline({
     wasm, timeline, shotDeviceStep1Keys, cache, step2Cache, ...(step2CacheKey ? { step2CacheKey } : {}),
-    mediaInfoByPath: screenProbe.mediaInfoByPath, modelAssetsById,
+    clips: screenProbe.clips, modelAssetsById,
     ...(screenProbe.audioSeg ? { audioSeg: screenProbe.audioSeg } : {}), outputPath: options.outputPath, runtime,
   });
   await step2Cache.touchAndEnforceBudget(step2CacheKey, new Set(flatStep1Keys));

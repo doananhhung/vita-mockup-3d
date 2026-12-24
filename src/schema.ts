@@ -513,12 +513,22 @@ export const screenSegmentSchema = z
     playbackRate: z.number().min(0.25).max(4.0).default(1.0),
     holdEndFrame: z.boolean().default(true),
     keepAudio: z.boolean().default(true),
+    /** `contain` shows the whole clip and pads; `cover` fills the screen and crops centrally. */
+    fit: z.enum(["contain", "cover"]).default("contain"),
+    padRgb: rgbTupleSchema.default([0, 0, 0]),
   })
   .refine((seg) => seg.endSec === undefined || seg.endSec > seg.startSec, {
     message: "screenSegment.endSec must be strictly greater than startSec",
   });
 
 export type ScreenSegmentConfig = z.infer<typeof screenSegmentSchema>;
+
+/** A segment after normalization. The extra fields come from the clip of a version 1.0 scene. */
+export type ResolvedScreenSegment = ScreenSegmentConfig & {
+  /** Seconds into the shot at which the range starts playing. */
+  playAtSec?: number;
+  endBehavior?: "hold" | "error";
+};
 
 export const motionArchetypeSchema = z.enum([
   "hero_reveal",
@@ -857,7 +867,7 @@ export interface ResolvedDeviceLayer {
   lighting: ResolvedLightingConfig;
   shadow: SceneConfig["shadow"];
   glassReflectionIntensity?: number;
-  screenSegment?: ScreenSegmentConfig;
+  screenSegment?: ResolvedScreenSegment;
   focusRect?: [number, number, number, number];
   blurKeyframes: ScalarKeyframe[];
   opacityKeyframes: ScalarKeyframe[];
@@ -1274,8 +1284,20 @@ function buildV1Shot(parsed: SceneConfig, totalFrames: number): ResolvedShot {
     toneMapping: parsed.lighting.toneMapping,
     ...(parsed.lighting.spotIntensity !== undefined ? { spotIntensity: parsed.lighting.spotIntensity } : {}),
   };
-  const screenSeg = parsed.screenClip
-    ? { path: parsed.screenClip.path, startSec: 0, playbackRate: 1.0, holdEndFrame: true, keepAudio: parsed.screenClip.keepAudio }
+  const clip = parsed.screenClip;
+  const screenSeg: ResolvedScreenSegment | undefined = clip
+    ? {
+        path: clip.path,
+        startSec: clip.sourceStartSec,
+        ...(clip.sourceEndSec !== undefined ? { endSec: clip.sourceEndSec } : {}),
+        playAtSec: clip.playAtSec,
+        endBehavior: clip.endBehavior,
+        playbackRate: 1.0,
+        holdEndFrame: true,
+        keepAudio: clip.keepAudio,
+        fit: clip.fit,
+        padRgb: clip.padRgb,
+      }
     : undefined;
   const primaryDevice: ResolvedDeviceLayer = {
     id: "primary",

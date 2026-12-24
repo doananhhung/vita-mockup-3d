@@ -36,7 +36,7 @@
     "test:v1": "node test/v1-suite.mjs",
     "test:temporal": "node test/temporal.mjs",
     "test:android": "node test/android.mjs",
-    "test:clip": "node --test test/pkg.test.mjs test/simd.test.mjs test/encoder.test.mjs test/colour.test.mjs test/schema.test.mjs test/clip-plan.test.mjs test/clip-render.test.mjs test/audio.test.mjs test/publish.test.mjs test/probe.test.mjs test/limits.test.mjs test/compose.test.mjs",
+    "test:clip": "node --test test/pkg.test.mjs test/simd.test.mjs test/encoder.test.mjs test/colour.test.mjs test/schema.test.mjs test/clip-plan.test.mjs test/clip-render.test.mjs test/audio.test.mjs test/publish.test.mjs test/probe.test.mjs test/limits.test.mjs test/compose.test.mjs test/v2-ports.test.mjs",
     "test:v2a": "node test/v2-stage2a.mjs",
     "test:v2b": "node test/v2-stage2b.mjs",
     "test:v2c": "node test/v2-stage2c.mjs",

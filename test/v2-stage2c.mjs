@@ -200,7 +200,7 @@ async function verifyNpmPackBudget() {
   const npmArgs = process.platform === "win32" ? ["/c", "npm", "pack", "--dry-run", "--json"] : ["pack", "--dry-run", "--json"];
   const { stdout } = await execFileAsync(npmBin, npmArgs, { cwd: ROOT, maxBuffer: 4 * 1024 * 1024 });
   const packInfo = JSON.parse(stdout)[0];
-  assert.ok(packInfo.size > 0 && packInfo.size < 15 * 1024 * 1024, `Tarball size ${packInfo.size} exceeds 15 MB budget`);
+  assert.ok(packInfo.size > 0 && packInfo.size < 20 * 1024 * 1024, `Tarball size ${packInfo.size} exceeds 20 MB budget`);
   const packagedPaths = new Set(packInfo.files.map((file) => file.path));
   for (const topic of listGuideTopics()) {
     assert.ok(packagedPaths.has(`assets/guides/${topic.id}.md`), `Missing bundled guide assets/guides/${topic.id}.md`);

@@ -37,6 +37,8 @@ export interface ClipRangeOptions {
   playAtSec?: number | undefined;
   /** `false` when the clip's sound is not used (default `true`). */
   keepAudio?: boolean | undefined;
+  /** Source seconds shown per output second (default 1). */
+  playbackRate?: number | undefined;
 }
 
 export interface ClipRange {
@@ -45,6 +47,7 @@ export interface ClipRange {
   sourceEndSec: number;
   /** Output time at which the range starts playing. */
   playAtSec: number;
+  playbackRate: number;
 }
 
 export interface ClipFrameChoice {
@@ -120,7 +123,7 @@ export function resolveClipRange(
         "screenClip.sourceStartSec, sourceEndSec and playAtSec do not apply to a still image; remove them.",
       );
     }
-    return { sourceStartSec: 0, sourceEndSec: 0, playAtSec: 0 };
+    return { sourceStartSec: 0, sourceEndSec: 0, playAtSec: 0, playbackRate: 1 };
   }
   const defaultEnd = contentEndSec(timeline, options.keepAudio !== false);
   // An explicit end may reach anything the file reports.
@@ -150,7 +153,7 @@ export function resolveClipRange(
       `screenClip.sourceEndSec (${sourceEndSec}) must be greater than sourceStartSec (${sourceStartSec}).`,
     );
   }
-  return { sourceStartSec, sourceEndSec, playAtSec };
+  return { sourceStartSec, sourceEndSec, playAtSec, playbackRate: options.playbackRate ?? 1 };
 }
 
 /** The single rule for "which source frame does output frame `outputIndex` show". */
@@ -171,7 +174,7 @@ export function mapOutputFrame(
   if (outputTime < range.playAtSec - TIME_TOLERANCE_SEC) {
     return { sourceIndex: first, sourceTimeSec: range.sourceStartSec, hold: "before" };
   }
-  const sourceTimeSec = range.sourceStartSec + Math.max(0, outputTime - range.playAtSec);
+  const sourceTimeSec = range.sourceStartSec + Math.max(0, outputTime - range.playAtSec) * range.playbackRate;
   if (sourceTimeSec > pictureEnd - TIME_TOLERANCE_SEC) {
     return { sourceIndex: last, sourceTimeSec: pictureEnd, hold: "after" };
   }
@@ -311,8 +314,9 @@ export function planClip(params: {
   const contentEnd = contentEndSec(timeline, options.keepAudio !== false);
   const rangeSec = Math.min(range.sourceEndSec, contentEnd) - range.sourceStartSec;
   const pictureSec = Math.max(0, Math.min(range.sourceEndSec, timeline.endSec) - range.sourceStartSec);
-  const slotSec = videoSec - range.playAtSec;
-  if (!timeline.still && rangeSec - slotSec > 0.5 / outputFps) {
+  // Source seconds the rest of the video has room for.
+  const slotSec = (videoSec - range.playAtSec) * range.playbackRate;
+  if (!timeline.still && rangeSec - slotSec > (0.5 / outputFps) * range.playbackRate) {
     warnings.push({
       code: "CLIP_SOURCE_TRUNCATED",
       message:

@@ -131,7 +131,7 @@ export interface ComputeStep2CacheKeyParams {
   timeline: NormalizedTimeline;
   screenClipHashes: Array<{ shotIndex: number; deviceLayerId?: string; path: string; size: number; mtimeMs: number; segment?: ScreenSegmentConfig }>;
   bgImageHashes: Array<{ shotIndex: number; path: string; size: number; mtimeMs: number }>;
-  runtime: Pick<RuntimeConfig, "anisoMaxTaps" | "glassReflectionIntensity" | "step2CacheCrf" | "videoPreset">;
+  runtime: Pick<RuntimeConfig, "anisoMaxTaps" | "glassReflectionIntensity" | "step2CacheCrf" | "videoPreset" | "maxScreenWidth">;
 }
 
 /**
@@ -139,7 +139,8 @@ export interface ComputeStep2CacheKeyParams {
  */
 export function computeStep2CacheKey(params: ComputeStep2CacheKeyParams): string {
   const payload = {
-    v: 2,
+    v: 3,
+    maxScreenWidth: params.runtime.maxScreenWidth,
     step1Keys: params.step1Keys,
     resolution: params.timeline.resolution,
     fps: params.timeline.fps,

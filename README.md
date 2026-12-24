@@ -77,7 +77,9 @@ npx vita-mockup-3d bench --v2 --duration 8
 
 ## Version 1.0 scenes: checked output and exact clips
 
-The rules in this section hold for `schemaVersion: "1.0"` scenes rendered without draft mode or safe-zone guides. Version 2.0 scenes do not have them yet: they replace existing files, stretch a clip whose shape differs from the screen, resample it to the output frame rate, write untagged colour and ignore unknown keys.
+The rules in this section hold for `schemaVersion: "1.0"` scenes rendered without draft mode or safe-zone guides. Version 2.0 scenes do not have all of them yet: they replace existing files, write untagged colour and ignore unknown keys.
+
+Clips are mapped the same way in both. In a version 2.0 scene a `screenSegment` takes `fit`, `padRgb`, `startSec`, `endSec` (source seconds), `playbackRate`, `holdEndFrame` and `keepAudio`, and its times count from the start of the shot.
 
 Unknown keys in a version 1.0 scene, at any depth, are errors that suggest the closest valid name.
 
@@ -180,7 +182,7 @@ Set `deviceId` in the scene to one of these original, unofficial models.
 | `android-ultra` | Graphite, individual lens rings | 1440 × 3056 |
 | `android-orbit` | Cobalt, circular camera island | 1440 × 3140 |
 
-Use `node scripts/generate-android.mjs` to regenerate the four GLBs and metadata. Dimensions and details are approximate. For close-ups in version 1.0 scenes set `VITA_MAX_SCREEN_WIDTH=1440` or pass `runtime: { maxScreenWidth: 1440 }` to renderVideo or renderPreview. The default is 720. Higher values cost memory and CPU. Contact sheets keep their own draft resolution.
+Use `node scripts/generate-android.mjs` to regenerate the four GLBs and metadata. Dimensions and details are approximate. For close-ups set `VITA_MAX_SCREEN_WIDTH=1440` or pass `runtime: { maxScreenWidth: 1440 }` to renderVideo or renderPreview. The default is 720. Higher values cost memory and CPU. Contact sheets keep their own draft resolution.
 
 In version 1.0 scenes, identical poses share one Pass 1 body render within a video. The screen still updates on every frame. `pass1ReusedFrames` counts duplicates separately from cache hits.
 
