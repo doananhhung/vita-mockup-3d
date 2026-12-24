@@ -7,12 +7,12 @@ CPU-only 3D device mockup video renderer built in Rust (compiled to WebAssembly 
 `vita-mockup-3d` splits rendering into two passes so screen video swaps and background edits avoid re-rendering 3D geometry:
 
 1. **Pass 1 (3D Body & Projection, Cached):** Rasterizes the device body, 2.5D curved glass bevel, shadows, exact 4x RGSS MSAA screen coverage mask, unscaled clear-glass Fresnel reflections, and exact planar 3x3 screen homography. Outputs are cropped to a tight bounding box and stored deflate-compressed (`VP1C` v2) in RAM LRU and disk cache under a 7-factor SHA-256 key.
-2. **Pass 2 (Linear Screen Composite & Encode):** Samples the screen video frame in linear light using clamped anisotropic filtering via the analytical homography Jacobian, adds optical clear-glass reflection, bypasses ACES tone mapping on UI pixels so brand hex colors stay exact, composites over `transparent`, `solid`, or `linear_gradient` backgrounds, and pipes raw RGB24 frames directly into FFmpeg (`libx264 yuv420p +faststart` + AAC audio).
+2. **Pass 2 (Linear Screen Composite & Encode):** Samples the screen video frame in linear light using clamped anisotropic filtering via the analytical homography Jacobian, adds optical clear-glass reflection, bypasses ACES tone mapping on UI pixels so brand hex colors stay exact, composites over `transparent`, `solid`, or `linear_gradient` backgrounds, and pipes raw RGB24 frames directly into FFmpeg (`libx264 yuv420p +faststart`, BT.709 limited range and tagged as such, + AAC audio).
 
 ## Requirements
 
 - Node.js `>= 20.0.0` with WebAssembly SIMD support.
-- `ffmpeg` and `ffprobe` available in `PATH` (FFmpeg 5.1+ with `-fps_mode cfr`).
+- `ffmpeg` and `ffprobe` available in `PATH` (FFmpeg 5.1+ with `-fps_mode`).
 - No GPU, Chromium, or C/C++/Rust toolchain required at runtime.
 
 ## Installation
@@ -60,6 +60,42 @@ npx vita-mockup-3d bench --duration 2
 ```
 
 Pass `--duration 5` to match the full 150-frame GS-1 benchmark, `--aniso-ab` to also measure steep-yaw Aniso 8x vs Bilinear 1x previews, and `--out-dir <dir>` to retain generated outputs.
+
+Scene files are strict: an unknown key at any depth, or an unknown CLI option, is an error that names it and suggests the closest valid one.
+
+## Output files
+
+`render`, `preview` and `contact-sheet` write to a temporary `.vita-*.tmp.*` file next to the destination, decode it to check size, frame count, frame rate and audio, and only then give it the requested name. An existing file is an error unless you pass `--overwrite` (API: `overwrite: true`). A failed render leaves an existing file untouched. The screen clip is never accepted as the output. Killing the process may leave the temporary file behind.
+
+Video width and height must be even.
+
+## Screen recordings (`screenClip`)
+
+| Field | Default | Meaning |
+| :--- | :--- | :--- |
+| `path` | required | Video or still image. |
+| `fit` | `"contain"` | `contain` shows the whole clip and pads; `cover` fills the screen and crops centrally. The clip is never stretched. Rotation metadata and non-square pixels are applied first. |
+| `padRgb` | `[0, 0, 0]` | Padding colour for `contain`. |
+| `sourceStartSec` | `0` | First source time used. |
+| `sourceEndSec` | end of clip | Source time at which the range ends (exclusive). |
+| `playAtSec` | `0` | Output time at which the range starts; its first frame is shown before that. |
+| `endBehavior` | `"hold"` | When the range ends before the video: `hold` repeats its last frame and warns; `error` fails before rendering. |
+| `keepAudio` | `true` | Use the clip's audio. |
+
+Each output frame at time `t` shows the source frame on screen at `sourceStartSec + (t - playAtSec)`, judged by the recording's own timestamps, so variable-frame-rate recordings keep their timing. Times are seconds from the first video frame. Video, preview and contact sheet use the same mapping.
+
+Audio follows the same range and offset and is padded with silence, so it never changes the video's length. It is AAC at up to 96 kb/s per channel, mono or stereo (more channels are downmixed to stereo).
+
+Results carry `warnings` (text) and `warningDetails` (`{ code, message }`). Codes are stable:
+
+| Code | Meaning |
+| :--- | :--- |
+| `CLIP_PADDED` | `contain` added bars; the message gives their size. |
+| `CLIP_CROPPED` | `cover` cut part of the clip; the message says how much. |
+| `CLIP_SOURCE_TRUNCATED` | The range is longer than the video after `playAtSec`. |
+| `CLIP_HELD_LAST_FRAME` | The range ended first; its last frame is repeated. |
+| `CLIP_VFR` | The recording has a variable frame rate. |
+| `SCREEN_SMALL` | The screen is too narrow in the frame for its text to be readable. |
 
 ## Programmatic API
 

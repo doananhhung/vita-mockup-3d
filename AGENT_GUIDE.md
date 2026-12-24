@@ -17,10 +17,20 @@ Pass 1 disk cache defaults to `<cwd>/.cache/vita-mockup-3d` (override with `VITA
 ## 1. Standard 5-Step Workflow
 
 1. **Preflight once per session:** Run `npx vita-mockup-3d preflight` and `npx vita-mockup-3d devices` to verify WASM SIMD, FFmpeg, bundled `deviceId`s, and `envPreset`s.
-2. **Inspect the screen recording:** Run `npx vita-mockup-3d inspect <clip.mp4>` to verify resolution, duration, audio presence, and whether the clip is VFR (handled automatically via PTS-locked CFR normalization).
+2. **Inspect the screen recording:** Run `npx vita-mockup-3d inspect <clip.mp4>` to verify resolution (`displayWidth`/`displayHeight` after rotation), duration, audio presence, and whether the clip is VFR (handled automatically: frames are chosen by the recording's timestamps).
 3. **Author a versioned scene file (`scene.v1.json`):** Never overwrite an approved scene file blindly. Bump to `scene.v2.json` on each revision and validate with `npx vita-mockup-3d validate scene.v1.json`.
 4. **Verify visually before full render:** Run `npx vita-mockup-3d contact-sheet --scene scene.v1.json --out sheet.v1.png` (renders 9 evenly spaced timestamps in ~2 seconds). Inspect the contact sheet to confirm framing, legibility, lighting, and shadow before rendering the full MP4.
-5. **Render final output:** Run `npx vita-mockup-3d render --scene scene.v1.json --out final.mp4` and verify the output with `inspect`.
+5. **Render final output:** Run `npx vita-mockup-3d render --scene scene.v1.json --out final.mp4` and verify the output with `inspect`. Existing files are never replaced unless you pass `--overwrite`; prefer a new versioned name.
+
+### Screen clip rules
+
+- `fit` is `"contain"` by default (whole clip, padded); use `"cover"` to fill the screen by cropping. The clip is never stretched.
+- `sourceStartSec`, `sourceEndSec` choose the part to show; `playAtSec` says when it starts in the video.
+- A range that ends early holds its last frame and warns. Set `"endBehavior": "error"` to fail instead.
+- Read `warningDetails[].code` after every preview and render (`CLIP_PADDED`, `CLIP_CROPPED`, `CLIP_SOURCE_TRUNCATED`, `CLIP_HELD_LAST_FRAME`, `CLIP_VFR`, `SCREEN_SMALL`).
+- Misspelled scene keys are errors, not ignored.
+
+See the README for the full field table.
 
 ## 2. Presets and Visual Defaults
 
