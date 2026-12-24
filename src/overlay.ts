@@ -202,6 +202,15 @@ export async function probeCanvasSupport(): Promise<CanvasSupportReport> {
   return { available: true, fontCount: families.length, sampleFamilies: families.slice(0, 12) };
 }
 
+/** Reads an image file as straight RGBA pixels. */
+export async function readImageRgba(filePath: string): Promise<{ width: number; height: number; data: Uint8ClampedArray }> {
+  const mod = await requireCanvasModule();
+  const image = await mod.loadImage(filePath);
+  const ctx = mod.createCanvas(image.width, image.height).getContext("2d");
+  ctx.drawImage(image, 0, 0, image.width, image.height);
+  return { width: image.width, height: image.height, data: ctx.getImageData(0, 0, image.width, image.height).data };
+}
+
 async function assertReadableNonEmptyFile(filePath: string, label: string): Promise<void> {
   let fileStat;
   try {

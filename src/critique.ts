@@ -1,12 +1,16 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { resolveRuntimeConfig, type RuntimeConfig } from "./config.js";
 import {
   createOverlayMeasurer,
   getSafeZoneRects,
+  readImageRgba,
   type MeasuredOverlayPlacement,
   type PixelRect,
 } from "./overlay.js";
 import { computeReferenceScale } from "./presets.js";
-import { listDevices, projectSceneCheckpoints, type ProjectedCheckpoint } from "./renderer.js";
+import { listDevices, projectSceneCheckpoints, renderPreview, type ProjectedCheckpoint } from "./renderer.js";
 import {
   normalizeScene,
   type AmbientOrbConfig,
@@ -60,6 +64,8 @@ export interface CritiqueReport {
   warningCount: number;
   issues: CritiqueIssue[];
 }
+
+type Rgb = [number, number, number];
 
 function srgbToLinearChannel(channel8: number): number {
   const norm = Math.max(0, Math.min(255, channel8)) / 255;
@@ -211,39 +217,21 @@ function applyEdgeScrimsToBg(
   return current;
 }
 
-function effectiveBackgroundForOverlay(
-  overlay: ResolvedOverlay,
-  shotBg: BackgroundConfigV2,
-  shotOrbs: readonly AmbientOrbConfig[],
-  scrims: EdgeScrimConfig[],
-  normX: number,
-  normY: number,
-  aspectRatio: number,
-  localTimeSec = 0,
-): [number, number, number] | null {
-  if (overlay.kind === "cta_pill") return [...overlay.accentRgb];
-  if (overlay.kind === "donut_chart" && overlay.donut) return [...overlay.donut.centerFillRgb];
-  const isTextCallout = overlay.kind === "callout" && Boolean(overlay.text);
-  const calloutFill: [number, number, number] = overlay.callout ? [...overlay.callout.cardFillRgb] : [255, 255, 255];
-  const calloutOp = overlay.callout?.cardOpacity ?? 0.96;
-  const sampled = sampleBackgroundLuminanceAndRgb(shotBg, normX, normY, shotOrbs, aspectRatio, localTimeSec);
-  if (!sampled) {
-    if (isTextCallout && calloutOp >= 0.85) return calloutFill;
-    if (overlay.backdrop && overlay.backdrop.opacity >= 0.35) return [...overlay.backdrop.colorRgb];
-    const covering = findCoveringEdgeScrim(scrims, normY);
-    if (covering && covering.effectiveAlpha >= 0.25) {
-      return isTextCallout ? lerpRgb(covering.colorRgb, calloutFill, calloutOp) : covering.colorRgb;
-    }
-    return null;
+/** What the overlay's own box makes of the picture behind it: the colour directly behind its text. */
+function paintOverlayBox(overlay: ResolvedOverlay, behindRgb: Rgb): Rgb {
+  if (overlay.kind === "cta_pill") return overlay.accentRgb;
+  if (overlay.kind === "donut_chart" && overlay.donut) return overlay.donut.centerFillRgb;
+  if (overlay.kind === "callout" && overlay.text) {
+    return lerpRgb(behindRgb, overlay.callout?.cardFillRgb ?? [255, 255, 255], overlay.callout?.cardOpacity ?? 0.96);
   }
-  let bgRgb = applyEdgeScrimsToBg(sampled.rgb, scrims, normY);
-  if (isTextCallout) return lerpRgb(bgRgb, calloutFill, calloutOp);
-  if (overlay.kind === "badge") {
-    bgRgb = lerpRgb(bgRgb, overlay.accentRgb, 0.14);
-  } else if (overlay.backdrop) {
-    bgRgb = lerpRgb(bgRgb, overlay.backdrop.colorRgb, overlay.backdrop.opacity);
-  }
-  return bgRgb;
+  if (overlay.kind === "badge") return lerpRgb(behindRgb, overlay.accentRgb, 0.14);
+  if (overlay.backdrop) return lerpRgb(behindRgb, overlay.backdrop.colorRgb, overlay.backdrop.opacity);
+  return behindRgb;
+}
+
+function textContrast(overlay: ResolvedOverlay, behindRgb: Rgb): number {
+  const boxRgb = paintOverlayBox(overlay, behindRgb);
+  return computeWcagContrastRatio(lerpRgb(boxRgb, overlay.colorRgb, overlay.opacity), boxRgb);
 }
 
 function pushUniqueIssue(issues: CritiqueIssue[], seen: Set<string>, issue: CritiqueIssue): void {
@@ -433,50 +421,222 @@ function checkPlacementOverlapAndSafeZone(
   }
 }
 
-function checkPlacementContrast(
-  placement: MeasuredOverlayPlacement,
-  shot: ResolvedShot,
-  timeline: NormalizedTimeline,
-  timeSec: number,
-  issues: CritiqueIssue[],
-  seen: Set<string>,
-): void {
+/** Contrast depends on luminance only, so these stand for every picture that could be behind a text. */
+const EVERY_LUMINANCE: Rgb[] = Array.from({ length: 18 }, (_, i) => [i * 15, i * 15, i * 15]);
+/** Text is certainly unreadable when this share of the area behind it is too close in luminance. */
+const UNREADABLE_SHARE = 0.75;
+const PARTLY_UNREADABLE_SHARE = 0.25;
+const PROBE_SHORT_EDGE_PX = 270;
+const MAX_PROBE_FRAMES = 24;
+
+interface ProbeFrame {
+  width: number;
+  height: number;
+  data: Uint8ClampedArray;
+}
+
+interface FrameProbe {
+  /** The rendered picture without text, or the reason why there is none. */
+  frameAt(timeSec: number, shotId: string): Promise<ProbeFrame | string>;
+  close(): Promise<void>;
+}
+
+/** Renders small still frames of the scene without its text, only when asked for one. */
+function createFrameProbe(options: CritiqueSceneOptions, timeline: NormalizedTimeline): FrameProbe {
+  const scale = Math.min(1, PROBE_SHORT_EDGE_PX / Math.min(timeline.resolution.width, timeline.resolution.height));
+  const even = (px: number) => Math.max(64, Math.round((px * scale) / 2) * 2);
+  const scene = {
+    ...options.scene,
+    resolution: { width: even(timeline.resolution.width), height: even(timeline.resolution.height) },
+    overlays: [],
+  } as AnySceneConfigInput;
+  const frames = new Map<number, ProbeFrame>();
+  const failedShots = new Map<string, string>();
+  let folder: string | undefined;
+  return {
+    async frameAt(timeSec, shotId) {
+      const frameIndex = Math.round(timeSec * timeline.fps);
+      const known = frames.get(frameIndex) ?? failedShots.get(shotId);
+      if (known !== undefined) return known;
+      if (frames.size >= MAX_PROBE_FRAMES) return `only ${MAX_PROBE_FRAMES} frames are checked per scene`;
+      try {
+        folder ??= await mkdtemp(path.join(tmpdir(), "vita-critique-"));
+        const outputPath = path.join(folder, `${frameIndex}.png`);
+        await renderPreview({ scene, outputPath, frameIndex, transparent: false, runtime: { ...options.runtime, msaaSamples: 1 } });
+        const frame = await readImageRgba(outputPath);
+        frames.set(frameIndex, frame);
+        return frame;
+      } catch (err) {
+        const reason = `the frame could not be rendered: ${err instanceof Error ? err.message : String(err)}`;
+        failedShots.set(shotId, reason);
+        return reason;
+      }
+    },
+    async close() {
+      if (folder) await rm(folder, { recursive: true, force: true });
+    },
+  };
+}
+
+function contrastsInFrame(overlay: ResolvedOverlay, rect: PixelRect, frame: ProbeFrame, resolution: { width: number; height: number }): number[] {
+  const clampTo = (value: number, max: number) => Math.max(0, Math.min(max, Math.round(value)));
+  const x0 = clampTo((rect.x * frame.width) / resolution.width, frame.width);
+  const x1 = clampTo(((rect.x + rect.width) * frame.width) / resolution.width, frame.width);
+  const y0 = clampTo((rect.y * frame.height) / resolution.height, frame.height);
+  const y1 = clampTo(((rect.y + rect.height) * frame.height) / resolution.height, frame.height);
+  const ratios: number[] = [];
+  for (let y = y0; y < y1; y++) {
+    for (let x = x0; x < x1; x++) {
+      const i = (y * frame.width + x) * 4;
+      ratios.push(textContrast(overlay, [frame.data[i]!, frame.data[i + 1]!, frame.data[i + 2]!]));
+    }
+  }
+  return ratios;
+}
+
+/** True when another overlay with a box or picture of its own is drawn below this text. */
+function liesOverAnotherOverlay(placement: MeasuredOverlayPlacement, placements: MeasuredOverlayPlacement[]): boolean {
+  const index = placements.indexOf(placement);
+  return placements.some((other, otherIndex) => {
+    const below = other.overlay.zIndex !== placement.overlay.zIndex ? other.overlay.zIndex < placement.overlay.zIndex : otherIndex < index;
+    const isPlainText = !other.overlay.backdrop && ["headline", "subheadline", "eyebrow", "counter"].includes(other.overlay.kind);
+    return below && !isPlainText && rectsIntersect(placement.rect, other.rect);
+  });
+}
+
+type ContrastFinding = Pick<CritiqueIssue, "severity" | "measuredValue" | "message" | "suggestedFix"> | null;
+
+/** Checks one text at one moment. `devices` are the boxes of all phones near that moment. */
+async function findContrastProblem(params: {
+  placement: MeasuredOverlayPlacement;
+  placements: MeasuredOverlayPlacement[];
+  shot: ResolvedShot;
+  devices: PixelRect[];
+  timeline: NormalizedTimeline;
+  timeSec: number;
+  minRatio: number;
+  probe: FrameProbe;
+}): Promise<ContrastFinding> {
+  const { placement, shot, timeline, timeSec, minRatio } = params;
   const { overlay, rect } = placement;
-  if (overlay.kind === "logo" || (overlay.kind === "callout" && !overlay.text)) return;
-  if (overlay.kind === "donut_chart" && !overlay.donut?.centerCounter) return;
-  const normX = (rect.x + rect.width * 0.5) / Math.max(1, timeline.resolution.width);
-  const normY = (rect.y + rect.height * 0.5) / Math.max(1, timeline.resolution.height);
-  const aspectRatio = timeline.resolution.width / Math.max(1, timeline.resolution.height);
-  const localTimeSec = Math.max(0, timeSec - shot.outputStartFrame / Math.max(1, timeline.fps));
-  const bgRgb = effectiveBackgroundForOverlay(overlay, shot.background, shot.backgroundOrbs, timeline.edgeScrims, normX, normY, aspectRatio, localTimeSec);
-  if (!bgRgb) {
-    if (shot.background.type === "image") {
-      const recPos = overlay.slot === "bottom_safe" ? "bottom" : "top";
-      pushUniqueIssue(issues, seen, {
-        code: "LOW_TEXT_CONTRAST", severity: "warning", shotId: shot.id, overlayId: overlay.id, timeSec: Number(timeSec.toFixed(2)),
-        measuredValue: "unverified image background (no covering scrim/backdrop)", threshold: "covering edgeScrim (alpha >= 0.25) or backdrop (opacity >= 0.35)",
-        message: `Overlay "${overlay.id}" sits over an image background without a covering edgeScrim or backdrop at its vertical position.`,
-        suggestedFix: `Add edgeScrims: [{ position: "${recPos}", opacity: 0.60, heightRatio: 0.50 }] or backdrop (opacity >= 0.35) covering "${overlay.slot}".`,
+  const { width, height } = timeline.resolution;
+  const suggestedFix = `Change colorRgb of "${overlay.id}", move it, or put a backdrop, callout or edgeScrim behind it.`;
+  const unreadable = (ratio: number, behind: string): ContrastFinding => ({
+    severity: "error", measuredValue: `${ratio.toFixed(2)}:1`, suggestedFix,
+    message: `Overlay "${overlay.id}" has insufficient text contrast (${ratio.toFixed(2)}:1) against ${behind}.`,
+  });
+  const unknown = (reason: string): ContrastFinding => ({
+    severity: "warning", measuredValue: "not measured", suggestedFix: `Look at the frame with probe --time ${timeSec.toFixed(2)}. ${suggestedFix}`,
+    message: `The contrast of overlay "${overlay.id}" is not known: ${reason}.`,
+  });
+
+  const normY = (rect.y + rect.height * 0.5) / height;
+  const overDevice = params.devices.some((box) => rectsIntersect(rect, box));
+  const overOverlay = liesOverAnotherOverlay(placement, params.placements);
+  if (!overDevice && !overOverlay && shot.background.type !== "image") {
+    const localTimeSec = Math.max(0, timeSec - shot.outputStartFrame / timeline.fps);
+    const sampled = sampleBackgroundLuminanceAndRgb(shot.background, (rect.x + rect.width * 0.5) / width, normY, shot.backgroundOrbs, width / height, localTimeSec);
+    if (!sampled) return null;
+    const ratio = textContrast(overlay, applyEdgeScrimsToBg(sampled.rgb, timeline.edgeScrims, normY));
+    return ratio < minRatio ? unreadable(ratio, "background") : null;
+  }
+
+  const possible = EVERY_LUMINANCE.map((rgb) => textContrast(overlay, rgb));
+  if (possible.every((ratio) => ratio >= minRatio)) return null;
+  if (possible.every((ratio) => ratio < minRatio)) return unreadable(Math.max(...possible), "any picture");
+  if (overOverlay) return unknown("it lies over another overlay");
+
+  const frame = await params.probe.frameAt(timeSec, shot.id);
+  if (typeof frame !== "string") {
+    const ratios = contrastsInFrame(overlay, rect, frame, timeline.resolution).sort((a, b) => a - b);
+    const share = ratios.filter((ratio) => ratio < minRatio).length / Math.max(1, ratios.length);
+    if (share < PARTLY_UNREADABLE_SHARE) return null;
+    if (share >= UNREADABLE_SHARE) return unreadable(ratios[Math.floor(ratios.length / 2)]!, "the picture behind it");
+    return {
+      severity: "warning", measuredValue: `${Math.round(share * 100)}% of its area below ${minRatio.toFixed(1)}:1`, suggestedFix,
+      message: `Overlay "${overlay.id}" is hard to read over part of the picture behind it.`,
+    };
+  }
+  if (overDevice) return unknown(`it lies over the phone and ${frame}`);
+  const covering = findCoveringEdgeScrim(timeline.edgeScrims, normY);
+  if (covering && covering.effectiveAlpha >= 0.25) {
+    const ratio = textContrast(overlay, covering.colorRgb);
+    return ratio < minRatio ? unreadable(ratio, "its edgeScrim") : null;
+  }
+  return unknown(`it lies over an image without a covering edgeScrim or backdrop, and ${frame}`);
+}
+
+/** Where the phone may be: its screen with room for the bezel, or anywhere when the screen faces away. */
+function phoneArea(checkpoint: ProjectedCheckpoint, resolution: { width: number; height: number }): PixelRect {
+  if (!checkpoint.deviceLayerId) return { x: 0, y: 0, width: 0, height: 0 };
+  if (!checkpoint.screenVisible) return { x: 0, y: 0, ...resolution };
+  const { x, y, width, height } = checkpoint.screenBbox;
+  const bezel = Math.round(Math.min(width, height) * 0.08);
+  return { x: x - bezel, y: y - bezel, width: width + bezel * 2, height: height + bezel * 2 };
+}
+
+/** The checkpoints of the shot, and the middle of each text that is shown only between them. */
+function contrastMoments(shot: ResolvedShot, timeline: NormalizedTimeline, checkpoints: ProjectedCheckpoint[]): number[] {
+  const moments = new Set(checkpoints.map((c) => c.timeSec));
+  const next = timeline.shots[shot.shotIndex + 1];
+  const shotStart = shot.outputStartFrame / timeline.fps;
+  const shotEnd = (next ? next.outputStartFrame : timeline.outputTotalFrames) / timeline.fps;
+  for (const overlay of timeline.overlays) {
+    const from = Math.max(shotStart, overlay.startSec);
+    const to = Math.min(shotEnd, overlay.endSec);
+    if (to <= from || [...moments].some((t) => t >= from && t < to)) continue;
+    moments.add(Math.floor(((from + to) / 2) * timeline.fps) / timeline.fps);
+  }
+  return [...moments].sort((a, b) => a - b);
+}
+
+async function checkTextContrast(params: {
+  timeline: NormalizedTimeline;
+  checkpoints: ProjectedCheckpoint[];
+  measureAtTime: (timeSec: number) => MeasuredOverlayPlacement[];
+  probe: FrameProbe;
+  issues: CritiqueIssue[];
+}): Promise<void> {
+  const { timeline, probe } = params;
+  for (const shot of timeline.shots) {
+    const checkpoints = params.checkpoints.filter((c) => c.shotIndex === shot.shotIndex);
+    const findings = new Map<string, Array<{ finding: ContrastFinding; timeSec: number }>>();
+    for (const timeSec of contrastMoments(shot, timeline, checkpoints)) {
+      const nearest = Math.min(...checkpoints.map((c) => Math.abs(c.timeSec - timeSec)));
+      const devices = checkpoints.filter((c) => Math.abs(c.timeSec - timeSec) <= nearest + 1e-6).map((c) => phoneArea(c, timeline.resolution));
+      const placements = params.measureAtTime(timeSec);
+      for (const placement of placements) {
+        const { overlay } = placement;
+        const hasText = overlay.kind === "donut_chart" ? overlay.donut?.centerCounter : overlay.kind !== "logo" && (overlay.kind !== "callout" || overlay.text);
+        if (!hasText) continue;
+        const finding = await findContrastProblem({ placement, placements, shot, devices, timeline, timeSec, minRatio: minContrastRatio(overlay), probe });
+        findings.set(overlay.id, [...(findings.get(overlay.id) ?? []), { finding, timeSec }]);
+      }
+    }
+    for (const [overlayId, moments] of findings) {
+      const errors = moments.filter((m) => m.finding?.severity === "error");
+      const shown = errors[0] ?? moments.find((m) => m.finding);
+      if (!shown?.finding) continue;
+      const overlay = timeline.overlays.find((o) => o.id === overlayId)!;
+      params.issues.push({
+        code: "LOW_TEXT_CONTRAST", shotId: shot.id, overlayId, timeSec: Number(shown.timeSec.toFixed(2)),
+        threshold: `>= ${minContrastRatio(overlay).toFixed(1)}:1 (WCAG AA)`,
+        ...shown.finding,
+        // A text that becomes readable during the shot must not block a render.
+        severity: errors.length === moments.length ? "error" : "warning",
       });
     }
-    return;
   }
-  const effectiveFg: [number, number, number] =
-    overlay.opacity < 1 ? lerpRgb(bgRgb, overlay.colorRgb, overlay.opacity) : overlay.colorRgb;
-  const ratio = computeWcagContrastRatio(effectiveFg, bgRgb);
-  const minRatio = (overlay.kind === "headline" || overlay.kind === "counter") && overlay.fontSizePx >= 48 ? 3.0 : 4.5;
-  if (ratio >= minRatio) return;
-  pushUniqueIssue(issues, seen, {
-    code: "LOW_TEXT_CONTRAST", severity: "error", shotId: shot.id, overlayId: overlay.id, timeSec: Number(timeSec.toFixed(2)),
-    measuredValue: `${ratio.toFixed(2)}:1`, threshold: `>= ${minRatio.toFixed(1)}:1 (WCAG AA)`,
-    message: `Overlay "${overlay.id}" has insufficient text contrast (${ratio.toFixed(2)}:1) against background.`,
-    suggestedFix: `Increase luminance contrast or opacity on "${overlay.id}" (adjust colorRgb/opacity, darken background, or add covering edgeScrims).`,
-  });
+}
+
+function minContrastRatio(overlay: ResolvedOverlay): number {
+  return (overlay.kind === "headline" || overlay.kind === "counter") && overlay.fontSizePx >= 48 ? 3.0 : 4.5;
 }
 
 /**
  * Runs fast 3D projection + exact Step 3 layout measurement to flag composition, safe-zone,
  * contrast, lighting separation, viewing-angle, and copy-length issues before full MP4 render.
+ * Text over a phone or an image is compared with a small rendered frame, about a second each.
  */
 export async function critiqueScene(options: CritiqueSceneOptions): Promise<CritiqueReport> {
   const t0 = performance.now();
@@ -504,8 +664,13 @@ export async function critiqueScene(options: CritiqueSceneOptions): Promise<Crit
     const placements = measurer.measureAtTime(checkpoint.timeSec);
     for (const placement of placements) {
       checkPlacementOverlapAndSafeZone(placement, shot, checkpoint, timeline, obstructedZones, safeZone, issues, seen);
-      checkPlacementContrast(placement, shot, timeline, checkpoint.timeSec, issues, seen);
     }
+  }
+  const probe = createFrameProbe(options, timeline);
+  try {
+    await checkTextContrast({ timeline, checkpoints, measureAtTime: (t) => measurer.measureAtTime(t), probe, issues });
+  } finally {
+    await probe.close();
   }
   const errorCount = issues.filter((item) => item.severity === "error").length;
   const warningCount = issues.length - errorCount;
