@@ -208,8 +208,25 @@ In version 1.0 scenes, identical poses share one Pass 1 body render within a vid
 | galaxy-s26-ultra | Samsung Galaxy S26 Ultra | 1440 × 3120 |
 | galaxy-s23-ultra-green | Samsung Galaxy S23 Ultra Green | 1440 × 3088 |
 | iphone-18-pro-max | iPhone 18 Pro Max by Ranguel | 1320 × 2868 |
+| iphone-duo | iPhone Duo foldable concept by Ranguel | inner 2048 × 1442, outer 1080 × 1610 |
 
 These unofficial models are supplied under CC BY 4.0. See [credits and modifications](./CREDITS.md).
+
+### Foldable phone
+
+`iphone-duo` opens and shuts with `foldKeyframes` on a shot or device (`0` is open, `1` is shut). Both displays play video: `screenSegment` on the inner one and `coverScreenSegment` on the outer one.
+
+```json
+{
+  "id": "open", "durationSec": 2.5,
+  "devices": [{
+    "id": "duo", "deviceId": "iphone-duo",
+    "screenSegment": { "path": "tablet-layout.mp4", "fit": "cover" },
+    "coverScreenSegment": { "path": "phone-layout.mp4", "fit": "cover" },
+    "foldKeyframes": [{ "timeSec": 0.3, "value": 1 }, { "timeSec": 1.5, "value": 0, "easing": "ease_in_out_sine" }]
+  }]
+}
+```
 
 ## Development
 

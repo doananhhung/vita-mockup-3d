@@ -14,6 +14,7 @@ export interface WorkerShotGroup {
 
 interface WorkerInitData {
   glbPath: string;
+  foldRigJson?: string;
   cacheDir: string;
   hdrPath?: string;
   cacheKey?: string;
@@ -36,7 +37,7 @@ interface WasmSessionHandle {
 }
 
 interface WasmBindings {
-  MockupSession: new (glbBytes: Uint8Array, hdrBytes?: Uint8Array) => WasmSessionHandle;
+  MockupSession: new (glbBytes: Uint8Array, hdrBytes?: Uint8Array, foldRigJson?: string) => WasmSessionHandle;
 }
 
 
@@ -99,7 +100,7 @@ async function runWorker(): Promise<void> {
       let session = sessionsByHdr.get(group.hdrPath);
       if (!session) {
         const hdrBytes = await readFile(group.hdrPath);
-        session = new wasm.MockupSession(glbBytes, hdrBytes);
+        session = new wasm.MockupSession(glbBytes, hdrBytes, data.foldRigJson);
         sessionsByHdr.set(group.hdrPath, session);
       }
       completed += await processShotGroup(session, diskCache, group);

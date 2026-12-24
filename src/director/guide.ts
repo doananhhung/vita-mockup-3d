@@ -419,8 +419,9 @@ const SCHEMA_SECTIONS: Readonly<Record<Exclude<SchemaSectionId, "all">, string>>
     '- screenSegment?: ScreenSegment, focusRect?: [x,y,w,h] as shares of the screen',
     '- action?: { startSec, endSec, rect: [x,y,w,h], textPx? } computes a readable close-up: times in seconds of the recording, rect and textPx in its pixels. Needs motion.preset "focus_zoom" and no devices, focusRect or keyframes',
     '- deviceBlurPx?: 0..40, deviceBlurStartSec?, blurKeyframes?: [{ timeSec, value, easing? }], opacityKeyframes?: [{ timeSec, value, easing? }]',
+    '- foldKeyframes?: [{ timeSec, value: 0..1, easing? }] (foldable phones only; 0 open, 1 shut), coverScreenSegment?: ScreenSegment (outer display; default: screenSegment)',
     '- background?, backgroundOrbs?, lighting?, shadow?, glassReflectionIntensity?: as at the root',
-    '- devices?: [{ id, deviceId?, zIndex?, framing?, viewport?, motion?, lighting?, shadow?, glassReflectionIntensity?, screenSegment?, focusRect?, blurPx?: 0..40, blurStartSec?, blurKeyframes?, opacityKeyframes? }] (1..4)',
+    '- devices?: [{ id, deviceId?, zIndex?, framing?, viewport?, motion?, lighting?, shadow?, glassReflectionIntensity?, screenSegment?, focusRect?, blurPx?: 0..40, blurStartSec?, blurKeyframes?, opacityKeyframes?, foldKeyframes?, coverScreenSegment? }] (1..4)',
   ].join("\n"),
   overlay: [
     '## Overlay (overlays[]; sizes scale with the short side / 1080)',

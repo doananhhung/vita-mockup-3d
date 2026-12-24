@@ -9,7 +9,7 @@ use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::color::linear_to_srgb;
-use crate::pass1::{GLASS_SPEC_MAX, Pass1Frame};
+use crate::pass1::{GLASS_SPEC_MAX, Pass1Frame, ScreenProjection};
 use crate::Texture;
 
 const SRGB_LUT_SIZE: usize = 16384;
@@ -324,6 +324,63 @@ fn fill_background(
     }
 }
 
+/// The pictures on the displays of a device.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ScreenTextures<'a> {
+    pub main: Option<&'a Texture>,
+    /// The outer display of a foldable phone.
+    pub cover: Option<&'a Texture>,
+}
+
+/// The piece of a display that a pixel shows.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ScreenHit {
+    pub index: usize,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub uv: Vec2,
+    /// How far the pixel is outside of the piece, in shares of the display.
+    pub outside: f32,
+}
+
+/// Finds the display piece at a pixel: the one that contains it, the nearest to the camera first.
+/// A pixel on an edge can be just outside of every piece; then the closest piece wins.
+pub(crate) fn locate_on_screen(screens: &[ScreenProjection], fx: f32, fy: f32) -> Option<ScreenHit> {
+    let mut best: Option<(ScreenHit, f32)> = None;
+    for (index, screen) in screens.iter().enumerate().filter(|(_, s)| s.visible) {
+        let hm = &screen.homography_px_to_uv;
+        // The third component is one over the distance from the camera.
+        let near = hm[6] * fx + hm[7] * fy + hm[8];
+        if near <= 1e-8 {
+            continue;
+        }
+        let uv = Vec2::new(hm[0] * fx + hm[1] * fy + hm[2], hm[3] * fx + hm[4] * fy + hm[5]) / near;
+        let [u0, u1] = screen.u_range;
+        let outside = (u0 - uv.x).max(uv.x - u1).max(-uv.y).max(uv.y - 1.0).max(0.0);
+        let better = best.is_none_or(|(b, b_near)| {
+            if (outside - b.outside).abs() < 1e-4 { near > b_near } else { outside < b.outside }
+        });
+        if better {
+            best = Some((ScreenHit { index, uv, outside }, near));
+        }
+    }
+    best.map(|(hit, _)| hit)
+}
+
+/// The homography and picture at a pixel. Phones with one flat display always use the same one.
+fn screen_at<'a>(
+    screens: &[ScreenProjection],
+    textures: ScreenTextures<'a>,
+    fx: f32,
+    fy: f32,
+) -> (Option<&'a Texture>, Option<[f32; 9]>) {
+    let screen = match screens {
+        [only] => Some(only).filter(|s| s.visible),
+        _ => locate_on_screen(screens, fx, fy).map(|hit| &screens[hit.index]),
+    };
+    let texture = if screen.is_some_and(|s| s.screen_id == 1) { textures.cover } else { textures.main };
+    (texture, screen.map(|s| s.homography_px_to_uv))
+}
+
 fn sample_screen_linear(
     screen_tex: Option<&Texture>,
     homography: Option<[f32; 9]>,
@@ -382,8 +439,7 @@ fn add_screen_pixel_contribution(
     pass1: &Pass1Frame,
     local_idx: usize,
     sa_u8: u8,
-    screen_tex: Option<&Texture>,
-    homography: Option<[f32; 9]>,
+    textures: ScreenTextures<'_>,
     fx: f32,
     fy: f32,
     aniso_taps: f32,
@@ -397,6 +453,7 @@ fn add_screen_pixel_contribution(
         f32::from(pass1.glass_spec[s3 + 1]),
         f32::from(pass1.glass_spec[s3 + 2]),
     ) * spec_scale;
+    let (screen_tex, homography) = screen_at(&pass1.screens, textures, fx, fy);
     let total_lin = sample_screen_linear(screen_tex, homography, fx, fy, aniso_taps) + spec_lin;
     fg[0] += f32::from(encode_srgb_u8(total_lin.x, lut)) / 255.0 * a_s;
     fg[1] += f32::from(encode_srgb_u8(total_lin.y, lut)) / 255.0 * a_s;
@@ -407,7 +464,7 @@ fn add_screen_pixel_contribution(
 fn composite_bbox_pixels(
     out: &mut [u8],
     pass1: &Pass1Frame,
-    screen_tex: Option<&Texture>,
+    textures: ScreenTextures<'_>,
     config: &Pass2Config,
     rgba_output: bool,
     is_transparent_bg: bool,
@@ -415,7 +472,6 @@ fn composite_bbox_pixels(
     let w = pass1.frame_width as usize;
     let ch = if rgba_output { 4 } else { 3 };
     let lut = LINEAR_TO_SRGB_LUT.as_slice();
-    let homography = pass1.screens.first().filter(|s| s.visible).map(|s| s.homography_px_to_uv);
     let spec_scale = (GLASS_SPEC_MAX / 255.0) * config.glass_reflection_intensity.max(0.0);
     let aniso_taps = config.aniso_max_taps.max(1.0);
     let (bx0, by0, bw, bh) = (pass1.bbox.x as usize, pass1.bbox.y as usize, pass1.bbox.w as usize, pass1.bbox.h as usize);
@@ -437,7 +493,7 @@ fn composite_bbox_pixels(
                 f32::from(pass1.body_rgba[b4 + 3]) / 255.0,
             ];
             if sa_u8 > 0 {
-                add_screen_pixel_contribution(&mut fg, pass1, local_idx, sa_u8, screen_tex, homography, (bx0 + lx) as f32 + 0.5, fy, aniso_taps, spec_scale, lut);
+                add_screen_pixel_contribution(&mut fg, pass1, local_idx, sa_u8, textures, (bx0 + lx) as f32 + 0.5, fy, aniso_taps, spec_scale, lut);
             }
             blend_foreground_pixel(out, (y * w + bx0 + lx) * ch, fg, rgba_output, is_transparent_bg);
         }
@@ -465,6 +521,18 @@ pub fn composite_pass2_with_bg(
     config: &Pass2Config,
     rgba_output: bool,
 ) -> Result<Vec<u8>, String> {
+    composite_pass2_screens(pass1, ScreenTextures { main: screen_tex, cover: None }, background, bg_rgb24, config, rgba_output)
+}
+
+/// [`composite_pass2_with_bg`] with a picture for each display of a foldable phone.
+pub fn composite_pass2_screens(
+    pass1: &Pass1Frame,
+    textures: ScreenTextures<'_>,
+    background: &BackgroundSpec,
+    bg_rgb24: Option<&[u8]>,
+    config: &Pass2Config,
+    rgba_output: bool,
+) -> Result<Vec<u8>, String> {
     validate_pass1_buffers(pass1)?;
     let w = pass1.frame_width as usize;
     let h = pass1.frame_height as usize;
@@ -475,14 +543,14 @@ pub fn composite_pass2_with_bg(
         return Ok(out);
     }
     let is_transparent_bg = matches!(background, BackgroundSpec::Transparent);
-    composite_bbox_pixels(&mut out, pass1, screen_tex, config, rgba_output, is_transparent_bg);
+    composite_bbox_pixels(&mut out, pass1, textures, config, rgba_output, is_transparent_bg);
     Ok(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pass1::{Bbox, ScreenProjection};
+    use crate::pass1::Bbox;
 
     #[test]
     fn pass2_preserves_exact_ui_color_without_tonemapping() {
@@ -501,6 +569,7 @@ mod tests {
                 screen_bbox: Bbox { x: 1, y: 1, w: 2, h: 2 },
                 projected_width_px: 2.0,
                 projected_height_px: 2.0,
+                u_range: [0.0, 1.0],
             }],
         };
         let out = composite_pass2(

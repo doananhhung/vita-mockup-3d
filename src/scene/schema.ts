@@ -89,6 +89,11 @@ export const opacityKeyframeSchema = scalarKeyframeSchema.extend({
   value: z.number().min(0).max(1),
 });
 
+/** How far a foldable phone is shut: 0 is open and 1 is shut. */
+export const foldKeyframeSchema = scalarKeyframeSchema.extend({
+  value: z.number().min(0).max(1),
+});
+
 export const ambientOrbSchema = strictV2({
   colorRgb: rgbTupleSchema,
   opacity: z.number().min(0).max(1).default(0.18),
@@ -692,6 +697,8 @@ export const deviceLayerSchema = strictV2({
   blurStartSec: z.number().min(0).default(0),
   blurKeyframes: z.array(blurKeyframeSchema).min(1).max(32).optional(),
   opacityKeyframes: z.array(opacityKeyframeSchema).min(1).max(32).optional(),
+  foldKeyframes: z.array(foldKeyframeSchema).min(1).max(32).optional(),
+  coverScreenSegment: screenSegmentSchema.optional(),
 });
 export type DeviceLayerConfig = z.infer<typeof deviceLayerSchema>;
 
@@ -717,6 +724,10 @@ export const shotSchema = strictV2({
     deviceBlurStartSec: z.number().min(0).default(0),
     blurKeyframes: z.array(blurKeyframeSchema).min(1).max(32).optional(),
     opacityKeyframes: z.array(opacityKeyframeSchema).min(1).max(32).optional(),
+    /** For foldable phones, here or on a device of the shot. */
+    foldKeyframes: z.array(foldKeyframeSchema).min(1).max(32).optional(),
+    /** The recording on the outer display of a foldable phone. Default: the same as `screenSegment`. */
+    coverScreenSegment: screenSegmentSchema.optional(),
     motion: shotMotionV2Schema.default({
       preset: "rise_in",
       easing: "ease_in_out_cubic",
@@ -897,6 +908,8 @@ export interface ResolvedDeviceLayer {
   focusRect?: [number, number, number, number];
   blurKeyframes: ScalarKeyframe[];
   opacityKeyframes: ScalarKeyframe[];
+  foldKeyframes?: ScalarKeyframe[];
+  coverScreenSegment?: ResolvedScreenSegment;
 }
 
 export interface ResolvedShot {
@@ -974,6 +987,20 @@ export const deviceMetaSchema = z.object({
       cutoutNode: z.string().optional(),
     }),
   ),
+  /** The hinge of a foldable phone, as `FoldRig` in `core/src/fold.rs`. Its second screen is the outer display. */
+  fold: z
+    .object({
+      screenNode: z.string().min(1),
+      panelNodes: z.array(z.string().min(1)).length(2),
+      hingeNode: z.string().min(1).optional(),
+      coverNode: z.string().min(1),
+      coverMaterial: z.string().min(1),
+      pivotZ: z.number(),
+      bendHalfWidth: z.number().positive(),
+      hingeRise: z.number(),
+      spine: z.object({ radius: z.number().positive(), halfLength: z.number().positive(), material: z.string().min(1) }).optional(),
+    })
+    .optional(),
 });
 
 export type DeviceMeta = z.infer<typeof deviceMetaSchema>;
@@ -1425,6 +1452,16 @@ function resolveShotMotionV2(m: ShotConfig["motion"]): ResolvedDeviceLayer["moti
   };
 }
 
+function resolveFold(
+  foldKeyframes: ScalarKeyframe[] | undefined,
+  coverScreenSegment: ScreenSegmentConfig | undefined,
+): Pick<ResolvedDeviceLayer, "foldKeyframes" | "coverScreenSegment"> {
+  return {
+    ...(foldKeyframes ? { foldKeyframes: [...foldKeyframes].sort((a, b) => a.timeSec - b.timeSec) } : {}),
+    ...(coverScreenSegment ? { coverScreenSegment } : {}),
+  };
+}
+
 function resolveSingleDeviceLayer(
   parsed: SceneConfigV2,
   shot: ShotConfig,
@@ -1452,6 +1489,7 @@ function resolveSingleDeviceLayer(
     ...(devScreen ? { screenSegment: devScreen } : {}),
     ...(dev.focusRect ? { focusRect: dev.focusRect } : {}),
     blurKeyframes: devBlur, opacityKeyframes: devOpacity,
+    ...resolveFold(dev.foldKeyframes ?? shot.foldKeyframes, dev.coverScreenSegment ?? shot.coverScreenSegment),
   };
 }
 
@@ -1475,6 +1513,7 @@ function resolveDeviceLayersForShot(
       ...(screenSeg ? { screenSegment: screenSeg } : {}),
       ...(shot.focusRect ? { focusRect: shot.focusRect } : {}),
       blurKeyframes: shotBlurKeyframes, opacityKeyframes: shotOpacityKeyframes,
+      ...resolveFold(shot.foldKeyframes, shot.coverScreenSegment),
     }];
   }
   return shot.devices

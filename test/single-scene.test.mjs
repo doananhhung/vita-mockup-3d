@@ -97,7 +97,7 @@ async function main() {
   assert.equal(pf.ok, true, `Preflight failed: ${pf.errors.join("; ")}`);
   assert.deepEqual(pf.availableModels, devices.map(d => d.deviceId));
   assert.ok(envPresets.includes("studio") && envPresets.includes("studio_bright"));
-  for (const id of [DEFAULT_DEVICE_ID, "android-ultra", "android-orbit", "android-bar", "android-pixel-8", "galaxy-s26-ultra", "galaxy-s23-ultra-green", "iphone-18-pro-max"]) {
+  for (const id of [DEFAULT_DEVICE_ID, "android-ultra", "android-orbit", "android-bar", "android-pixel-8", "galaxy-s26-ultra", "galaxy-s23-ultra-green", "iphone-18-pro-max", "iphone-15-pro-max", "iphone-duo"]) {
     assert.ok(pf.availableModels.includes(id), id);
   }
 

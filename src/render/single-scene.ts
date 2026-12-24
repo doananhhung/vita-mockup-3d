@@ -21,6 +21,7 @@ import { prepareOutput, type PendingOutput } from "../media/publish.js";
 import {
   buildDevicePass1SetupJson,
   computeDeviceFramePose,
+  foldRigJson,
   loadHdrAssetsForShots,
   loadModelAssets,
   loadWasmBindings,
@@ -124,7 +125,7 @@ export async function renderSinglePreview(options: RenderPreviewOptions, scene: 
 
   const clip = await prepareScreenClip(scene, meta, runtime, totalFrames, media);
   const warningDetails: RenderWarning[] = [...(clip?.warnings ?? [])];
-  const session = new wasm.MockupSession(glbBytes, hdrBytes);
+  const session = new wasm.MockupSession(glbBytes, hdrBytes, foldRigJson(meta));
 
   try {
     const t0 = performance.now();
@@ -239,7 +240,7 @@ export async function renderSingleContactSheet(
   const { glbBytes, hdrBytes, meta } = await loadSceneAssets(cellScene);
   const clip = await prepareScreenClip(cellScene, meta, runtime, totalFrames, media);
   const warningDetails: RenderWarning[] = [...(clip?.warnings ?? [])];
-  const session = new wasm.MockupSession(glbBytes, hdrBytes);
+  const session = new wasm.MockupSession(glbBytes, hdrBytes, foldRigJson(meta));
 
   // Pre-decode screen frames only for the sampled indices in one sequential FFmpeg pass.
   const screenFrames = new Map<number, Buffer>();
@@ -405,13 +406,14 @@ export async function renderSingleVideo(options: RenderVideoOptions, scene: Scen
       workerCountUsed = Math.min(runtime.workerCount, missingTasks.length);
       await renderMissingPass1GroupsInWorkers({
         glbPath: modelPath,
+        foldRigJson: foldRigJson(meta),
         cacheDir,
         groups: [{ hdrPath, cacheKey, setupJson, tasks: missingTasks }],
         workerCount: workerCountUsed,
       });
       pass1RenderedFrames = missingTasks.length;
     } else {
-      const session = new wasm.MockupSession(glbBytes, hdrBytes);
+      const session = new wasm.MockupSession(glbBytes, hdrBytes, foldRigJson(meta));
       try {
         for (const task of missingTasks) {
           const frame = await renderAndStore(session, task.frameIndex, task.poseJson);
@@ -487,7 +489,7 @@ export async function renderSingleVideo(options: RenderVideoOptions, scene: Scen
         singleBody = undefined;
         if (!body) {
           // A disk entry can be corrupt or evicted between probe and consumption.
-          repair ??= new wasm.MockupSession(glbBytes, hdrBytes);
+          repair ??= new wasm.MockupSession(glbBytes, hdrBytes, foldRigJson(meta));
           body = await renderAndStore(repair, index, poseJson(index));
           const hit = preCachedSources.get(index);
           preCachedSources.delete(index); // a pose can stop being a hit only once

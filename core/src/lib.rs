@@ -103,6 +103,7 @@ mod geometry;
 mod gltf;
 mod light;
 mod material;
+pub mod fold;
 pub mod math;
 pub mod pass1;
 pub mod pass2;
@@ -113,6 +114,7 @@ mod texture;
 pub use animation::{AnimationClip, Channel, Interpolation, Keyframes};
 pub use camera::{Camera, Focus};
 pub use color::Rgb;
+pub use fold::{FoldRig, Foldable};
 pub use environment::{Environment, EnvironmentMap, SoftBox, Studio};
 pub use geometry::{
     Geometry, Glyph, GlyphShapes, MorphTarget, Shape, SkinWeights, StlError, TextError,
@@ -123,9 +125,9 @@ pub use material::{Blending, Material, Shading, Side};
 pub use math::{Aabb, Mat3, Mat4, Quat, Vec2, Vec3, Vec4, deg, euler, euler_deg, vec2, vec3, vec4};
 pub use pass1::{
     Bbox, MaterialMode, Pass1Config, Pass1Frame, ScreenProjection, apply_material_mode,
-    render_pass1,
+    render_pass1, render_pass1_folded,
 };
-pub use pass2::{BackgroundSpec, Pass2Config, composite_pass2};
+pub use pass2::{BackgroundSpec, Pass2Config, ScreenTextures, composite_pass2};
 pub use render::{Bloom, Pixels, Renderer, ToneMapping};
 pub use scene::{
     Background, Fog, Instances, Mesh, Node, NodeId, Object, Particle, Particles, Reflector, Scene,

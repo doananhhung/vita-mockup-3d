@@ -1,0 +1,57 @@
+{
+  "deviceId": "iphone-duo",
+  "displayName": "iPhone Duo Concept (Foldable)",
+  "version": "1.0.0",
+  "dimensionsMeters": {
+    "width": 0.16818047147240647,
+    "height": 0.12118,
+    "depth": 0.012307631023088654
+  },
+  "triangleCount": 49216,
+  "glbSizeBytes": 3551076,
+  "dracoCompressed": false,
+  "screens": [
+    {
+      "id": 0,
+      "nodeName": "SCREEN_0",
+      "materialName": "SCREEN_0_display",
+      "widthMeters": 0.15890167095882848,
+      "heightMeters": 0.11190117616815815,
+      "aspectRatio": 1.4200178800626806,
+      "recommendedResolutionPx": [
+        2048,
+        1442
+      ]
+    },
+    {
+      "id": 1,
+      "nodeName": "Out Display",
+      "materialName": "OLED",
+      "widthMeters": 0.077201,
+      "heightMeters": 0.115101,
+      "aspectRatio": 0.670724,
+      "recommendedResolutionPx": [
+        1080,
+        1610
+      ]
+    }
+  ],
+  "fold": {
+    "screenNode": "SCREEN_0",
+    "panelNodes": [
+      "Frame L",
+      "Frame R"
+    ],
+    "hingeNode": "Hinge",
+    "coverNode": "Out Display",
+    "coverMaterial": "OLED",
+    "pivotZ": 0.006,
+    "bendHalfWidth": 0.003,
+    "hingeRise": 0.0059,
+    "spine": {
+      "radius": 0.0061,
+      "halfLength": 0.0602,
+      "material": "Titanium"
+    }
+  }
+}

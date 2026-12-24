@@ -7,6 +7,7 @@
 use glam::{Mat3, Mat4, Vec2, Vec3, Vec4};
 use serde::{Deserialize, Serialize};
 
+use crate::fold::Foldable;
 use crate::render::{prepare, raster, shade::ShadeContext, shadow::ShadowMap};
 use crate::{Background, Camera, NodeId, Rgb, Scene, ToneMapping};
 
@@ -70,6 +71,13 @@ pub struct ScreenProjection {
     /// Approximate projected width/height of the screen in pixels (for `MIN_SCREEN_PX` checks).
     pub projected_width_px: f32,
     pub projected_height_px: f32,
+    /// Share of the display's width that this flat piece covers. A bent display has several pieces.
+    #[serde(default = "full_range")]
+    pub u_range: [f32; 2],
+}
+
+fn full_range() -> [f32; 2] {
+    [0.0, 1.0]
 }
 
 /// Compact cacheable output of Pass 1 for a single frame.
@@ -149,6 +157,24 @@ pub fn render_pass1(
     camera: &Camera,
     screen_node: Option<NodeId>,
     config: &Pass1Config,
+) -> Pass1Frame {
+    render_pass1_with(scene, camera, config, |view_proj, size, bbox| {
+        screen_node.and_then(|id| compute_screen_projection(scene, id, view_proj, size.x, size.y, bbox)).into_iter().collect()
+    })
+}
+
+/// Pass 1 of a foldable phone, already posed with [`Foldable::pose`] at the same `fold`.
+pub fn render_pass1_folded(scene: &Scene, camera: &Camera, foldable: &Foldable, fold: f32, config: &Pass1Config) -> Pass1Frame {
+    render_pass1_with(scene, camera, config, |view_proj, size, bbox| {
+        foldable.projections(scene, fold, view_proj, size, camera.position, bbox)
+    })
+}
+
+fn render_pass1_with(
+    scene: &Scene,
+    camera: &Camera,
+    config: &Pass1Config,
+    project: impl FnOnce(Mat4, Vec2, Bbox) -> Vec<ScreenProjection>,
 ) -> Pass1Frame {
     let width = config.width.max(1) as usize;
     let height = config.height.max(1) as usize;
@@ -262,19 +288,7 @@ pub fn render_pass1(
         glass_spec.extend_from_slice(raster_out.glass_spec[row].as_flattened());
     }
 
-    let mut screens = Vec::new();
-    if let Some(node_id) = screen_node
-        && let Some(proj) = compute_screen_projection(
-            scene,
-            node_id,
-            view_proj,
-            width as f32,
-            height as f32,
-            screen_bbox,
-        )
-    {
-        screens.push(proj);
-    }
+    let screens = project(view_proj, Vec2::new(width as f32, height as f32), screen_bbox);
 
     Pass1Frame {
         frame_width: width as u32,
@@ -340,6 +354,20 @@ pub fn compute_screen_projection(
     let u_vec = (e1 * du2.y - e2 * du1.y) / det;
     let v_vec = (e2 * du1.x - e1 * du2.x) / det;
     let origin = p0 - u_vec * uv0.x - v_vec * uv0.y;
+    Some(project_plane(origin, u_vec, v_vec, view_proj, Vec2::new(width, height), screen_bbox, full_range()))
+}
+
+/// Homography of a flat piece of a display. `origin` is where (u, v) = (0, 0) would be on its plane.
+pub(crate) fn project_plane(
+    origin: Vec3,
+    u_vec: Vec3,
+    v_vec: Vec3,
+    view_proj: Mat4,
+    size: Vec2,
+    screen_bbox: Bbox,
+    u_range: [f32; 2],
+) -> ScreenProjection {
+    let (width, height) = (size.x, size.y);
 
     let to_px_clip = |c: Vec4| {
         Vec3::new(
@@ -354,14 +382,15 @@ pub fn compute_screen_projection(
 
     let m = Mat3::from_cols(col_u, col_v, col_0);
     if m.determinant().abs() < 1e-12 {
-        return Some(ScreenProjection {
+        return ScreenProjection {
             screen_id: 0,
             visible: false,
             homography_px_to_uv: [0.0; 9],
             screen_bbox,
             projected_width_px: 0.0,
             projected_height_px: 0.0,
-        });
+            u_range,
+        };
     }
     let h = m.inverse();
     // Store row-major for direct dot-product evaluation in Pass 2 and JSON inspection.
@@ -375,8 +404,9 @@ pub fn compute_screen_projection(
         let q = m * Vec3::new(u, v, 1.0);
         (q.z > 1e-5).then(|| Vec2::new(q.x / q.z, q.y / q.z))
     };
+    let [u0, u1] = u_range;
     let (projected_width_px, projected_height_px) =
-        match (project_uv(0.0, 0.0), project_uv(1.0, 0.0), project_uv(0.0, 1.0), project_uv(1.0, 1.0)) {
+        match (project_uv(u0, 0.0), project_uv(u1, 0.0), project_uv(u0, 1.0), project_uv(u1, 1.0)) {
             (Some(c00), Some(c10), Some(c01), Some(c11)) => (
                 0.5 * (c00.distance(c10) + c01.distance(c11)),
                 0.5 * (c00.distance(c01) + c10.distance(c11)),
@@ -384,14 +414,15 @@ pub fn compute_screen_projection(
             _ => (screen_bbox.w as f32, screen_bbox.h as f32),
         };
 
-    Some(ScreenProjection {
+    ScreenProjection {
         screen_id: 0,
         visible: screen_bbox.w > 0 && screen_bbox.h > 0,
         homography_px_to_uv,
         screen_bbox,
         projected_width_px,
         projected_height_px,
-    })
+        u_range,
+    }
 }
 
 fn find_mesh_in_subtree(scene: &Scene, root: NodeId) -> Option<(NodeId, &crate::Mesh)> {

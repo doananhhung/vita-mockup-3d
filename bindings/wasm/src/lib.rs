@@ -5,11 +5,11 @@ use std::sync::Arc;
 
 use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
-use vita_mockup_core::pass2::composite_pass2_with_bg;
+use vita_mockup_core::pass2::{composite_pass2_screens, composite_pass2_with_bg};
 use vita_mockup_core::{
-    BackgroundSpec, Camera, Environment, EnvironmentMap, Geometry, Light, Material, MaterialMode,
+    BackgroundSpec, Camera, Environment, EnvironmentMap, FoldRig, Foldable, Geometry, Light, Material, MaterialMode,
     Model, Node, NodeId, Pass1Config, Pass1Frame, Pass2Config, Rgb, Scene, ScreenProjection,
-    Texture, ToneMapping, apply_material_mode, render_pass1,
+    ScreenTextures, Texture, ToneMapping, apply_material_mode, render_pass1, render_pass1_folded,
 };
 use wasm_bindgen::prelude::*;
 
@@ -66,6 +66,9 @@ struct FramePoseDto {
     camera_fov_deg: f32,
     shadow_offset_y: Option<f32>,
     shadow_scale: Option<f32>,
+    /// 0 is open and 1 is shut. Only for models with a hinge.
+    #[serde(default)]
+    fold: f32,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -139,6 +142,7 @@ struct CachedPreparedScene {
     scene: Scene,
     root_node: NodeId,
     screen_node: Option<NodeId>,
+    foldable: Option<Foldable>,
     shadow_node: Option<NodeId>,
     shadow_mode: ShadowModeKind,
 }
@@ -150,6 +154,7 @@ pub struct MockupSession {
     model: Model,
     env_map: Option<Arc<EnvironmentMap>>,
     floating_shadow_tex: Texture,
+    fold_rig: Option<FoldRig>,
     cached: RefCell<Option<CachedPreparedScene>>,
 }
 
@@ -165,6 +170,7 @@ impl MockupSession {
                 &self.model,
                 &self.env_map,
                 &self.floating_shadow_tex,
+                self.fold_rig.as_ref(),
                 setup_json,
                 setup,
             )?);
@@ -177,9 +183,14 @@ impl MockupSession {
 
 #[wasm_bindgen]
 impl MockupSession {
-    /// Parses the `.glb` device model and optional `.hdr` studio environment once.
+    /// Parses the `.glb` device model and optional `.hdr` studio environment once. `fold_rig_json`
+    /// describes the hinge of a foldable phone.
     #[wasm_bindgen(constructor)]
-    pub fn new(glb_bytes: &[u8], hdr_bytes: Option<Vec<u8>>) -> Result<MockupSession, JsValue> {
+    pub fn new(glb_bytes: &[u8], hdr_bytes: Option<Vec<u8>>, fold_rig_json: Option<String>) -> Result<MockupSession, JsValue> {
+        let fold_rig = fold_rig_json
+            .map(|json| serde_json::from_str::<FoldRig>(&json))
+            .transpose()
+            .map_err(|e| JsValue::from_str(&format!("Invalid fold rig JSON: {e}")))?;
         let model = Model::from_gltf(glb_bytes)
             .map_err(|e| JsValue::from_str(&format!("Failed to load GLB model: {e}")))?;
         let env_map = match hdr_bytes {
@@ -194,6 +205,7 @@ impl MockupSession {
             model,
             env_map,
             floating_shadow_tex: build_floating_shadow_texture(),
+            fold_rig,
             cached: RefCell::new(None),
         })
     }
@@ -226,7 +238,10 @@ impl MockupSession {
             exposure: setup.exposure,
             tone_mapping,
         };
-        serialize_pass1_result(render_pass1(&prepared.scene, &camera, prepared.screen_node, &config))
+        serialize_pass1_result(match &prepared.foldable {
+            Some(foldable) => render_pass1_folded(&prepared.scene, &camera, foldable, pose.fold, &config),
+            None => render_pass1(&prepared.scene, &camera, prepared.screen_node, &config),
+        })
     }
 }
 
@@ -256,6 +271,7 @@ fn build_prepared_scene(
     model: &Model,
     env_map: &Option<Arc<EnvironmentMap>>,
     floating_shadow_tex: &Texture,
+    fold_rig: Option<&FoldRig>,
     setup_key: &str,
     setup: &SceneSetupDto,
 ) -> Result<CachedPreparedScene, JsValue> {
@@ -272,6 +288,10 @@ fn build_prepared_scene(
     let mut scene = Scene::new().environment(env);
     let inst = model.add_to(&mut scene, None);
     let screen_node = apply_material_mode(&mut scene, setup.material_mode);
+    let foldable = fold_rig
+        .map(|rig| Foldable::attach(&mut scene, rig))
+        .transpose()
+        .map_err(|e| JsValue::from_str(&e))?;
     let use_floor_shadow = shadow_mode == ShadowModeKind::Floor;
 
     if let Some(lights) = &setup.custom_lights {
@@ -286,6 +306,7 @@ fn build_prepared_scene(
         scene,
         root_node: inst.root,
         screen_node,
+        foldable,
         shadow_node,
         shadow_mode,
     })
@@ -322,8 +343,12 @@ fn apply_frame_transforms(prepared: &mut CachedPreparedScene, pose: &FramePoseDt
         pose.device_rotation_deg[0].to_radians(),
         pose.device_rotation_deg[2].to_radians(),
     );
-    prepared.scene[prepared.root_node].position = Vec3::from(pose.device_position);
-    prepared.scene[prepared.root_node].rotation = rot;
+    let (offset, turn) = match &prepared.foldable {
+        Some(foldable) => foldable.pose(&mut prepared.scene, pose.fold),
+        None => (Vec3::ZERO, Quat::IDENTITY),
+    };
+    prepared.scene[prepared.root_node].position = Vec3::from(pose.device_position) + rot * (offset * pose.device_scale);
+    prepared.scene[prepared.root_node].rotation = rot * turn;
     prepared.scene[prepared.root_node].scale = Vec3::splat(pose.device_scale);
 
     let Some(shadow_id) = prepared.shadow_node else {
@@ -374,6 +399,11 @@ fn build_pass1_frame(meta: Pass1MetaIn, body_rgba: &[u8], screen_alpha: &[u8], g
     }
 }
 
+fn screen_texture(rgb: Option<Vec<u8>>, width: u32, height: u32) -> Option<Texture> {
+    rgb.filter(|rgb| !rgb.is_empty() && width > 0 && height > 0)
+        .map(|rgb| Texture::from_rgb8_with_max_levels(width, height, &rgb, true, 5))
+}
+
 fn composite_pass2_common(
     meta_json: &str,
     body_rgba: &[u8],
@@ -384,20 +414,17 @@ fn composite_pass2_common(
     screen_height: u32,
     bg_rgb: Option<Vec<u8>>,
     params_json: &str,
+    cover: Option<Texture>,
 ) -> Result<Vec<u8>, JsValue> {
     let meta: Pass1MetaIn = serde_json::from_str(meta_json)
         .map_err(|e| JsValue::from_str(&format!("Invalid Pass 1 meta JSON: {e}")))?;
     let params: Pass2ParamsDto = serde_json::from_str(params_json)
         .map_err(|e| JsValue::from_str(&format!("Invalid Pass 2 params JSON: {e}")))?;
     let pass1 = build_pass1_frame(meta, body_rgba, screen_alpha, glass_spec);
-    let screen_tex = match screen_rgb {
-        Some(rgb) if !rgb.is_empty() && screen_width > 0 && screen_height > 0 => {
-            Some(Texture::from_rgb8_with_max_levels(screen_width, screen_height, &rgb, true, 5))
-        }
-        _ => None,
-    };
+    let screen_tex = screen_texture(screen_rgb, screen_width, screen_height);
     let cfg = Pass2Config { aniso_max_taps: params.aniso_max_taps, glass_reflection_intensity: params.glass_reflection_intensity };
-    composite_pass2_with_bg(&pass1, screen_tex.as_ref(), &params.background, bg_rgb.as_deref(), &cfg, params.rgba_output)
+    let textures = ScreenTextures { main: screen_tex.as_ref(), cover: cover.as_ref() };
+    composite_pass2_screens(&pass1, textures, &params.background, bg_rgb.as_deref(), &cfg, params.rgba_output)
         .map_err(|e| JsValue::from_str(&e))
 }
 
@@ -423,6 +450,7 @@ pub fn composite_pass2_frame(
         screen_height,
         None,
         params_json,
+        None,
     )
 }
 
@@ -504,7 +532,8 @@ impl VideoCompositor {
 }
 
 /// Extended Pass 2 compositor accepting an optional pre-scaled RGB24 background image
-/// (`frame_width * frame_height * 3` bytes) for `BackgroundSpec::Image`.
+/// (`frame_width * frame_height * 3` bytes) for `BackgroundSpec::Image`, and the picture on the
+/// outer display of a foldable phone.
 #[wasm_bindgen]
 pub fn composite_pass2_frame_v2(
     meta_json: &str,
@@ -516,6 +545,9 @@ pub fn composite_pass2_frame_v2(
     screen_height: u32,
     bg_rgb: Option<Vec<u8>>,
     params_json: &str,
+    cover_rgb: Option<Vec<u8>>,
+    cover_width: Option<u32>,
+    cover_height: Option<u32>,
 ) -> Result<Vec<u8>, JsValue> {
     composite_pass2_common(
         meta_json,
@@ -527,6 +559,7 @@ pub fn composite_pass2_frame_v2(
         screen_height,
         bg_rgb,
         params_json,
+        screen_texture(cover_rgb, cover_width.unwrap_or(0), cover_height.unwrap_or(0)),
     )
 }
 

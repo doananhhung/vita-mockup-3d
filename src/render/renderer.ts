@@ -39,7 +39,7 @@ import {
 import { renderClipSoundBed } from "../media/clip-sound.js";
 import { solveActionShot, type ActionWarning } from "../director/action.js";
 import { prepareOutput, publishOutput } from "../media/publish.js";
-import { createLayerClips, openScreenFrames, type LayerClip, type ScreenFrames } from "../media/screen.js";
+import { createLayerClips, openScreenFrames, prepareDeviceClip, type DeviceScreens, type LayerClip, type ScreenFrames } from "../media/screen.js";
 import {
   blendRgbaOverRgba,
   createOverlaySession,
@@ -100,7 +100,7 @@ export interface VideoCompositor {
 
 export interface WasmModuleBindings {
   VideoCompositor: new (params: string) => VideoCompositor;
-  MockupSession: new (glbBytes: Uint8Array, hdrBytes?: Uint8Array) => WasmMockupSessionHandle;
+  MockupSession: new (glbBytes: Uint8Array, hdrBytes?: Uint8Array, foldRigJson?: string) => WasmMockupSessionHandle;
   composite_pass2_frame(
     metaJson: string,
     bodyRgba: Uint8Array,
@@ -121,7 +121,15 @@ export interface WasmModuleBindings {
     screenHeight: number,
     bgRgb: Uint8Array | undefined,
     paramsJson: string,
+    coverRgb?: Uint8Array,
+    coverWidth?: number,
+    coverHeight?: number,
   ): Uint8Array;
+}
+
+/** The hinge of a foldable phone for `MockupSession`, or `undefined` for other phones. */
+export function foldRigJson(meta: DeviceMeta): string | undefined {
+  return meta.fold ? JSON.stringify(meta.fold) : undefined;
 }
 
 let cachedWasmBindings: WasmModuleBindings | null = null;
@@ -141,9 +149,7 @@ export function loadWasmBindings(): WasmModuleBindings {
 function compositePass2(
   wasm: WasmModuleBindings,
   frame: CachedPass1Frame,
-  screenRgb: Uint8Array | undefined,
-  screenWidth: number,
-  screenHeight: number,
+  { main, cover }: DeviceScreens,
   bgRgb: Uint8Array | undefined,
   paramsJson: string,
 ): Uint8Array {
@@ -153,11 +159,14 @@ function compositePass2(
       frame.bodyRgba,
       frame.screenAlpha,
       frame.glassSpec,
-      screenRgb,
-      screenWidth,
-      screenHeight,
+      main?.buffer,
+      main?.width ?? 0,
+      main?.height ?? 0,
       bgRgb,
       paramsJson,
+      cover?.buffer,
+      cover?.width,
+      cover?.height,
     );
   }
   if (bgRgb) {
@@ -168,9 +177,9 @@ function compositePass2(
     frame.bodyRgba,
     frame.screenAlpha,
     frame.glassSpec,
-    screenRgb,
-    screenWidth,
-    screenHeight,
+    main?.buffer,
+    main?.width ?? 0,
+    main?.height ?? 0,
     paramsJson,
   );
 }
@@ -349,6 +358,8 @@ export interface FramePosePayload {
   cameraFovDeg: number;
   shadowOffsetY?: number;
   shadowScale?: number;
+  /** 0 is open and 1 is shut. Only for foldable phones. */
+  fold?: number;
 }
 
 function findKeyframeSegment(
@@ -576,6 +587,21 @@ export function computeDeviceFramePose(
   deviceHeightMeters = 0.1599,
   screenSizeMeters?: { widthMeters: number; heightMeters: number },
 ): FramePosePayload {
+  const pose = computeRigidPose(device, shotFrameCount, localFrameIndex, fps, aspectRatio, deviceHeightMeters, screenSizeMeters);
+  if (!device.foldKeyframes) return pose;
+  const fold = evaluateScalarKeyframes(device.foldKeyframes, localFrameIndex / Math.max(1, fps), 0);
+  return { ...pose, fold: Math.max(0, Math.min(1, fold)) };
+}
+
+function computeRigidPose(
+  device: ResolvedDeviceLayer,
+  shotFrameCount: number,
+  localFrameIndex: number,
+  fps: number,
+  aspectRatio: number,
+  deviceHeightMeters: number,
+  screenSizeMeters: { widthMeters: number; heightMeters: number } | undefined,
+): FramePosePayload {
   const { deviceOffset, targetOffset, camZ, useViewport } = resolveDevicePlacement(device, aspectRatio, deviceHeightMeters);
   if (device.motion.keyframes && device.motion.keyframes.length >= 2) {
     const base = evaluateKeyframesPose(device.motion.keyframes, localFrameIndex / fps, device.motion.floatAmplitude, device.shadow.offsetY);
@@ -678,6 +704,13 @@ async function loadModelAssetsForShots(
   }
   const map = new Map<string, LoadedModelAssets>();
   await Promise.all([...ids].map(async (id) => map.set(id, await loadModelAssets(id))));
+  for (const shot of shots) {
+    for (const dev of shot.devices) {
+      if ((dev.foldKeyframes || dev.coverScreenSegment) && !map.get(dev.deviceId)!.meta.fold) {
+        throw new Error(`Shot "${shot.id}": "${dev.deviceId}" does not fold, so foldKeyframes and coverScreenSegment have no use. Pick a device with "fold" in the \`devices\` list.`);
+      }
+    }
+  }
   return map;
 }
 
@@ -793,13 +826,13 @@ function distributeWorkerBuckets(groups: WorkerShotGroup[], workerCount: number)
 
 function spawnPass1Worker(
   workerScriptUrl: URL,
-  glbPath: string,
+  model: { glbPath: string; foldRigJson?: string | undefined },
   cacheDir: string,
   groups: WorkerShotGroup[],
   workers: Worker[],
 ): Promise<void> {
   return new Promise<void>((resolve, reject) => {
-    const worker = new Worker(workerScriptUrl, { workerData: { glbPath, cacheDir, groups } });
+    const worker = new Worker(workerScriptUrl, { workerData: { ...model, cacheDir, groups } });
     workers.push(worker);
     let settled = false;
     worker.on("message", (msg: { ok: boolean; error?: string }) => {
@@ -825,6 +858,7 @@ function spawnPass1Worker(
 
 export async function renderMissingPass1GroupsInWorkers(params: {
   glbPath: string;
+  foldRigJson?: string | undefined;
   cacheDir: string;
   groups: WorkerShotGroup[];
   workerCount: number;
@@ -835,7 +869,7 @@ export async function renderMissingPass1GroupsInWorkers(params: {
   try {
     await Promise.all(
       buckets.map((groups) =>
-        spawnPass1Worker(workerScriptUrl, params.glbPath, params.cacheDir, groups, workers),
+        spawnPass1Worker(workerScriptUrl, { glbPath: params.glbPath, foldRigJson: params.foldRigJson }, params.cacheDir, groups, workers),
       ),
     );
   } finally {
@@ -927,7 +961,7 @@ export function sceneInputs(timeline: NormalizedTimeline): string[] {
   const { audio } = timeline;
   const files = [
     ...timeline.shots.flatMap((shot) => [
-      ...shot.devices.map((device) => device.screenSegment?.path),
+      ...shot.devices.flatMap((device) => [device.screenSegment?.path, device.coverScreenSegment?.path]),
       shot.background.type === "image" ? shot.background.path : undefined,
     ]),
     ...timeline.overlays.flatMap((overlay) => [overlay.imagePath, overlay.fontPath, overlay.callout?.iconPath]),
@@ -941,11 +975,10 @@ function clipLabel(shot: ResolvedShot, device: ResolvedDeviceLayer): string {
 }
 
 /** The screen picture of one layer for a single still. */
-async function readScreenStill(clip: LayerClip, localFrameIndex: number): Promise<SampledScreenEntry | undefined> {
+async function readScreenStill(clip: LayerClip, localFrameIndex: number): Promise<DeviceScreens> {
   const screen = openScreenFrames(clip, [localFrameIndex]);
   try {
-    const buffer = await screen.at(localFrameIndex);
-    return buffer ? { buffer, width: screen.width, height: screen.height } : undefined;
+    return await screen.at(localFrameIndex);
   } finally {
     await screen.close();
   }
@@ -1133,7 +1166,7 @@ function collectShotCheckpoints(params: {
     const modelAssets = params.modelAssetsById.get(device.deviceId)!;
     const hdrAsset = params.hdrMap.get(device.lighting.envPreset)!;
     const sKey = `${device.deviceId}|${hdrAsset.hdrPath}`;
-    const session = params.sessionsByKey.get(sKey) ?? new params.wasm!.MockupSession(modelAssets.glbBytes, hdrAsset.hdrBytes);
+    const session = params.sessionsByKey.get(sKey) ?? new params.wasm!.MockupSession(modelAssets.glbBytes, hdrAsset.hdrBytes, foldRigJson(modelAssets.meta));
     params.sessionsByKey.set(sKey, session);
     for (const lf of frames) {
       results.push(projectSingleCheckpoint(session, params.probeTimeline, params.shot, device, lf, params.probeRuntime, params.scaleX, params.scaleY, modelAssets.meta));
@@ -1217,12 +1250,12 @@ async function renderPreviewDeviceLayer(params: {
   const modelAssets = params.modelAssetsById.get(params.dev.deviceId)!;
   const hdrAsset = params.hdrMap.get(params.dev.lighting.envPreset)!;
   const sKey = `${params.dev.deviceId}|${hdrAsset.hdrPath}`;
-  const session = params.sessionsByKey.get(sKey) ?? new params.wasm.MockupSession(modelAssets.glbBytes, hdrAsset.hdrBytes);
+  const session = params.sessionsByKey.get(sKey) ?? new params.wasm.MockupSession(modelAssets.glbBytes, hdrAsset.hdrBytes, foldRigJson(modelAssets.meta));
   params.sessionsByKey.set(sKey, session);
   const { cachedFrame, pass1Ms, screenWidthPx } = renderSingleDeviceFramePass1(session, params.timeline, params.shot, params.dev, params.localFrameIndex, params.runtime, modelAssets.meta);
-  const screen = params.clip ? await readScreenStill(params.clip, params.localFrameIndex) : undefined;
+  const screen = params.clip ? await readScreenStill(params.clip, params.localFrameIndex) : {};
   const paramsJson = JSON.stringify({ anisoMaxTaps: params.runtime.anisoMaxTaps, glassReflectionIntensity: params.dev.glassReflectionIntensity ?? params.shot.glassReflectionIntensity ?? params.runtime.glassReflectionIntensity, background: params.layered ? { type: "transparent" } : toRustBackground(params.shot.background), rgbaOutput: true });
-  let devRgba = compositePass2(params.wasm, cachedFrame, screen?.buffer, screen?.width ?? 0, screen?.height ?? 0, params.layered ? undefined : params.bgRgb, paramsJson);
+  let devRgba = compositePass2(params.wasm, cachedFrame, screen, params.layered ? undefined : params.bgRgb, paramsJson);
   const blurPx = computeEffectiveDeviceBlurPx(params.dev, params.localFrameIndex, params.timeline.fps, width, height);
   if (blurPx > 0.4) devRgba = applyOpticalBlurRgba(devRgba, width, height, blurPx);
   return { devRgba, pass1Ms, screenWidthPx, opacity: computeEffectiveDeviceOpacity(params.dev, params.localFrameIndex, params.timeline.fps) };
@@ -1258,9 +1291,7 @@ async function renderDevicePreviewPng(params: DevicePreviewParams): Promise<Rend
   const prepareClip = createLayerClips(params.timeline.fps, params.runtime, clipWarnings);
   try {
     for (const dev of params.shot.devices) {
-      const clip = dev.screenSegment
-        ? await prepareClip(dev.screenSegment, params.modelAssetsById.get(dev.deviceId)!.meta, params.shot.frameCount, clipLabel(params.shot, dev))
-        : undefined;
+      const clip = await prepareDeviceClip(prepareClip, dev, params.modelAssetsById.get(dev.deviceId)!.meta, params.shot.frameCount, clipLabel(params.shot, dev));
       const layer = await renderPreviewDeviceLayer({ ...(clip ? { clip } : {}), wasm, sessionsByKey, timeline: params.timeline, shot: params.shot, dev, localFrameIndex: params.localFrameIndex, layered, ...(params.bgRgb ? { bgRgb: params.bgRgb } : {}), modelAssetsById: params.modelAssetsById, hdrMap: params.hdrMap, runtime: params.runtime });
       totalPass1Ms += layer.pass1Ms;
       maxScreenW = Math.max(maxScreenW, layer.screenWidthPx);
@@ -1348,20 +1379,14 @@ export interface RenderContactSheetResult {
   warningDetails?: RenderWarning[];
 }
 
-interface SampledScreenEntry {
-  buffer: Buffer;
-  width: number;
-  height: number;
-}
-
 async function decodeSampledScreenFrames(
   timeline: NormalizedTimeline,
   sampledFrameIndices: number[],
   modelAssetsById: Map<string, LoadedModelAssets>,
   runtime: RuntimeConfig,
   warnings: string[],
-): Promise<Map<string, SampledScreenEntry>> {
-  const screenFrames = new Map<string, SampledScreenEntry>();
+): Promise<Map<string, DeviceScreens>> {
+  const screenFrames = new Map<string, DeviceScreens>();
   const sampledByShot = new Map<number, Array<{ globalFrame: number; localFrame: number }>>();
   for (const globalFrame of sampledFrameIndices) {
     const { shot, localFrameIndex } = locateShotForOutputFrame(timeline, globalFrame);
@@ -1374,13 +1399,12 @@ async function decodeSampledScreenFrames(
     const shot = timeline.shots[shotIdx]!;
     const ordered = [...items].sort((a, b) => a.localFrame - b.localFrame);
     for (const dev of shot.devices) {
-      if (!dev.screenSegment) continue;
-      const clip = await prepareClip(dev.screenSegment, modelAssetsById.get(dev.deviceId)!.meta, shot.frameCount, clipLabel(shot, dev));
+      const clip = await prepareDeviceClip(prepareClip, dev, modelAssetsById.get(dev.deviceId)!.meta, shot.frameCount, clipLabel(shot, dev));
+      if (!clip) continue;
       const screen = openScreenFrames(clip, ordered.map((item) => item.localFrame));
       try {
         for (const item of ordered) {
-          const buffer = await screen.at(item.localFrame);
-          if (buffer) screenFrames.set(`${item.globalFrame}:${dev.id}`, { buffer, width: screen.width, height: screen.height });
+          screenFrames.set(`${item.globalFrame}:${dev.id}`, await screen.at(item.localFrame));
         }
       } finally {
         await screen.close();
@@ -1425,7 +1449,7 @@ interface SheetCellContext {
   sampledFrameIndices: number[];
   modelAssetsById: Map<string, LoadedModelAssets>;
   hdrMap: Map<string, LoadedHdrAsset>;
-  screenFrames: Map<string, SampledScreenEntry>;
+  screenFrames: Map<string, DeviceScreens>;
   overlaySession: OverlaySession;
   runtime: RuntimeConfig;
   canvas: Uint8Array;
@@ -1453,12 +1477,12 @@ function renderSingleSheetCellRgba(
     const modelAssets = params.modelAssetsById.get(dev.deviceId)!;
     const hdrAsset = params.hdrMap.get(dev.lighting.envPreset)!;
     const sKey = `${dev.deviceId}|${hdrAsset.hdrPath}`;
-    const session = sessionsByKey.get(sKey) ?? new params.wasm.MockupSession(modelAssets.glbBytes, hdrAsset.hdrBytes);
+    const session = sessionsByKey.get(sKey) ?? new params.wasm.MockupSession(modelAssets.glbBytes, hdrAsset.hdrBytes, foldRigJson(modelAssets.meta));
     sessionsByKey.set(sKey, session);
     const { cachedFrame } = renderSingleDeviceFramePass1(session, params.cellTimeline, shot, dev, localFrameIndex, params.runtime, modelAssets.meta);
     const cellParams = JSON.stringify({ anisoMaxTaps: params.runtime.anisoMaxTaps, glassReflectionIntensity: dev.glassReflectionIntensity ?? shot.glassReflectionIntensity ?? params.runtime.glassReflectionIntensity, background: layered ? { type: "transparent" } : toRustBackground(shot.background), rgbaOutput: true });
     const scrEntry = params.screenFrames.get(`${globalFrame}:${dev.id}`);
-    let devRgba = compositePass2(params.wasm, cachedFrame, scrEntry?.buffer, scrEntry?.width ?? 0, scrEntry?.height ?? 0, layered ? undefined : bgRgb, cellParams);
+    let devRgba = compositePass2(params.wasm, cachedFrame, scrEntry ?? {}, layered ? undefined : bgRgb, cellParams);
     const blurPx = computeEffectiveDeviceBlurPx(dev, localFrameIndex, params.cellTimeline.fps, cellWidth, cellHeight);
     if (blurPx > 0.4) devRgba = applyOpticalBlurRgba(devRgba, cellWidth, cellHeight, blurPx);
     const op = computeEffectiveDeviceOpacity(dev, localFrameIndex, params.cellTimeline.fps);
@@ -1585,14 +1609,16 @@ async function probeScreenClips(
   let inputMediaInfo: MediaInfo | undefined;
   for (const shot of timeline.shots) {
     for (const dev of shot.devices) {
-      const segment = dev.screenSegment;
-      if (!segment) continue;
-      const resolvedPath = path.resolve(segment.path);
-      const fileStat = await stat(resolvedPath).catch(() => {
-        throw new Error(`Screen clip file not found: "${segment.path}"`);
-      });
-      screenClipHashes.push({ shotIndex: shot.shotIndex, deviceLayerId: dev.id, path: resolvedPath, size: fileStat.size, mtimeMs: fileStat.mtimeMs, segment });
-      const clip = await prepareClip(segment, modelAssetsById.get(dev.deviceId)!.meta, shot.frameCount, clipLabel(shot, dev));
+      for (const segment of [dev.screenSegment, dev.coverScreenSegment]) {
+        if (!segment) continue;
+        const resolvedPath = path.resolve(segment.path);
+        const fileStat = await stat(resolvedPath).catch(() => {
+          throw new Error(`Screen clip file not found: "${segment.path}"`);
+        });
+        screenClipHashes.push({ shotIndex: shot.shotIndex, deviceLayerId: dev.id, path: resolvedPath, size: fileStat.size, mtimeMs: fileStat.mtimeMs, segment });
+      }
+      const clip = await prepareDeviceClip(prepareClip, dev, modelAssetsById.get(dev.deviceId)!.meta, shot.frameCount, clipLabel(shot, dev));
+      if (!clip) continue;
       clips.set(dev, clip);
       inputMediaInfo ??= clip.probe.info;
     }
@@ -1631,7 +1657,7 @@ function computeTimelineStep1Keys(
       if (timeline.schemaVersion === "1.0" && !draftMode && dIdx === 0) {
         return computePass1CacheKey({ modelBytesHash: modelAssets.modelBytesHash, hdrBytesHash: hdrAsset.hdrBytesHash, scene: validateScene(rawScene), runtime });
       }
-      return computeDeviceStep1CacheKey({ modelBytesHash: modelAssets.modelBytesHash, hdrBytesHash: hdrAsset.hdrBytesHash, timeline, shot, device, deviceHeightMeters: modelAssets.meta.dimensionsMeters.height, runtime });
+      return computeDeviceStep1CacheKey({ modelBytesHash: modelAssets.modelBytesHash, hdrBytesHash: hdrAsset.hdrBytesHash, timeline, shot, device, deviceHeightMeters: modelAssets.meta.dimensionsMeters.height, foldRig: modelAssets.meta.fold, runtime });
     });
   });
   const flatStep1Keys = shotDeviceStep1Keys.flat();
@@ -1664,7 +1690,7 @@ async function renderAndStorePass1Task(
 
 async function renderMissingStep1Inline(
   wasm: WasmModuleBindings,
-  glbBytes: Uint8Array,
+  model: LoadedModelAssets,
   cache: Pass1Cache,
   missingGroups: WorkerShotGroup[],
 ): Promise<number> {
@@ -1674,7 +1700,7 @@ async function renderMissingStep1Inline(
     for (const group of missingGroups) {
       let session = sessionsByHdr.get(group.hdrPath);
       if (!session) {
-        session = new wasm.MockupSession(glbBytes, await readFile(group.hdrPath));
+        session = new wasm.MockupSession(model.glbBytes, await readFile(group.hdrPath), foldRigJson(model.meta));
         sessionsByHdr.set(group.hdrPath, session);
       }
       for (const task of group.tasks) {
@@ -1772,10 +1798,10 @@ async function runStep1Phase(params: {
     if (params.runtime.workerCount > 1 && groupFrames > 1 && params.runtime.maxCacheDiskBytes > 0) {
       const workers = Math.min(params.runtime.workerCount, groupFrames);
       workerCountUsed = Math.max(workerCountUsed, workers);
-      await renderMissingPass1GroupsInWorkers({ glbPath: modelAssets.modelPath, cacheDir: params.effectiveCacheDir, groups, workerCount: workers });
+      await renderMissingPass1GroupsInWorkers({ glbPath: modelAssets.modelPath, foldRigJson: foldRigJson(modelAssets.meta), cacheDir: params.effectiveCacheDir, groups, workerCount: workers });
       pass1RenderedFrames += groupFrames;
     } else {
-      pass1RenderedFrames += await renderMissingStep1Inline(params.wasm, modelAssets.glbBytes, params.cache, groups);
+      pass1RenderedFrames += await renderMissingStep1Inline(params.wasm, modelAssets, params.cache, groups);
     }
   }
   return { pass1RenderedFrames, pass1CacheHitsRam: probe.pass1CacheHitsRam, pass1CacheHitsDisk: probe.pass1CacheHitsDisk, workerCountUsed, pass1Ms: performance.now() - tStart };
@@ -1860,10 +1886,10 @@ async function compositeLayeredShotFrame(params: {
     const loaded = await params.cache.get(st.step1Key, params.localFrame);
     if (!loaded) throw new Error(`Missing Step 1 cache entry for key=${st.step1Key} frame=${params.localFrame}`);
     readMs += performance.now() - tRead;
-    const screenFrame = await st.screen?.at(params.localFrame);
+    const screens = (await st.screen?.at(params.localFrame)) ?? {};
     const opacity = computeEffectiveDeviceOpacity(st.device, params.localFrame, params.fps);
     if (opacity <= 1e-4) continue;
-    let devRgba = compositePass2(params.wasm, loaded.frame, screenFrame, screenFrame ? st.screen!.width : 0, screenFrame ? st.screen!.height : 0, undefined, st.pass2ParamsJson);
+    let devRgba = compositePass2(params.wasm, loaded.frame, screens, undefined, st.pass2ParamsJson);
     const blurPx = computeEffectiveDeviceBlurPx(st.device, params.localFrame, params.fps, params.width, params.height);
     if (blurPx > 0.4) devRgba = applyOpticalBlurRgba(devRgba, params.width, params.height, blurPx);
     blendRgbaWithOpacityOverRgb24(frameRgb, devRgba, opacity);
@@ -1882,8 +1908,8 @@ async function compositeSingleFastShotFrame(
   const loaded = await cache.get(state.step1Key, localFrame);
   if (!loaded) throw new Error(`Missing Step 1 cache entry for key=${state.step1Key} frame=${localFrame}`);
   const readMs = performance.now() - tRead;
-  const screenFrame = await state.screen?.at(localFrame);
-  const frameRgb = compositePass2(wasm, loaded.frame, screenFrame, screenFrame ? state.screen!.width : 0, screenFrame ? state.screen!.height : 0, bgRgb, state.pass2ParamsJson);
+  const screens = (await state.screen?.at(localFrame)) ?? {};
+  const frameRgb = compositePass2(wasm, loaded.frame, screens, bgRgb, state.pass2ParamsJson);
   return { frameRgb, readMs };
 }
 

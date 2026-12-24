@@ -19,7 +19,7 @@ import {
   type MediaSource,
   type SourceFrameReader,
 } from "./ffmpeg.js";
-import type { DeviceMeta, ResolvedScreenSegment, SceneConfig } from "../scene/schema.js";
+import type { DeviceMeta, ResolvedDeviceLayer, ResolvedScreenSegment, SceneConfig } from "../scene/schema.js";
 
 const DEFAULT_SCREEN_ASPECT = 9 / 19.5;
 
@@ -61,7 +61,8 @@ function prepareClip(
   const { info, timeline } = probe;
   const aspect = meta.screens[0]?.aspectRatio ?? DEFAULT_SCREEN_ASPECT;
   const source = { width: info.displayWidth, height: info.displayHeight };
-  const texture = screenTextureSize(aspect, runtime.maxScreenWidth, source.width);
+  // The limit is for the short side, so a wide inner display is as sharp as a phone screen.
+  const texture = screenTextureSize(aspect, Math.round(runtime.maxScreenWidth * Math.max(1, aspect)), source.width);
   const fit = fitClip(source, aspect, texture, clip.fit);
   const plan = planClip({ options: clip, timeline, fit, outputFps: fps, totalFrames });
   // Judged from the frame times alone; the container's nominal rates are guesses for some files.
@@ -103,6 +104,8 @@ function prepareClip(
 export interface LayerClip extends PreparedClip {
   segment: ResolvedScreenSegment;
   media: MediaSource;
+  /** The picture on the outer display of a foldable phone. */
+  cover?: LayerClip;
 }
 
 /** Prepares the clips of a multi-shot scene, probing each file once. Warnings are added to `warnings`. */
@@ -153,24 +156,63 @@ export function createLayerClips(fps: number, runtime: RuntimeConfig, warnings: 
   };
 }
 
-/** Screen pictures of one layer. Frames must be asked for in ascending order, from `outputFrames`. */
-export interface ScreenFrames {
+/** The clips of one device layer: on its screen, and on the outer display if the phone folds. */
+export async function prepareDeviceClip(
+  prepare: ReturnType<typeof createLayerClips>,
+  device: Pick<ResolvedDeviceLayer, "screenSegment" | "coverScreenSegment">,
+  meta: DeviceMeta,
+  totalFrames: number,
+  where: string,
+): Promise<LayerClip | undefined> {
+  if (!device.screenSegment) return undefined;
+  const clip = await prepare(device.screenSegment, meta, totalFrames, where);
+  const coverScreen = meta.screens[1];
+  if (!meta.fold || !coverScreen) return clip;
+  const segment = device.coverScreenSegment ?? { ...device.screenSegment, fit: "cover" as const };
+  const cover = await prepare(segment, { ...meta, screens: [coverScreen] }, totalFrames, `${where} (outer display)`);
+  return { ...clip, cover };
+}
+
+export interface ScreenPicture {
+  buffer: Buffer;
   width: number;
   height: number;
-  /** `undefined` once the range has ended and `holdEndFrame` is off. */
-  at(outputFrame: number): Promise<Buffer | undefined>;
+}
+
+/** What a device shows at one moment. A picture is missing once its range has ended and `holdEndFrame` is off. */
+export interface DeviceScreens {
+  main?: ScreenPicture;
+  cover?: ScreenPicture;
+}
+
+/** Screen pictures of one layer. Frames must be asked for in ascending order, from `outputFrames`. */
+export interface ScreenFrames {
+  at(outputFrame: number): Promise<DeviceScreens>;
   close(): Promise<void>;
 }
 
 export function openScreenFrames(clip: LayerClip, outputFrames: number[]): ScreenFrames {
-  const reader = clip.openReader(outputFrames);
+  const main = openPictures(clip, outputFrames);
+  const cover = clip.cover ? openPictures(clip.cover, outputFrames) : undefined;
   return {
-    width: clip.fit.texture.width,
-    height: clip.fit.texture.height,
     async at(outputFrame) {
+      const [mainPicture, coverPicture] = await Promise.all([main.at(outputFrame), cover?.at(outputFrame)]);
+      return { ...(mainPicture ? { main: mainPicture } : {}), ...(coverPicture ? { cover: coverPicture } : {}) };
+    },
+    async close() {
+      await Promise.all([main.close(), cover?.close()]);
+    },
+  };
+}
+
+function openPictures(clip: LayerClip, outputFrames: number[]) {
+  const reader = clip.openReader(outputFrames);
+  const { width, height } = clip.fit.texture;
+  return {
+    async at(outputFrame: number): Promise<ScreenPicture | undefined> {
       const choice = clip.frames[outputFrame]!;
       if (choice.hold === "after" && !clip.segment.holdEndFrame) return undefined;
-      return reader.frame(choice.sourceIndex);
+      return { buffer: await reader.frame(choice.sourceIndex), width, height };
     },
     close: () => reader.close(),
   };

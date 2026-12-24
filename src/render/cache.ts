@@ -5,6 +5,7 @@ import { deflateSync, inflateSync } from "node:zlib";
 import type { RuntimeConfig } from "../config.js";
 import { resolveFramingOffset, resolveViewportTransform } from "../scene/presets.js";
 import type {
+  DeviceMeta,
   NormalizedTimeline,
   ResolvedDeviceLayer,
   ResolvedShot,
@@ -73,6 +74,7 @@ export function computeDeviceStep1CacheKey(params: {
   shot: ResolvedShot;
   device: ResolvedDeviceLayer;
   deviceHeightMeters: number;
+  foldRig?: DeviceMeta["fold"];
   runtime: Pick<RuntimeConfig, "msaaSamples" | "tileSize">;
 }): string {
   const aspect = params.timeline.resolution.width / Math.max(1, params.timeline.resolution.height);
@@ -91,6 +93,8 @@ export function computeDeviceStep1CacheKey(params: {
     resolvedPlacement,
     focusRect: params.device.focusRect ?? null,
     motion: params.device.motion,
+    ...(params.device.foldKeyframes ? { foldKeyframes: params.device.foldKeyframes } : {}),
+    ...(params.foldRig ? { foldRig: params.foldRig } : {}),
     lighting: { ...params.device.lighting, hdrSha256: params.hdrBytesHash },
     shadow: params.device.shadow,
   };
