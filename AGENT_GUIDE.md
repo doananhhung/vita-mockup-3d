@@ -66,6 +66,10 @@ A whole phone in a vertical video leaves the text on its screen too small to rea
 - The close-up fills the frame, so give titles on that shot a `backdrop` (opacity 0.35 or more).
 - Heed `ACTION_TEXT_TOO_SMALL` and `RECORDING_TOO_SMALL` warnings from `critique` and `render`.
 
+### Shadow while the phone flies in
+
+The floor shadow stays on the floor, so it looks detached from a phone that is still flying in. Make the entrance a shot of its own with `"shadow": { "mode": "none", "opacity": 0 }`, and keep the shadow for shots where the phone stands still.
+
 ### Time the text: `shotId`, `startSec`, `endSec`
 
 - `shotId` ties an overlay to a shot and shows it for that whole shot. This is the usual choice: one shot, one title.
