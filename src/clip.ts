@@ -12,7 +12,9 @@ export type RenderWarningCode =
   | "CLIP_HELD_LAST_FRAME"
   | "CLIP_VFR"
   | "CLIP_COLOR_ASSUMED_BT709"
-  | "SCREEN_SMALL";
+  | "SCREEN_SMALL"
+  | "ACTION_TEXT_TOO_SMALL"
+  | "RECORDING_TOO_SMALL";
 
 export interface RenderWarning {
   /** Stable identifier for programs; `message` is for people and may change. */

@@ -11,7 +11,7 @@ import {
   type PixelRect,
 } from "./overlay.js";
 import { computeReferenceScale } from "./presets.js";
-import { listDevices, projectSceneCheckpoints, renderPreview, type ProjectedCheckpoint } from "./renderer.js";
+import { applyActions, listDevices, projectSceneCheckpoints, renderPreview, type ProjectedCheckpoint } from "./renderer.js";
 import {
   normalizeScene,
   type AmbientOrbConfig,
@@ -25,6 +25,8 @@ import {
 } from "./schema.js";
 
 export type CritiqueIssueCode =
+  | "ACTION_TEXT_TOO_SMALL"
+  | "RECORDING_TOO_SMALL"
   | "TEXT_OVERLAPS_SCREEN"
   | "TEXT_OVERLAPS_FOCUS_RECT"
   | "SAFE_ZONE_VIOLATION"
@@ -427,7 +429,9 @@ function checkPlacementOverlapAndSafeZone(
       measuredValue: `overlay(${rect.x},${rect.y},${rect.width}x${rect.height}) vs screen(${checkpoint.screenBbox.x},${checkpoint.screenBbox.y},${checkpoint.screenBbox.width}x${checkpoint.screenBbox.height})`,
       threshold: "0 px overlap",
       message: `Overlay "${overlay.id}" overlaps the phone display on shot "${shot.id}".`,
-      suggestedFix: `Pair shot "${shot.id}" framing ("bottom_peek"/"top_heavy") with the opposite slot ("top_safe"/"bottom_safe") or adjust offsetYPx.`,
+      suggestedFix: shot.action
+        ? `The close-up of an action fills the frame: give "${overlay.id}" a backdrop (opacity 0.35 or more).`
+        : `Pair shot "${shot.id}" framing ("bottom_peek"/"top_heavy") with the opposite slot ("top_safe"/"bottom_safe") or adjust offsetYPx.`,
     });
   }
   checkFocusRectOverlap(overlay, rect, shot, checkpoint, issues, seen);
@@ -466,11 +470,7 @@ interface FrameProbe {
 function createFrameProbe(options: CritiqueSceneOptions, timeline: NormalizedTimeline): FrameProbe {
   const scale = Math.min(1, PROBE_SHORT_EDGE_PX / Math.min(timeline.resolution.width, timeline.resolution.height));
   const even = (px: number) => Math.max(64, Math.round((px * scale) / 2) * 2);
-  const scene = {
-    ...options.scene,
-    resolution: { width: even(timeline.resolution.width), height: even(timeline.resolution.height) },
-    overlays: [],
-  } as AnySceneConfigInput;
+  const textFreeSize = { width: even(timeline.resolution.width), height: even(timeline.resolution.height) };
   const frames = new Map<number, ProbeFrame>();
   const failedShots = new Map<string, string>();
   let folder: string | undefined;
@@ -483,7 +483,7 @@ function createFrameProbe(options: CritiqueSceneOptions, timeline: NormalizedTim
       try {
         folder ??= await mkdtemp(path.join(tmpdir(), "vita-critique-"));
         const outputPath = path.join(folder, `${frameIndex}.png`);
-        await renderPreview({ scene, outputPath, frameIndex, transparent: false, runtime: { ...options.runtime, msaaSamples: 1 } });
+        await renderPreview({ scene: options.scene, textFreeSize, outputPath, frameIndex, transparent: false, runtime: { ...options.runtime, msaaSamples: 1 } });
         const frame = await readImageRgba(outputPath);
         frames.set(frameIndex, frame);
         return frame;
@@ -661,7 +661,7 @@ function minContrastRatio(overlay: ResolvedOverlay): number {
  */
 export async function critiqueScene(options: CritiqueSceneOptions): Promise<CritiqueReport> {
   const t0 = performance.now();
-  const timeline = normalizeScene(options.scene);
+  const { timeline, warnings: actionWarnings } = await applyActions(normalizeScene(options.scene));
   const runtime = resolveRuntimeConfig(options.runtime);
   const safeZone: SafeZonePresetId = options.safeZone ?? timeline.safeZone;
   const checkpoints = await projectSceneCheckpoints(timeline, runtime);
@@ -672,7 +672,14 @@ export async function critiqueScene(options: CritiqueSceneOptions): Promise<Crit
     layoutSafeZone: timeline.safeZone,
   });
   const obstructedZones = getSafeZoneRects(safeZone, timeline.resolution.width, timeline.resolution.height).obstructedRects;
-  const issues: CritiqueIssue[] = [];
+  const issues: CritiqueIssue[] = actionWarnings.map((warning) => ({
+    code: warning.code,
+    severity: "warning",
+    measuredValue: warning.message,
+    threshold: "readable and sharp close-up",
+    message: warning.message,
+    suggestedFix: "Change action.rect, the frame shape or the recording size as the message says.",
+  }));
   const seen = new Set<string>();
   const aspectRatio = timeline.resolution.width / Math.max(1, timeline.resolution.height);
   const devicesMeta = await listDevices().catch(() => []);

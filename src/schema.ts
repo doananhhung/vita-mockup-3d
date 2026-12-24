@@ -9,6 +9,7 @@ import {
   type SphericalLightSpec,
   type TypographyPresetId,
 } from "./presets.js";
+import { assertActionAllowed } from "./action.js";
 
 /** Every place in a scene where `key` is valid, for keys written at the wrong level. */
 function placesOfKey(version: 1 | 2, key: string): string[] {
@@ -693,6 +694,18 @@ export const deviceLayerSchema = strictV2({
 });
 export type DeviceLayerConfig = z.infer<typeof deviceLayerSchema>;
 
+/** "Something happens in this part of the recording": the camera is computed to show it. */
+export const actionSchema = strictV2({
+  /** Source seconds of the recording, like the segment's `startSec` and `endSec`. */
+  startSec: z.number().finite().min(0),
+  endSec: z.number().finite().positive(),
+  /** [x, y, width, height] in pixels of the recording. */
+  rect: z.tuple([z.number().min(0), z.number().min(0), z.number().positive(), z.number().positive()]),
+  /** Letter height in pixels of the recording. */
+  textPx: z.number().positive().optional(),
+});
+export type ActionConfig = z.infer<typeof actionSchema>;
+
 export const shotSchema = strictV2({
     id: z.string().min(1),
     kind: shotKindSchema.default("device"),
@@ -718,6 +731,7 @@ export const shotSchema = strictV2({
     screenSegment: screenSegmentSchema.optional(),
     focusRect: focusRectSchema.optional(),
     devices: z.array(deviceLayerSchema).min(1).max(4).optional(),
+    action: actionSchema.optional(),
     transitionIn: shotTransitionSchema.optional(),
   })
   .superRefine((shot, ctx) => {
@@ -769,7 +783,17 @@ export const sceneConfigV2Schema = strictV2({
   .refine(
     (s) => s.shots.reduce((acc, shot) => acc + shot.durationSec, 0) <= 60.001,
     { message: "Total duration across all shots cannot exceed 60 seconds" },
-  );
+  )
+  .superRefine((scene, ctx) => {
+    scene.shots.forEach((shot, index) => {
+      if (!shot.action) return;
+      try {
+        assertActionAllowed(shot, scene.screenClip !== undefined);
+      } catch (error) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["shots", index], message: (error as Error).message });
+      }
+    });
+  });
 
 export type SceneConfigV2 = z.infer<typeof sceneConfigV2Schema>;
 export type SceneConfigV2Input = z.input<typeof sceneConfigV2Schema>;
@@ -897,6 +921,7 @@ export interface ResolvedShot {
   screenSegment?: ScreenSegmentConfig;
   focusRect?: [number, number, number, number];
   devices: ResolvedDeviceLayer[];
+  action?: ActionConfig;
   transitionIn: ResolvedTransition;
   outputStartFrame: number;
 }
@@ -941,6 +966,8 @@ export const deviceMetaSchema = z.object({
       materialName: z.string().min(1),
       widthMeters: z.number().positive(),
       heightMeters: z.number().positive(),
+      /** Centre of the visible screen surface from the model origin. */
+      centreMeters: vec3Schema.optional(),
       aspectRatio: z.number().positive(),
       recommendedResolutionPx: z.tuple([z.number().int().positive(), z.number().int().positive()]),
       cutoutNode: z.string().optional(),
@@ -1470,6 +1497,7 @@ function resolveShotV2(
     ...(glassRef !== undefined ? { glassReflectionIntensity: glassRef } : {}),
     ...(screenSeg ? { screenSegment: screenSeg } : {}),
     ...(primary?.focusRect ? { focusRect: primary.focusRect } : shot.focusRect ? { focusRect: shot.focusRect } : {}),
+    ...(shot.action ? { action: shot.action } : {}),
     devices, transitionIn, outputStartFrame,
   };
 }

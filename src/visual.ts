@@ -6,7 +6,7 @@ import { inspectMedia, verifyOutput, type MediaInfo } from "./media.js";
 import { measureOverlayRectsAtTime, type PixelRect } from "./overlay.js";
 import { computeReferenceScale } from "./presets.js";
 import { publishOutput } from "./publish.js";
-import { projectSceneCheckpoints, renderPreview, sceneInputs } from "./renderer.js";
+import { applyActions, projectSceneCheckpoints, renderPreview, sceneInputs } from "./renderer.js";
 import {
   normalizeScene,
   type AnySceneConfigInput,
@@ -639,7 +639,7 @@ function resolveProbeTarget(timeline: NormalizedTimeline, shotId?: string, timeS
  * `0.1-0.9` coordinate grid and exact overlay/screen bounding boxes for fast visual debugging.
  */
 export async function probeSceneFrame(options: ProbeSceneOptions): Promise<ProbeSceneReport> {
-  const timeline = normalizeScene(options.scene);
+  const { timeline } = await applyActions(normalizeScene(options.scene));
   const { shot, frameIndex, timeSec } = resolveProbeTarget(timeline, options.shotId, options.timeSec);
   // The grid is drawn over the preview, so both happen on the temporary file.
   return publishOutput(options.outputPath, options.overwrite, sceneInputs(timeline), async (tempPath) => {
@@ -725,8 +725,8 @@ function classifyShotModification(a: ResolvedShot, b: ResolvedShot): { invalidat
   const fields: string[] = [];
   let inv: InvalidationLevel = "none";
   const eq = (x: unknown, y: unknown) => JSON.stringify(x) === JSON.stringify(y);
-  const step1A = { kind: a.kind, dur: a.durationSec, devs: a.devices.map((d) => ({ id: d.id, dev: d.deviceId, z: d.zIndex, fr: d.framing, vp: d.viewport, m: d.motion, l: d.lighting, s: d.shadow, f: d.focusRect })) };
-  const step1B = { kind: b.kind, dur: b.durationSec, devs: b.devices.map((d) => ({ id: d.id, dev: d.deviceId, z: d.zIndex, fr: d.framing, vp: d.viewport, m: d.motion, l: d.lighting, s: d.shadow, f: d.focusRect })) };
+  const step1A = { act: a.action, kind: a.kind, dur: a.durationSec, devs: a.devices.map((d) => ({ id: d.id, dev: d.deviceId, z: d.zIndex, fr: d.framing, vp: d.viewport, m: d.motion, l: d.lighting, s: d.shadow, f: d.focusRect })) };
+  const step1B = { act: b.action, kind: b.kind, dur: b.durationSec, devs: b.devices.map((d) => ({ id: d.id, dev: d.deviceId, z: d.zIndex, fr: d.framing, vp: d.viewport, m: d.motion, l: d.lighting, s: d.shadow, f: d.focusRect })) };
   if (!eq(step1A, step1B)) {
     fields.push("step1_3d_geometry_or_lighting");
     inv = maxInvalidation(inv, "step1");

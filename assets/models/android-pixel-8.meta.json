@@ -17,6 +17,11 @@
       "materialName": "SCREEN_0_display",
       "widthMeters": 0.06509999999999999,
       "heightMeters": 0.1448,
+      "centreMeters": [
+        0,
+        0,
+        0.00434
+      ],
       "aspectRatio": 0.44958563535911594,
       "recommendedResolutionPx": [
         1080,

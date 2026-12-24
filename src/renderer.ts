@@ -36,6 +36,7 @@ import {
   verifyOutput,
 } from "./media.js";
 import { renderClipSoundBed } from "./clip-sound.js";
+import { solveActionShot, type ActionWarning } from "./action.js";
 import { prepareOutput, publishOutput } from "./publish.js";
 import { createLayerClips, openScreenFrames, type LayerClip, type ScreenFrames } from "./screen.js";
 import {
@@ -44,6 +45,8 @@ import {
   probeCanvasSupport,
   validateOverlayAssets,
   findOverlayFontProblems,
+  getOverlaySlotBounds,
+  getSafeZoneRects,
   type OverlaySession,
 } from "./overlay.js";
 import type { WorkerShotGroup } from "./pass1-worker.js";
@@ -841,6 +844,85 @@ export async function renderMissingPass1GroupsInWorkers(params: {
   }
 }
 
+/** The part of the frame clear of platform UI and of the text slots used during the shot. */
+function actionFreeRegion(timeline: NormalizedTimeline, shot: ResolvedShot): { x: number; y: number; width: number; height: number } {
+  const { width, height } = timeline.resolution;
+  const safe = getSafeZoneRects(timeline.safeZone, width, height).safeRect;
+  const from = shot.outputStartFrame / timeline.fps;
+  const to = from + shot.frameCount / timeline.fps;
+  const slotBounds = (slot: "top_safe" | "bottom_safe") => {
+    const used = timeline.overlays.some(
+      (o) => o.slot === slot && !o.anchor && (o.text || o.counter || o.donut || o.callout) && o.startSec < to && o.endSec > from,
+    );
+    return used ? getOverlaySlotBounds(slot, width, height, timeline.safeZone) : undefined;
+  };
+  const top = slotBounds("top_safe");
+  const bottom = slotBounds("bottom_safe");
+  const y = top ? top.y + top.height : safe.y;
+  return { x: safe.x, y, width: safe.width, height: (bottom ? bottom.y : safe.y + safe.height) - y };
+}
+
+/**
+ * Turns each shot's `action` into camera keyframes. Call it on the authored resolution, so that
+ * drafts, previews and the final video frame the action the same way.
+ */
+export async function applyActions(
+  timeline: NormalizedTimeline,
+): Promise<{ timeline: NormalizedTimeline; warnings: ActionWarning[] }> {
+  const actionShots = timeline.shots.filter((shot) => shot.action);
+  if (actionShots.length === 0) return { timeline, warnings: [] };
+  const assets = await loadModelAssetsForShots(timeline.deviceId, actionShots);
+  const warnings: ActionWarning[] = [];
+  const shots: ResolvedShot[] = [];
+  for (const shot of timeline.shots) {
+    if (!shot.action) {
+      shots.push(shot);
+      continue;
+    }
+    // The schema allows an action only with one phone and a recording.
+    const device = shot.devices[0]!;
+    const segment = device.screenSegment!;
+    const meta = assets.get(device.deviceId)!.meta;
+    const screen = meta.screens[0]!;
+    const info = await inspectMedia(segment.path);
+    // A still image has no length.
+    const endSec = segment.endSec ?? (info.durationSec > 0 ? info.durationSec : undefined);
+    const solved = solveActionShot({
+      shotId: shot.id,
+      frame: timeline.resolution,
+      cameraFovDeg: device.motion.cameraFovDeg,
+      screen,
+      body: { heightMeters: meta.dimensionsMeters.height, depthMeters: meta.dimensionsMeters.depth },
+      ...(screen.centreMeters ? { screenCentreMeters: screen.centreMeters } : {}),
+      recording: { width: info.displayWidth, height: info.displayHeight },
+      fit: segment.fit,
+      action: {
+        startSec: shot.action.startSec,
+        endSec: shot.action.endSec,
+        rect: shot.action.rect,
+        ...(shot.action.textPx !== undefined ? { textPx: shot.action.textPx } : {}),
+      },
+      segment: { startSec: segment.startSec, playbackRate: segment.playbackRate, ...(endSec !== undefined ? { endSec } : {}) },
+      shotDurationSec: shot.frameCount / timeline.fps,
+      fps: timeline.fps,
+      ...(device.viewport ? { viewport: device.viewport } : {}),
+      freeRegion: actionFreeRegion(timeline, shot),
+    });
+    warnings.push(...solved.warnings);
+    const framed = <T extends ResolvedShot | ResolvedDeviceLayer>(target: T): T => {
+      const { viewport: _viewport, ...rest } = target;
+      return {
+        ...(rest as T),
+        motion: { ...target.motion, keyframes: solved.keyframes, floatAmplitude: solved.floatAmplitude },
+        framing: "center",
+        focusRect: solved.focusRect,
+      };
+    };
+    shots.push({ ...framed(shot), devices: [framed(device)] });
+  }
+  return { timeline: { ...timeline, shots }, warnings };
+}
+
 /** The files a multi-shot scene reads, which the output must never replace. */
 export function sceneInputs(timeline: NormalizedTimeline): string[] {
   const { audio } = timeline;
@@ -886,6 +968,11 @@ function asSingleScene(
 
 export interface RenderPreviewOptions {
   scene: AnySceneConfigInput;
+  /**
+   * Draw a small picture of this size without any text, framed as in the full-size video. Used by the
+   * critique to see what is behind text.
+   */
+  textFreeSize?: { width: number; height: number };
   outputPath: string;
   /** Replace an existing file at `outputPath`, which is otherwise an error. */
   overwrite?: boolean;
@@ -1198,7 +1285,12 @@ export async function renderPreview(options: RenderPreviewOptions): Promise<Rend
   if (single) return renderSinglePreview(options, single);
   const draftMode = Boolean(options.draft);
   const safeZone: SafeZonePresetId = options.safeZone ?? "none";
-  const { timeline, runtime } = applyDraftTransform(normalizeScene(options.scene), resolveRuntimeConfig(options.runtime), draftMode);
+  const actions = await applyActions(normalizeScene(options.scene));
+  const drafted = applyDraftTransform(actions.timeline, resolveRuntimeConfig(options.runtime), draftMode);
+  const { runtime } = drafted;
+  const timeline = options.textFreeSize
+    ? { ...drafted.timeline, resolution: options.textFreeSize, overlays: [] }
+    : drafted.timeline;
   const frameIndex = options.frameIndex !== undefined
     ? Math.max(0, Math.min(timeline.outputTotalFrames - 1, Math.round(options.frameIndex)))
     : Math.round(Math.max(0, Math.min(1, options.progress ?? 0.5)) * (timeline.outputTotalFrames - 1));
@@ -1218,8 +1310,14 @@ export async function renderPreview(options: RenderPreviewOptions): Promise<Rend
     ? await renderGraphicPreviewPng({ timeline, shot, frameIndex, localFrameIndex, transparentBg, ...(bgRgb ? { bgRgb } : {}), overlaySession, outputPath: tempPath, draftMode })
     : await renderDevicePreviewPng({ timeline, shot, frameIndex, localFrameIndex, transparentBg, ...(bgRgb ? { bgRgb } : {}), modelAssetsById, hdrMap, overlaySession, runtime, outputPath: tempPath, draftMode });
   await verifyOutput(tempPath, { ...timeline.resolution, frames: 1 });
-  return { ...result, outputPath: options.outputPath };
+  return { ...result, ...withActionWarnings(result.warnings, actions.warnings), outputPath: options.outputPath };
   });
+}
+
+/** Adds the camera warnings of `action` shots to a result. */
+function withActionWarnings(warnings: string[] | undefined, action: ActionWarning[]): { warnings?: string[]; warningDetails?: RenderWarning[] } {
+  if (action.length === 0) return warnings ? { warnings } : {};
+  return { warnings: [...(warnings ?? []), ...action.map((w) => w.message)], warningDetails: action };
 }
 
 export interface RenderContactSheetOptions {
@@ -1398,7 +1496,8 @@ export async function renderContactSheet(
   const single = asSingleScene(options.scene, options);
   if (single) return renderSingleContactSheet(options, single);
   const t0 = performance.now();
-  const baseTimeline = normalizeScene(options.scene);
+  const actions = await applyActions(normalizeScene(options.scene));
+  const baseTimeline = actions.timeline;
   const runtime = resolveRuntimeConfig(options.runtime);
   const safeZone: SafeZonePresetId = options.safeZone ?? "none";
   const cols = Math.max(1, Math.min(6, Math.round(options.cols ?? 3)));
@@ -1426,7 +1525,7 @@ export async function renderContactSheet(
   await renderContactSheetCells({ wasm: loadWasmBindings(), cellTimeline, sampledFrameIndices, modelAssetsById, hdrMap, screenFrames, overlaySession, runtime, canvas, sheetW, cols, gapPx });
   await encodeRgbaToPng(canvas, sheetW, sheetH, tempPath);
   await verifyOutput(tempPath, { width: sheetW, height: sheetH, frames: 1 });
-  return { outputPath: options.outputPath, width: sheetW, height: sheetH, cols, rows, cellWidth, cellHeight, sampledFrameIndices, elapsedMs: performance.now() - t0, warnings };
+  return { outputPath: options.outputPath, width: sheetW, height: sheetH, cols, rows, cellWidth, cellHeight, sampledFrameIndices, elapsedMs: performance.now() - t0, ...withActionWarnings(warnings, actions.warnings), warnings: [...warnings, ...actions.warnings.map((w) => w.message)] };
   });
 }
 
@@ -2013,8 +2112,10 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
   if (single) return renderSingleVideo(options, single);
   const wallStart = performance.now();
   const draftMode = Boolean(options.draft);
-  const { timeline, runtime } = applyDraftTransform(normalizeScene(options.scene), resolveRuntimeConfig(options.runtime), draftMode);
-  const warnings: string[] = [];
+  const actions = await applyActions(normalizeScene(options.scene));
+  const { timeline, runtime } = applyDraftTransform(actions.timeline, resolveRuntimeConfig(options.runtime), draftMode);
+  const warnings: string[] = actions.warnings.map((w) => w.message);
+  const actionDetails = actions.warnings.length > 0 ? { warningDetails: actions.warnings } : {};
   assertEncodable(timeline, options.outputPath);
   // Refuses a bad destination before any rendering.
   const output = await prepareOutput(options.outputPath, options.overwrite, sceneInputs(timeline));
@@ -2059,7 +2160,7 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
   });
   if (hitResult) {
     await publish();
-    return { ...hitResult, outputPath: options.outputPath };
+    return { ...hitResult, ...actionDetails, outputPath: options.outputPath };
   }
 
   await validateAllBackgroundImages(timeline);
@@ -2072,10 +2173,10 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
   });
   await verify();
   await publish();
-  return buildRenderVideoResult({
+  return { ...actionDetails, ...buildRenderVideoResult({
     outputPath: options.outputPath, primaryCacheKey, ...(step2CacheKey ? { step2CacheKey } : {}), draftMode, timeline, step1Stats, step2Timing, wallStart,
     ...(screenProbe.inputMediaInfo ? { inputMediaInfo: screenProbe.inputMediaInfo } : {}), warnings,
-  });
+  }) };
   } finally {
     await bed?.dispose();
   }

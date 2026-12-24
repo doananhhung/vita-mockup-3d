@@ -140,7 +140,7 @@ function generate(style, finish, width, height, radius, bezel, pixels, color) {
     version:"1.0.0",dimensionsMeters:{width:(width+.7)/1000,height:height/1000,depth:.012835},
     triangleCount:triangles,glbSizeBytes:glb.length,dracoCompressed:false,
     screens:[{id:0,nodeName:"SCREEN_0",materialName:"SCREEN_0_display",widthMeters:sw/1000,
-      heightMeters:sh/1000,aspectRatio:sw/sh,recommendedResolutionPx:pixels,cutoutNode:"Selfie"}]};
+      heightMeters:sh/1000,centreMeters:[0,0,.00434],aspectRatio:sw/sh,recommendedResolutionPx:pixels,cutoutNode:"Selfie"}]};
   const file=ext=>new URL('../assets/models/'+deviceId+ext,import.meta.url);
   writeFileSync(file('.glb'),glb);
   writeFileSync(file('.meta.json'),JSON.stringify(meta,null,2)+'\n');
