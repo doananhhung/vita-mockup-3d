@@ -184,3 +184,33 @@ test("a version 2.0 scene replaces nothing unless asked, and never one of its in
   assert.equal(sound("second").frames, 10);
   assert.deepEqual(readdirSync(dir).filter((entry) => entry.startsWith(".vita-")), []);
 });
+
+test("colours are tagged BT.709 and stay true under text, cached or not", { timeout: 120000 }, async () => {
+  const BRAND = [24, 200, 110];
+  const PANEL = [200, 40, 90];
+  const clip = makeClip(file("brand.mp4"), { width: 120, height: 260, frames: 10, paint: () => BRAND });
+  const scene = sceneV2([shot("only", { path: clip, fit: "cover", keepAudio: false })], {
+    background: { type: "solid", rgb: BRAND },
+    overlays: [{ id: "title", kind: "headline", slot: "bottom_safe", text: "Vita", animation: "none", backdrop: { colorRgb: PANEL, opacity: 1 } }],
+  });
+  const cacheDir = file("colour-cache");
+  for (const [name, runtime] of [["colour-uncached", { enableStep2Cache: false }], ["colour-miss", {}], ["colour-hit", {}]]) {
+    const outputPath = file(`${name}.mp4`);
+    await renderVideo({ scene, outputPath, cacheDir, runtime });
+    const [stream] = ffprobeJson(outputPath).streams;
+    assert.deepEqual([stream.color_space, stream.color_range, stream.pix_fmt], ["bt709", "tv", "yuv420p"], name);
+    const frame = ffmpeg(["-i", outputPath, "-vf", "select='eq(n,5)',scale=in_color_matrix=bt709:in_range=tv,format=rgb24",
+      "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]);
+    // Within 8: a small encoded patch wobbles a little, and a wrong matrix is off by 15 or more.
+    const matches = (colour) => {
+      let count = 0;
+      for (let i = 0; i < frame.length; i += 3) if (colour.every((v, c) => Math.abs(frame[i + c] - v) <= 8)) count++;
+      return count;
+    };
+    for (const [where, x, y] of [["background", 8, 320], ["screen", 180, 320]]) {
+      const got = pixel(frame, 360, x, y);
+      assert.ok(got.every((v, c) => Math.abs(v - BRAND[c]) <= 3), `${name} ${where} is ${got}`);
+    }
+    assert.ok(matches(PANEL) > 700, `${name}: ${matches(PANEL)} pixels of the text panel colour`);
+  }
+});

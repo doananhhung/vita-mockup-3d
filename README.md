@@ -77,7 +77,7 @@ npx vita-mockup-3d bench --v2 --duration 8
 
 ## Version 1.0 scenes: checked output and exact clips
 
-The rules in this section hold for `schemaVersion: "1.0"` scenes rendered without draft mode or safe-zone guides. Version 2.0 scenes do not have all of them yet: they write untagged colour and ignore unknown keys. Their output files follow the same rules as below.
+The rules in this section hold for `schemaVersion: "1.0"` scenes rendered without draft mode or safe-zone guides. Version 2.0 scenes follow the output and colour rules below, but do not reject unknown keys yet.
 
 Clips are mapped the same way in both. In a version 2.0 scene a `screenSegment` takes `fit`, `padRgb`, `startSec`, `endSec` (source seconds), `playbackRate`, `holdEndFrame` and `keepAudio`, and its times count from the start of the shot.
 

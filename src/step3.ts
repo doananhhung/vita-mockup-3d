@@ -2,7 +2,7 @@ import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { promisify } from "node:util";
 import { buildAudioFilterGraph, type AudioFilterGraphResult } from "./audio.js";
 import type { RuntimeConfig } from "./config.js";
-import type { VideoEncoderPipe } from "./media.js";
+import { BT709_FILTER, type VideoEncoderPipe } from "./media.js";
 import { blendRgbaOverRgb24, createOverlaySession, type OverlaySession } from "./overlay.js";
 import type { NormalizedTimeline, ShotTransitionType } from "./schema.js";
 
@@ -129,12 +129,16 @@ function buildStep3FullArgs(params: {
   const filters: string[] = [...trans.filterParts];
   let finalVideoLabel = trans.videoOutLabel;
   if (params.hasOverlays) {
-    filters.push(`${finalVideoLabel}[1:v]overlay=0:0:shortest=1,format=yuv420p[v_out]`);
-    finalVideoLabel = "[v_out]";
+    // Text is blended in RGB, and the result goes back to BT.709 like the Step 2 video.
+    filters.push(
+      `${finalVideoLabel}scale=in_color_matrix=bt709:in_range=tv,format=gbrp[v_rgb]`,
+      `[v_rgb][1:v]overlay=0:0:shortest=1:format=gbrp,${BT709_FILTER}[v_out]`,
+    );
   } else {
-    filters.push(`${finalVideoLabel}format=yuv420p[v_out]`);
-    finalVideoLabel = "[v_out]";
+    // Already BT.709; transitions can drop the tags.
+    filters.push(`${finalVideoLabel}format=yuv420p,setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv[v_out]`);
   }
+  finalVideoLabel = "[v_out]";
   filters.push(...params.audioGraph.filterParts);
   args.push(
     "-filter_complex", filters.join(";"),

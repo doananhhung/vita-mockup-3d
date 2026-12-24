@@ -1875,7 +1875,6 @@ function openStep2OrInlineEncoder(params: Step2PipelineParams, tempStep2Path?: s
     fps: params.timeline.fps,
     crf: cachingStep2 ? params.runtime.step2CacheCrf : params.runtime.videoCrf,
     preset: params.runtime.videoPreset,
-    bt709: false, // Step 3 converts its overlays with FFmpeg's default matrix; change both together.
     ...(inlineAudio?.mapAudioLabel
       ? { extraAudioInputArgs: inlineAudio.inputArgs, audioFilterParts: inlineAudio.filterParts, audioMapLabel: inlineAudio.mapAudioLabel }
       : !cachingStep2 && !useInlineStep3 && params.clipSound

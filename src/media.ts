@@ -785,7 +785,7 @@ export async function runFfmpeg(args: string[], action: string): Promise<void> {
  * RGB to limited-range BT.709 with matching tags. Without it FFmpeg writes untagged BT.601, which
  * players that assume BT.709 for HD show with shifted colours.
  */
-const BT709_FILTER =
+export const BT709_FILTER =
   "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p," +
   "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv";
 
@@ -854,8 +854,6 @@ export function openVideoEncodePipe(options: {
   audio?: AudioTrack;
   /** Overrides `timeLimits.stallMs`. */
   stallMs?: number;
-  /** `false` keeps FFmpeg's untagged default matrix, which Step 3's overlay pass still assumes. */
-  bt709?: boolean;
   /** Audio of a multi-shot scene: a whole file from `audioStartSec`, or a prepared filter graph. */
   audioSourcePath?: string;
   audioStartSec?: number;
@@ -896,7 +894,7 @@ export function openVideoEncodePipe(options: {
     "-map",
     "0:v:0",
     "-vf",
-    options.bt709 === false ? "format=yuv420p" : BT709_FILTER,
+    BT709_FILTER,
     "-c:v",
     "libx264",
     "-preset",
