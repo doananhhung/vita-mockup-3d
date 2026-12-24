@@ -8,7 +8,7 @@ import { normalizeScene } from "../dist/schema.js";
 import { buildShotTransitionFilter } from "../dist/step3.js";
 import { decodeFrames, ffmpeg, ffprobeJson, freshDir, frontalScene, makeClip, pixel } from "./helpers.mjs";
 
-const dir = freshDir("v2-ports");
+const dir = freshDir("shot-clips");
 const file = (name) => path.join(dir, name);
 
 /** One motionless frontal phone, as a shot motion. */

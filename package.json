@@ -28,21 +28,12 @@
     "LICENSE"
   ],
   "scripts": {
-    "build:ts": "tsc -p tsconfig.json",
+    "build": "npm run build:wasm && npm run build:ts",
+    "build:ts": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.json",
     "build:wasm": "cargo build --release --target wasm32-unknown-unknown -p vita_mockup_wasm && wasm-bindgen --target nodejs --out-dir pkg target/wasm32-unknown-unknown/release/vita_mockup_wasm.wasm && node scripts/write-pkg-manifest.mjs",
     "typecheck": "tsc --noEmit",
+    "test": "npm run typecheck && node --test --test-concurrency=2 \"test/*.test.mjs\"",
     "test:rust": "cargo test -p vita_mockup_core",
-    "test:smoke": "node test/gs1-smoke.mjs",
-    "test:v1": "node test/v1-suite.mjs",
-    "test:temporal": "node test/temporal.mjs",
-    "test:android": "node test/android.mjs",
-    "test:clip": "node --test test/pkg.test.mjs test/simd.test.mjs test/encoder.test.mjs test/colour.test.mjs test/schema.test.mjs test/clip-plan.test.mjs test/clip-render.test.mjs test/audio.test.mjs test/publish.test.mjs test/probe.test.mjs test/limits.test.mjs test/compose.test.mjs test/v2-ports.test.mjs test/action.test.mjs test/action-render.test.mjs test/text-contrast.test.mjs test/fonts.test.mjs test/templates.test.mjs",
-    "test:v2a": "node test/v2-stage2a.mjs",
-    "test:v2b": "node test/v2-stage2b.mjs",
-    "test:v2c": "node test/v2-stage2c.mjs",
-    "test:v21": "node test/v2-stage21.mjs",
-    "test:v22": "node test/v2-stage22.mjs",
-    "test:v23": "node test/v2-stage23.mjs",
     "bench": "node dist/cli.js bench"
   },
   "dependencies": {
