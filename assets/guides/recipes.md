@@ -10,6 +10,8 @@ Dùng lệnh API `getRecipeTemplate("<id>")` hoặc sao chép cấu trúc dướ
 | `tech_dark` | SaaS, AI, công cụ lập trình | `dramatic_rim` | `editorial_clean` | Dark studio có quầng đèn xanh thép `[64, 88, 130]` sau lưng máy |
 | `genz_dynamic` | Mạng xã hội, giải trí, mua sắm trẻ | `dual_color_accent` | `bold_campaign` | `mesh_gradient` + `radial_gradient` màu sâu bắt ánh rim xanh-hồng |
 
+Câu chữ trong ngoặc vuông `[...]` ở mọi mẫu là chỗ trống, phải thay hết trước khi render. Mọi con số và lời khẳng định (tỷ lệ, tốc độ, giá, "miễn phí", đánh giá) chỉ được lấy từ người dùng hoặc từ những gì nhìn thấy trong bản quay. Không có thì viết câu không có số, không tự nghĩ ra.
+
 ## Mẫu Rút Gọn Chuẩn 3 Hồi (`fintech_trust`)
 
 ```json
@@ -46,10 +48,10 @@ Dùng lệnh API `getRecipeTemplate("<id>")` hoặc sao chép cấu trúc dướ
     }
   ],
   "overlays": [
-    { "id": "h1", "kind": "headline", "slot": "top_safe", "shotId": "hook", "text": "Chuyển tiền quốc tế\ntrong ba giây", "colorRgb": [12, 20, 36] },
-    { "id": "s1", "kind": "subheadline", "slot": "top_safe", "shotId": "hook", "text": "Phí minh bạch, tỷ giá thực từng phút.", "colorRgb": [58, 72, 94] },
-    { "id": "h2", "kind": "headline", "slot": "top_safe", "shotId": "demo", "text": "Một chạm cho\nmọi hóa đơn", "colorRgb": [12, 20, 36] },
-    { "id": "cta1", "kind": "cta_pill", "slot": "bottom_safe", "shotId": "cta", "text": "Mở tài khoản miễn phí", "accentRgb": [12, 24, 48], "colorRgb": [248, 250, 252] }
+    { "id": "h1", "kind": "headline", "slot": "top_safe", "shotId": "hook", "text": "[Lợi ích chính\ncủa ứng dụng]", "colorRgb": [12, 20, 36] },
+    { "id": "s1", "kind": "subheadline", "slot": "top_safe", "shotId": "hook", "text": "[Một câu giải thích lợi ích]", "colorRgb": [58, 72, 94] },
+    { "id": "h2", "kind": "headline", "slot": "top_safe", "shotId": "demo", "text": "[Tính năng thấy\ntrong bản quay]", "colorRgb": [12, 20, 36] },
+    { "id": "cta1", "kind": "cta_pill", "slot": "bottom_safe", "shotId": "cta", "text": "[Lời kêu gọi]", "accentRgb": [12, 24, 48], "colorRgb": [248, 250, 252] }
   ]
 }
 ```
@@ -65,6 +67,6 @@ Khi dựng quảng cáo 15-30 giây nhịp cao cho bất kỳ ngành app nào (f
 | **3. Macro thao tác (3-4s)** | `kind: "device"`, `cameraPosition` cận `0.18-0.19m`, `edgeScrims` đáy sáng `opacity: 0.85`, kéo lùi về toàn máy | Chứng minh thao tác nhanh và mượt ngay trên UI thật. |
 | **4. Phân tích / DOF (3s)** | `kind: "device"` làm mờ hậu cảnh (`blurKeyframes: 4 -> 16`) + `donut_chart` tâm màn hình + 3-4 thẻ `callout` rack-focus | Biến dữ liệu ứng dụng thành trực quan dễ nhớ. |
 | **5. Thông báo chủ động (3s)** | `kind: "device"` + `callout` banner rộng (`minWidthRatio: 0.88`, `metaRightText: "now"`, `keyframes` thả từ trên xuống) | Nhấn mạnh tính năng nhắc nhở / cảnh báo tức thì. |
-| **6. Thẻ số liệu lật màu (3s)** | 2-3 cảnh `kind: "graphic"` (`backgroundOrbs: []`), đổi màu nền liên hoàn + `counter` `220-340px` kèm `staggerSec: 0.14` | Đóng đinh 3 con số ấn tượng nhất theo nhịp trống. |
+| **6. Thẻ số liệu lật màu (3s)** | 2-3 cảnh `kind: "graphic"` (`backgroundOrbs: []`), đổi màu nền liên hoàn + `counter` `220-340px` kèm `staggerSec: 0.14` | Tối đa 3 con số có thật, do người dùng đưa hoặc thấy trong bản quay. Không có số thì bỏ hồi này. |
 | **7. Đội hình 3 máy (2.5s)** | `shot.devices[]` gồm 3 máy (`zIndex: 0, 0, 1`, `centerX: 0.25 / 0.50 / 0.75`), làm mờ cuối cảnh (`blurKeyframes`) | Phô diễn độ phong phú (Light + Dark mode, nhiều màn hình). |
 | **8. Endcard thương hiệu (3-4s)** | `kind: "graphic"`, `logo` spin-pop + `glow`, tên app `char_blur_in`, mô tả ngắn, `cta_pill` | Chốt thương hiệu sạch và kêu gọi tải ứng dụng. |

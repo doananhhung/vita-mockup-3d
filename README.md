@@ -2,7 +2,19 @@
 
 CPU-only 3-step 3D device mockup commercial video renderer built in Rust (WebAssembly SIMD `v128`) and TypeScript for GPU-free sandboxes such as Vita Dream (Linux ARM64, 2 vCPU).
 
-## Core 3-Step Architecture (`v2.3.0`)
+## AI Agent Quickstart (Read First)
+
+Do not grep `dist/schema.d.ts` or write manual `ffmpeg`/`PIL` frame-inspection scripts. Use the built-in CLI loop directly (read [AGENT_GUIDE.md](./AGENT_GUIDE.md) for full details):
+
+| Step | Command | Purpose |
+| :--- | :--- | :--- |
+| 1. Setup & Schema | `npx vita-mockup-3d preflight` / `npx vita-mockup-3d schema` | Verify runtime and print the compact JSON schema (`< 80` lines) |
+| 2. Reference / Start | `npx vita-mockup-3d analyze-ref ref.mp4 --out ref.png` or `compose --theme midnight_dark --blueprint launch_multi_act --aspect 9:16 --out scene.v1.json` | Dissect a reference video or scaffold a `Theme x Blueprint` scene |
+| 3. Check & Inspect | `npx vita-mockup-3d validate scene.v1.json --critique` & `probe --scene scene.v1.json --time 2.5 --out probe.png` | Catch overlaps/contrast (`0` errors) and inspect 1 Full HD frame with `0.1-0.9` coordinate grid (`< 1s`) |
+| 4. Sheet & Render | `npx vita-mockup-3d contact-sheet --scene scene.v1.json --out sheet.png` then `render --scene scene.v1.json --out final.mp4` | `render` auto-runs `critique` before encoding (`--skip-critique` to override) |
+| 5. Before/After QA | `npx vita-mockup-3d diff-scene v1.json v2.json` & `compare a.mp4 b.mp4 --out cmp.png --diff-mask` | Verify targeted edits side-by-side with SSIM and pixel diff heatmap |
+
+## Core 3-Step Architecture (`v2.3.1`)
 
 `vita-mockup-3d` separates rendering into three cache-aware steps so screen swaps, background tweaks, copy edits, transitions, and music changes never re-render 3D geometry unnecessarily:
 
@@ -32,10 +44,12 @@ npm install vita-mockup-3d
 Restricted sandboxes (`EALLOWREMOTE`):
 
 ```bash
-curl -fsSL -o vita-mockup-3d.tgz https://github.com/doananhhung/vita-mockup-3d/releases/download/v2.3.0/vita-mockup-3d-2.3.0.tgz
+curl -fsSL -o vita-mockup-3d.tgz https://github.com/doananhhung/vita-mockup-3d/releases/download/v2.3.1/vita-mockup-3d-2.3.1.tgz
 npm install --no-audit --no-fund ./vita-mockup-3d.tgz
 rm -f ./vita-mockup-3d.tgz
 ```
+
+The published 2.3.1 package has only the iPhone 15 Pro Max and does not include `--overwrite`, the version 1.0 rules for exact clips and checked output, or BT.709 colour. Build from source for those.
 
 ## CLI Quick Start
 

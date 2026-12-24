@@ -43,6 +43,7 @@ import {
   createOverlaySession,
   probeCanvasSupport,
   validateOverlayAssets,
+  findOverlayFontProblems,
   type OverlaySession,
 } from "./overlay.js";
 import type { WorkerShotGroup } from "./pass1-worker.js";
@@ -956,7 +957,10 @@ export interface ProjectedCheckpoint {
 }
 
 interface ParsedPass1Meta {
-  bbox: { x: number; y: number; w: number; h: number };
+  bboxX: number;
+  bboxY: number;
+  bboxW: number;
+  bboxH: number;
   screens: Array<{
     visible: boolean;
     screen_bbox: { x: number; y: number; w: number; h: number };
@@ -1004,7 +1008,7 @@ function projectSingleCheckpoint(
     effectiveBlurPx: computeEffectiveDeviceBlurPx(device, localFrame, probeTimeline.fps, fullWidth, fullHeight),
     screenVisible: Boolean(scr?.visible),
     screenBbox: scaleBbox(scr?.screen_bbox, scaleX, scaleY),
-    deviceBbox: scaleBbox(parsed.bbox, scaleX, scaleY),
+    deviceBbox: scaleBbox({ x: parsed.bboxX, y: parsed.bboxY, w: parsed.bboxW, h: parsed.bboxH }, scaleX, scaleY),
     projectedScreenWidthPx: (scr?.projected_width_px ?? 0) * scaleX,
   };
 }
@@ -2016,6 +2020,13 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
   const output = await prepareOutput(options.outputPath, options.overwrite, sceneInputs(timeline));
   try {
   await Promise.all([validateSceneAudioInputs(timeline), validateOverlayAssets(timeline.overlays)]);
+  for (const { overlayId, font, missingCharacters } of await findOverlayFontProblems(timeline.overlays)) {
+    warnings.push(
+      missingCharacters === undefined
+        ? `Overlay "${overlayId}": the font "${font}" is not installed; another font draws its text.`
+        : `Overlay "${overlayId}": the font "${font}" cannot draw "${missingCharacters}".`,
+    );
+  }
   const [modelAssetsById, hdrMap, bgImageHashes] = await Promise.all([
     loadModelAssetsForShots(timeline.deviceId, timeline.shots), loadHdrAssetsForShots(timeline.shots),
     fingerprintBackgroundImages(timeline),

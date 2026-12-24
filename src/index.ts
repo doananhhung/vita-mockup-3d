@@ -197,6 +197,7 @@ export {
 } from "./renderer.js";
 export {
   composeSceneBlueprint,
+  getCompactSchemaReference,
   getRecipeTemplate,
   listGuideTopics,
   listPacingBlueprints,
@@ -210,6 +211,7 @@ export {
   type PacingBlueprintSummary,
   type RecipeId,
   type RecipeTemplateSummary,
+  type SchemaSectionId,
   type ThemePresetDefinition,
   type ThemePresetId,
 } from "./guide.js";

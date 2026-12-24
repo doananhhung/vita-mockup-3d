@@ -65,7 +65,7 @@ export function buildShotTransitionFilter(
   for (const shot of timeline.shots) {
     const endFrame = shot.startFrame + shot.frameCount;
     filterParts.push(
-      `[s_in_${shot.shotIndex}]trim=start_frame=${shot.startFrame}:end_frame=${endFrame},setpts=PTS-STARTPTS,settb=AVTB[s_seg_${shot.shotIndex}]`,
+      `[s_in_${shot.shotIndex}]trim=start_frame=${shot.startFrame}:end_frame=${endFrame},fps=${timeline.fps},setpts=PTS-STARTPTS,settb=AVTB[s_seg_${shot.shotIndex}]`,
     );
   }
   let currentLabel = "[s_seg_0]";
@@ -78,11 +78,11 @@ export function buildShotTransitionFilter(
       const offsetSec = Math.max(0, currentDurSec - overlapSec);
       const xfadeName = mapTransitionToFfmpegXfade(shot.transitionIn.type);
       filterParts.push(
-        `${currentLabel}[s_seg_${i}]xfade=transition=${xfadeName}:duration=${overlapSec.toFixed(6)}:offset=${offsetSec.toFixed(6)},settb=AVTB${outLabel}`,
+        `${currentLabel}[s_seg_${i}]xfade=transition=${xfadeName}:duration=${overlapSec.toFixed(6)}:offset=${offsetSec.toFixed(6)},fps=${timeline.fps},settb=AVTB${outLabel}`,
       );
       currentDurSec = offsetSec + shot.frameCount / timeline.fps;
     } else {
-      filterParts.push(`${currentLabel}[s_seg_${i}]concat=n=2:v=1:a=0,settb=AVTB${outLabel}`);
+      filterParts.push(`${currentLabel}[s_seg_${i}]concat=n=2:v=1:a=0,fps=${timeline.fps},settb=AVTB${outLabel}`);
       currentDurSec += shot.frameCount / timeline.fps;
     }
     currentLabel = outLabel;

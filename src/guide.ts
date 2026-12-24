@@ -89,12 +89,12 @@ const THEME_CATALOG: Readonly<Record<ThemePresetId, ThemePresetDefinition>> = {
 const BLUEPRINT_CATALOG: readonly PacingBlueprintSummary[] = [
   { id: "quick_3act", displayName: "Quick 3-Act Ad", targetDurationSec: 8.0, summary: "Graphic hook -> Hero 3D showcase -> Brand endcard." },
   { id: "launch_multi_act", displayName: "Apple Launch Multi-Act", targetDurationSec: 14.0, summary: "Kinetic hook -> Hero sweep -> Macro -> DOF blur -> Trio fan -> Endcard." },
-  { id: "feature_macro_dof", displayName: "Feature Macro + DOF", targetDurationSec: 10.0, summary: "Hero reveal -> Diagonal macro close-up -> DOF metric callout -> Endcard." },
+  { id: "feature_macro_dof", displayName: "Feature Macro + DOF", targetDurationSec: 10.0, summary: "Hero reveal -> Diagonal macro close-up -> DOF fact card -> Endcard." },
   { id: "duo_compare", displayName: "Two-Device Comparison", targetDurationSec: 9.0, summary: "Graphic hook -> Side-by-side 2-device comparison -> Endcard." },
 ] as const;
 
 function buildBlueprintShots(blueprint: PacingBlueprintId, isVertical: boolean): BlueprintShotInput[] {
-  const heroVp = isVertical ? { centerX: 0.5, centerY: 0.60, heightRatio: 0.74 } : { centerX: 0.68, centerY: 0.50, heightRatio: 0.84 };
+  const heroVp = isVertical ? { centerX: 0.5, centerY: 0.60, heightRatio: 0.72 } : { centerX: 0.68, centerY: 0.50, heightRatio: 0.84 };
   const duoLeft = isVertical ? { centerX: 0.30, centerY: 0.64, heightRatio: 0.62 } : { centerX: 0.58, centerY: 0.52, heightRatio: 0.78 };
   const duoRight = isVertical ? { centerX: 0.70, centerY: 0.61, heightRatio: 0.66 } : { centerX: 0.80, centerY: 0.50, heightRatio: 0.82 };
   const dofVp = isVertical ? { centerX: 0.5, centerY: 0.62, heightRatio: 0.68 } : { centerX: 0.5, centerY: 0.52, heightRatio: 0.86 };
@@ -152,26 +152,27 @@ function buildBlueprintOverlays(theme: ThemePresetDefinition, shots: BlueprintSh
   const textSlot = isVertical ? "top_safe" : "left_col";
   const hasShot = (id: string) => shots.some((s) => s.id === id);
   if (hasShot("hook")) {
-    overlays.push({ id: "bp-hook", kind: "headline", slot: "center", shotId: "hook", text: "Mọi thao tác\n*nhanh gấp đôi.*", fontSizePx: 132, fontWeight: 800, colorRgb: [...theme.inkRgb], accentRgb: [...theme.accentRgb], enterAnimation: "word_stagger", exitAnimation: "none" });
+    overlays.push({ id: "bp-hook", kind: "headline", slot: "center", shotId: "hook", text: "[Câu mở đầu:\n*lợi ích chính*]", fontSizePx: 132, fontWeight: 800, colorRgb: [...theme.inkRgb], accentRgb: [...theme.accentRgb], enterAnimation: "word_stagger", exitAnimation: "none" });
   }
   if (hasShot("hero")) {
-    overlays.push({ id: "bp-hero", kind: "headline", slot: textSlot, shotId: "hero", text: "Thiết kế cho\n*trải nghiệm mượt.*", fontSizePx: 104, fontWeight: 800, colorRgb: [...theme.inkRgb], accentRgb: [...theme.accentRgb], enterAnimation: "blur_in", exitAnimation: "none" });
+    overlays.push({ id: "bp-hero", kind: "headline", slot: textSlot, shotId: "hero", text: "[Giới thiệu\n*ứng dụng*]", fontSizePx: 104, fontWeight: 800, colorRgb: [...theme.inkRgb], accentRgb: [...theme.accentRgb], enterAnimation: "blur_in", exitAnimation: "none" });
   }
   if (hasShot("macro")) {
-    overlays.push({ id: "bp-macro", kind: "headline", slot: "bottom_safe", shotId: "macro", text: "Chính xác *từng chạm.*", fontSizePx: 108, fontWeight: 800, colorRgb: [...theme.inkRgb], accentRgb: [...theme.accentRgb], allowScreenOverlap: true, enterAnimation: "blur_in", exitAnimation: "none" });
+    overlays.push({ id: "bp-macro", kind: "headline", slot: "bottom_safe", shotId: "macro", text: "[Thao tác *trong clip*]", fontSizePx: 108, fontWeight: 800, colorRgb: [...theme.inkRgb], accentRgb: [...theme.accentRgb], allowScreenOverlap: true, enterAnimation: "blur_in", exitAnimation: "none" });
   }
   if (hasShot("dof")) {
-    overlays.push({ id: "bp-dof", kind: "counter", slot: "center", shotId: "dof", fontSizePx: 260, fontWeight: 800, colorRgb: [...theme.inkRgb], counter: { from: 0, to: 98, decimals: 0, suffix: "%", unit: "hài lòng", caption: "đo thực tế", locale: "vi-VN", staggerSec: 0.14 }, enterAnimation: "spring_pop", exitAnimation: "none" });
+    // On a card, so that it stays readable over any recording.
+    overlays.push({ id: "bp-dof", kind: "headline", slot: "center", shotId: "dof", text: "[Số liệu thật\n*do bạn cung cấp*]", fontSizePx: 92, fontWeight: 800, colorRgb: [...theme.inkRgb], accentRgb: [...theme.accentRgb], backdrop: { colorRgb: [...theme.scrimRgb], opacity: 0.92, radiusPx: 36, paddingPx: 44 }, allowScreenOverlap: true, enterAnimation: "spring_pop", exitAnimation: "none" });
   }
   if (hasShot("duo")) {
-    overlays.push({ id: "bp-duo", kind: "headline", slot: textSlot, shotId: "duo", text: "Trước và *sau.*", fontSizePx: 112, fontWeight: 800, colorRgb: [...theme.inkRgb], accentRgb: [...theme.accentRgb], enterAnimation: "blur_in", exitAnimation: "none" });
+    overlays.push({ id: "bp-duo", kind: "headline", slot: textSlot, shotId: "duo", text: "[So sánh *hai máy*]", fontSizePx: 112, fontWeight: 800, colorRgb: [...theme.inkRgb], accentRgb: [...theme.accentRgb], enterAnimation: "blur_in", exitAnimation: "none" });
   }
   if (hasShot("trio")) {
-    overlays.push({ id: "bp-trio", kind: "headline", slot: textSlot, shotId: "trio", text: "Mọi màn hình.\n*Một trải nghiệm.*", fontSizePx: 104, fontWeight: 800, colorRgb: [...theme.inkRgb], accentRgb: [...theme.accentRgb], enterAnimation: "blur_in", exitAnimation: "none" });
+    overlays.push({ id: "bp-trio", kind: "headline", slot: textSlot, shotId: "trio", text: "[Các màn hình\n*chính*]", fontSizePx: 104, fontWeight: 800, colorRgb: [...theme.inkRgb], accentRgb: [...theme.accentRgb], enterAnimation: "blur_in", exitAnimation: "none" });
   }
   if (hasShot("endcard")) {
-    overlays.push({ id: "bp-end-title", kind: "headline", slot: "center", shotId: "endcard", text: "Bắt đầu ngay", fontSizePx: 120, fontWeight: 800, colorRgb: [...theme.inkRgb], enterAnimation: "char_blur_in", exitAnimation: "none" });
-    overlays.push({ id: "bp-end-cta", kind: "cta_pill", slot: "center", shotId: "endcard", text: "Tải miễn phí", fontSizePx: 42, fontWeight: 700, buttonShape: "pill", accentRgb: [...theme.ctaFillRgb], colorRgb: [...theme.ctaTextRgb], elevationShadow: true, enterAnimation: "spring_pop", exitAnimation: "none" });
+    overlays.push({ id: "bp-end-title", kind: "headline", slot: "center", shotId: "endcard", text: "[Tên ứng dụng]", fontSizePx: 120, fontWeight: 800, colorRgb: [...theme.inkRgb], enterAnimation: "char_blur_in", exitAnimation: "none" });
+    overlays.push({ id: "bp-end-cta", kind: "cta_pill", slot: "center", shotId: "endcard", text: "[Lời kêu gọi]", fontSizePx: 42, fontWeight: 700, buttonShape: "pill", accentRgb: [...theme.ctaFillRgb], colorRgb: [...theme.ctaTextRgb], elevationShadow: true, enterAnimation: "spring_pop", exitAnimation: "none" });
   }
   return overlays;
 }
@@ -187,6 +188,7 @@ export function listPacingBlueprints(): PacingBlueprintSummary[] {
 /**
  * Composes a valid `schemaVersion: "2.0"` scene from orthogonal `theme` x `blueprint` x `aspectRatio`
  * axes using `v2.2+` first-principles primitives (`viewport`, `graphic`, `backgroundOrbs`, `blurKeyframes`).
+ * All copy is a placeholder in square brackets: a template must not make claims about a product.
  */
 export function composeSceneBlueprint(options: {
   theme: ThemePresetId;
@@ -277,10 +279,6 @@ function buildThreeActRecipe(params: {
   ctaFillRgb: [number, number, number];
   ctaTextRgb: [number, number, number];
   bpm: number;
-  hookHeadline: string;
-  hookSub: string;
-  demoHeadline: string;
-  ctaLabel: string;
 }): SceneConfigV2Input {
   return {
     schemaVersion: "2.0",
@@ -296,10 +294,10 @@ function buildThreeActRecipe(params: {
       { id: "cta", durationSec: 2.2, framing: "top_heavy", motion: { preset: "hero_outro" }, background: structuredClone(params.bgCta) },
     ],
     overlays: [
-      { id: "headline-hook", kind: "headline", slot: "top_safe", shotId: "hook", text: params.hookHeadline, colorRgb: [...params.inkRgb], enterAnimation: "mask_reveal" },
-      { id: "sub-hook", kind: "subheadline", slot: "top_safe", shotId: "hook", text: params.hookSub, colorRgb: [...params.mutedRgb], enterAnimation: "fade_up" },
-      { id: "headline-demo", kind: "headline", slot: "top_safe", shotId: "demo", text: params.demoHeadline, colorRgb: [...params.inkRgb], enterAnimation: "fade_up" },
-      { id: "cta-main", kind: "cta_pill", slot: "bottom_safe", shotId: "cta", text: params.ctaLabel, accentRgb: [...params.ctaFillRgb], colorRgb: [...params.ctaTextRgb], enterAnimation: "scale_pop", exitAnimation: "none" },
+      { id: "headline-hook", kind: "headline", slot: "top_safe", shotId: "hook", text: "[Lợi ích chính\ncủa ứng dụng]", colorRgb: [...params.inkRgb], enterAnimation: "mask_reveal" },
+      { id: "sub-hook", kind: "subheadline", slot: "top_safe", shotId: "hook", text: "[Một câu giải thích lợi ích]", colorRgb: [...params.mutedRgb], enterAnimation: "fade_up" },
+      { id: "headline-demo", kind: "headline", slot: "top_safe", shotId: "demo", text: "[Tính năng thấy\ntrong bản quay]", colorRgb: [...params.inkRgb], enterAnimation: "fade_up" },
+      { id: "cta-main", kind: "cta_pill", slot: "bottom_safe", shotId: "cta", text: "[Lời kêu gọi]", accentRgb: [...params.ctaFillRgb], colorRgb: [...params.ctaTextRgb], enterAnimation: "scale_pop", exitAnimation: "none" },
     ],
   };
 }
@@ -314,8 +312,6 @@ const RECIPE_CATALOG: Readonly<Record<RecipeId, RecipeEntry>> = {
       bgCta: { type: "radial_gradient", innerRgb: [252, 253, 255], outerRgb: [222, 229, 240], centerX: 0.5, centerY: 0.38, radius: 0.85 },
       inkRgb: [15, 23, 42], mutedRgb: [64, 78, 98],
       ctaFillRgb: [15, 23, 42], ctaTextRgb: [248, 250, 252], bpm: 118,
-      hookHeadline: "Gọn gàng hơn\ntrong từng thao tác", hookSub: "Ghi chú và lịch trình cùng một nơi.",
-      demoHeadline: "Tìm lại ý tưởng\nchỉ bằng một chạm", ctaLabel: "Dùng thử miễn phí",
     }),
   },
   tech_dark: {
@@ -327,8 +323,6 @@ const RECIPE_CATALOG: Readonly<Record<RecipeId, RecipeEntry>> = {
       bgCta: { type: "radial_gradient", innerRgb: [64, 88, 130], outerRgb: [14, 19, 30], centerX: 0.5, centerY: 0.38, radius: 0.72 },
       inkRgb: [248, 250, 252], mutedRgb: [196, 208, 226],
       ctaFillRgb: [248, 250, 252], ctaTextRgb: [11, 14, 20], bpm: 120,
-      hookHeadline: "Tự động hóa\nluồng việc phức tạp", hookSub: "Kết nối dữ liệu ngay trên di động.",
-      demoHeadline: "Theo dõi tiến độ\ntheo thời gian thực", ctaLabel: "Khám phá ngay",
     }),
   },
   warm_lifestyle: {
@@ -340,8 +334,6 @@ const RECIPE_CATALOG: Readonly<Record<RecipeId, RecipeEntry>> = {
       bgCta: { type: "radial_gradient", innerRgb: [250, 244, 234], outerRgb: [224, 212, 196], centerX: 0.5, centerY: 0.38, radius: 0.84 },
       inkRgb: [30, 22, 16], mutedRgb: [84, 68, 56],
       ctaFillRgb: [34, 24, 18], ctaTextRgb: [250, 245, 238], bpm: 96,
-      hookHeadline: "Giữ trọn nhịp sống\nnhẹ nhàng mỗi ngày", hookSub: "Đặt bàn và lưu hành trình riêng.",
-      demoHeadline: "Chọn lịch trình\nphù hợp tâm trạng", ctaLabel: "Bắt đầu hành trình",
     }),
   },
   genz_dynamic: {
@@ -353,8 +345,6 @@ const RECIPE_CATALOG: Readonly<Record<RecipeId, RecipeEntry>> = {
       bgCta: { type: "mesh_gradient", topLeftRgb: [28, 68, 118], topRightRgb: [96, 44, 106], bottomLeftRgb: [30, 40, 82], bottomRightRgb: [56, 32, 86] },
       inkRgb: [255, 255, 255], mutedRgb: [216, 226, 244],
       ctaFillRgb: [255, 255, 255], ctaTextRgb: [18, 22, 42], bpm: 124,
-      hookHeadline: "Bắt nhịp xu hướng\nngay trong tầm tay", hookSub: "Chỉnh nhanh, đăng liền không cần chờ.",
-      demoHeadline: "Đổi phong cách\nchỉ sau một chạm", ctaLabel: "Tải ứng dụng ngay",
     }),
   },
   fintech_trust: {
@@ -366,8 +356,6 @@ const RECIPE_CATALOG: Readonly<Record<RecipeId, RecipeEntry>> = {
       bgCta: { type: "radial_gradient", innerRgb: [244, 248, 255], outerRgb: [204, 217, 236], centerX: 0.5, centerY: 0.38, radius: 0.82 },
       inkRgb: [12, 20, 36], mutedRgb: [58, 72, 94],
       ctaFillRgb: [12, 24, 48], ctaTextRgb: [248, 250, 252], bpm: 112,
-      hookHeadline: "Chuyển tiền quốc tế\ntrong ba giây", hookSub: "Phí minh bạch, tỷ giá thực từng phút.",
-      demoHeadline: "Một chạm cho\nmọi hóa đơn", ctaLabel: "Mở tài khoản miễn phí",
     }),
   },
 };
@@ -399,4 +387,68 @@ export function getRecipeTemplate(id: RecipeId): SceneConfigV2Input {
     throw new Error(`Unknown recipe "${String(id)}". Valid recipes: ${valid}`);
   }
   return RECIPE_CATALOG[id].buildScene();
+}
+
+export type SchemaSectionId = "all" | "scene" | "shot" | "overlay" | "audio";
+
+const SCHEMA_SECTIONS: Readonly<Record<Exclude<SchemaSectionId, "all">, string>> = {
+  scene: [
+    "## Scene Root (schemaVersion: \"2.0\")",
+    "- resolution: { width: 64..3840, height: 64..3840 } (default 1080x1920), fps: 1..60 (default 30)",
+    "- deviceId: \"iphone-15-pro-max\", materialMode: \"realistic\"",
+    "- safeZone: \"none\" | \"tiktok\" | \"reels\" | \"shorts\" (default \"none\")",
+    "- lighting: { preset: \"studio_dark\"|\"studio_bright\"|\"dramatic_rim\"|\"soft_editorial\"|\"warm_golden\"|\"dual_color_accent\", envIntensity?, exposure?, lights?: SphericalLight[] }",
+    "- typographyPreset: \"editorial_clean\" | \"minimal_keynote\" | \"editorial_serif\" | \"bold_campaign\"",
+    "- background: { type: \"solid\", rgb } | { type: \"linear_gradient\", topRgb, bottomRgb } | { type: \"radial_gradient\", innerRgb, outerRgb, centerX, centerY, radius } | { type: \"mesh_gradient\", topLeftRgb, topRightRgb, bottomLeftRgb, bottomRightRgb } | { type: \"image\", path, blur?, dim?, vignette? }",
+    "- backgroundOrbs?: [{ colorRgb, opacity: 0..1, centerX, centerY, radius: 0.05..2, driftX?, driftY? }] (max 6; override with [] per shot)",
+    "- edgeScrims?: [{ position: \"top\"|\"bottom\", colorRgb, opacity: 0..0.85, heightRatio: 0.1..0.6 }] (max 2)",
+    "- screenClip?: { path, startSec?, endSec?, playbackRate?, holdEndFrame?, keepAudio? }",
+    "- beatSync?: { bpm: 60..200, offsetSec?, snapMode?: \"nearest\"|\"downbeat\" } | { beatTimesSec: number[] }",
+    "- shots: Shot[] (1..32, total <= 60s), overlays?: Overlay[] (0..64), audio?: AudioV2",
+  ].join("\n"),
+  shot: [
+    "## Shot & Multi-Device Layer (shots[])",
+    "- id: string, kind: \"device\" | \"graphic\" (default \"device\"; graphic skips Step 1 in 0ms)",
+    "- durationSec: 0.1..60, transitionIn?: { type: \"cut\"|\"crossfade\"|\"slide_up\"|\"slide_down\"|\"smooth_left\"|\"smooth_right\"|\"zoom_in\", durationSec?: 0..2 }",
+    "- viewport?: { centerX: -0.5..1.5, centerY: -0.5..1.5, heightRatio: 0.15..1.5 } (preferred over framing)",
+    "- framing?: \"center\" | \"left_third\" | \"right_third\" | \"bottom_peek\" | \"top_heavy\"",
+    "- motion: { preset: \"rise_in\"|\"orbit_showcase\"|\"focus_zoom\"|\"tilt_settle\"|\"side_dock\"|\"hero_outro\"|\"keyframes\"|..., easing: \"linear\"|\"ease_in_out_cubic\"|\"ease_out_cubic\"|\"ease_out_quint\"|\"ease_in_out_sine\"|\"ease_out_back\", yawStartDeg?, yawEndDeg?, pitchDeg?, rollDeg?, floatAmplitude?, cameraDistance?, cameraFovDeg?, keyframes?: [{ timeSec, easing?, devicePosition:[x,y,z], deviceRotationDeg:[rx,ry,rz], deviceScale?, cameraPosition?, cameraTarget?, cameraFovDeg? }] }",
+    "- blurKeyframes?: [{ timeSec, value: 0..40, easing? }], opacityKeyframes?: [{ timeSec, value: 0..1, easing? }]",
+    "- background?: BackgroundV2, backgroundOrbs?: AmbientOrb[] (pass [] to disable scene orbs), lighting?, shadow?: { mode: \"floating\"|\"contact\"|\"none\", opacity?: 0..1 }",
+    "- devices?: DeviceLayer[] (1..4 devices sorted by zIndex; each has id, deviceId?, zIndex, viewport?, motion?, lighting?, shadow?, screenSegment?, focusRect?: [x,y,w,h], blurKeyframes?, opacityKeyframes?)",
+  ].join("\n"),
+  overlay: [
+    "## Overlay (overlays[], max 64; short-edge scaled by min(w,h)/1080)",
+    "- id: string, kind: \"eyebrow\"|\"headline\"|\"subheadline\"|\"cta_pill\"|\"badge\"|\"logo\"|\"counter\"|\"callout\"|\"donut_chart\"",
+    "- timing: shotId? AND/OR startSec?, endSec? (defaults to full shot)",
+    "- placement: slot?: \"top_safe\"|\"bottom_safe\"|\"left_col\"|\"right_col\"|\"center\" OR anchor?: { xRatio: 0.05..0.95, yRatio: 0.05..0.95 }, offsetXPx?, offsetYPx?, rotationDeg?: -180..180, zIndex?",
+    "- text?: string (supports inline *accent* highlight), imagePath?, fontFamily?, fontPath?, fontSizePx?: 1..420, fontWeight?: 100..900, lineHeight?: 0.85..2.0 (use >= 1.16 for uppercase Vietnamese), letterSpacingEm?: -0.04..0.25, uppercase?, align?: \"left\"|\"center\"|\"right\"",
+    "- style: colorRgb, accentRgb, buttonShape?: \"pill\"|\"square\", paddingXPx?, paddingYPx?, maxWidthRatio?: 0.1..0.95, maxHeightPx?: 1..600, opacity?: 0..1, elevationShadow?, allowScreenOverlap?, glow?: { colorRgb, opacity, radiusPx }, backdrop?: { colorRgb, opacity, radiusPx, paddingPx }",
+    "- animations: enterAnimation / exitAnimation: \"none\"|\"fade_up\"|\"slide_in\"|\"scale_pop\"|\"mask_reveal\"|\"blur_in\"|\"word_stagger\"|\"spring_pop\"|\"char_blur_in\", enterDurationSec?, exitDurationSec?, keyframes?: [{ timeSec, easing?, offsetXPx?, offsetYPx?, scale?, rotationDeg?, opacity?, blurPx? }]",
+    "- counter?: { from, to, decimals?: 0..4, prefix?, suffix?, unit?, caption?, locale?, countDurationSec?, staggerSec?: 0..1, unitSizePx?, captionSizePx? }",
+    "- callout?: { badgeText?, metaRightText?, subtitle?, iconPath?, cardFillRgb?, cardOpacity?, radiusPx?, minWidthRatio?: 0.1..0.95, paddingXPx?, paddingYPx?, iconSizePx? }",
+    "- donut?: { sizePx: 80..900, thicknessRatio: 0.1..0.48, startAngleDeg?, sweepDurationSec?, gapDeg?, centerFillRgb?, slices: [{ value, colorRgb }], centerCounter?: CounterConfig }",
+  ].join("\n"),
+  audio: [
+    "## Audio (audio)",
+    "- clipAudio?: { enabled?: true, volumeDb?: -60..12, fadeInSec?, fadeOutSec? }",
+    "- bgm?: { path, startSec?, volumeDb?: -60..12, fadeInSec?, fadeOutSec?, loop?: true }",
+    "- voiceover?: { path, startSec?, volumeDb?: -60..12, duckBgmDb?: -24..0 }",
+    "- sfx?: [{ path, startSec: 0..60, volumeDb?: -60..12, fadeInSec?, fadeOutSec? }] (max 32)",
+    "- normalizeLoudness?: boolean (default true)",
+  ].join("\n"),
+};
+
+/**
+ * Returns a concise, AI-readable JSON schema reference (`< 80` lines) so agents never need
+ * to grep or sed `dist/schema.d.ts` to look up exact field names and ranges.
+ */
+export function getCompactSchemaReference(section: SchemaSectionId = "all"): string {
+  if (section === "all") {
+    return [SCHEMA_SECTIONS.scene, SCHEMA_SECTIONS.shot, SCHEMA_SECTIONS.overlay, SCHEMA_SECTIONS.audio].join("\n\n");
+  }
+  if (!Object.hasOwn(SCHEMA_SECTIONS, section)) {
+    throw new Error(`Unknown schema section "${String(section)}". Valid: all, scene, shot, overlay, audio`);
+  }
+  return SCHEMA_SECTIONS[section];
 }
