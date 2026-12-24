@@ -241,3 +241,16 @@ test("a typing mistake anywhere in a version 2.0 scene is an error naming the cl
   ];
   for (const [input, message] of cases) assert.throws(() => validateScene(input), message);
 });
+
+test("a cut-off body frame in the cache is rendered again", { timeout: 120000 }, async () => {
+  const cacheDir = file("cut-cache");
+  const options = { scene: sceneV2([{ id: "only", durationSec: 1 }]), cacheDir, runtime: { enableStep2Cache: false } };
+  const cached = () => readdirSync(cacheDir, { recursive: true }).map((entry) => path.join(cacheDir, String(entry)));
+  await renderVideo({ ...options, outputPath: file("whole.mp4") });
+  const [damaged] = cached().filter((entry) => entry.endsWith(".vp1c"));
+  writeFileSync(damaged, readFileSync(damaged).subarray(0, 200));
+  const again = await renderVideo({ ...options, outputPath: file("repaired.mp4") });
+  assert.equal(again.pass1RenderedFrames, 1);
+  assert.ok(readFileSync(damaged).length > 200);
+  assert.deepEqual(cached().filter((entry) => entry.includes(".tmp-")), []);
+});

@@ -463,7 +463,18 @@ export class Pass1Cache {
     if (this.maxDiskBytes <= 0) return;
     const dir = path.join(this.diskDir, cacheKey);
     await mkdir(dir, { recursive: true });
-    await writeFile(this.framePath(cacheKey, frameIndex), encoded);
+    // Written under another name first, so no render ever reads a half-written frame.
+    const target = this.framePath(cacheKey, frameIndex);
+    const temp = `${target}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`;
+    try {
+      await writeFile(temp, encoded);
+      await rename(temp, target).catch(async (err: unknown) => {
+        // Windows refuses while another render reads the same frame; that one is as good as this.
+        if (!(await stat(target).catch(() => null))) throw err;
+      });
+    } finally {
+      await rm(temp, { force: true });
+    }
   }
 
   async enforceDiskBudget(preserveKey?: string): Promise<void> {
