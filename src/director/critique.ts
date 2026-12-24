@@ -339,6 +339,11 @@ function checkDeviceBackgroundSeparation(
   }
 }
 
+/** 344 deg is the same view as -16 deg. */
+function yawFromFrontDeg(yawDeg: number): number {
+  return Math.abs(yawDeg - 360 * Math.round(yawDeg / 360));
+}
+
 function checkShotProjectionRules(
   shot: ResolvedShot,
   checkpoint: ProjectedCheckpoint,
@@ -348,10 +353,10 @@ function checkShotProjectionRules(
 ): void {
   const device = shot.devices.find((d) => d.id === checkpoint.deviceLayerId) ?? shot.devices[0];
   if (!device) return;
-  if (device.screenSegment && device.motionPreset !== "turntable_360" && checkpoint.screenVisible && Math.abs(checkpoint.yawDeg) > 35) {
+  if (device.screenSegment && device.motionPreset !== "turntable_360" && checkpoint.screenVisible && yawFromFrontDeg(checkpoint.yawDeg) > 35) {
     pushUniqueIssue(issues, seen, {
       code: "STEEP_VIEWING_ANGLE", severity: "warning", shotId: shot.id, timeSec: Number(checkpoint.timeSec.toFixed(2)),
-      measuredValue: `${Math.abs(checkpoint.yawDeg).toFixed(1)} deg`, threshold: "<= 35 deg",
+      measuredValue: `${yawFromFrontDeg(checkpoint.yawDeg).toFixed(1)} deg`, threshold: "<= 35 deg",
       message: `Device "${device.id}" on shot "${shot.id}" tilts screen past 35 deg, reducing UI text legibility.`,
       suggestedFix: `Keep yawStartDeg/yawEndDeg within [-35, 35] degrees on shot "${shot.id}" during UI reading beats.`,
     });
