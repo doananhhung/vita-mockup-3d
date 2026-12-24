@@ -26,7 +26,7 @@ npm install vita-mockup-3d
 In restricted sandboxes where `npm install https://...tgz` is blocked with `EALLOWREMOTE` (such as Vita Dream Sandbox), download the release tarball first and install from the local file:
 
 ```bash
-curl -fsSL -o vita-mockup-3d.tgz https://github.com/doananhhung/vita-mockup-3d/releases/download/v1.0.1/vita-mockup-3d-1.0.1.tgz
+curl -fsSL -o vita-mockup-3d.tgz https://github.com/doananhhung/vita-mockup-3d/releases/download/v1.1.0/vita-mockup-3d-1.1.0.tgz
 npm install ./vita-mockup-3d.tgz
 rm -f ./vita-mockup-3d.tgz
 ```

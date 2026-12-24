@@ -1,6 +1,6 @@
 {
   "name": "vita-mockup-3d",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "CPU-only 3D device mockup video renderer with 2-pass split, compressed Pass 1 cache, and WASM SIMD for Vita Dream Sandbox",
   "type": "module",
   "main": "./dist/index.js",
