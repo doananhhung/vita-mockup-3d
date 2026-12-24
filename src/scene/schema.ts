@@ -324,7 +324,8 @@ export const overlaySchema = strictV2({
     donut: donutChartConfigSchema.optional(),
     backdrop: overlayBackdropSchema.optional(),
     enterAnimation: overlayAnimationSchema.default("fade_up"),
-    exitAnimation: overlayAnimationSchema.default("fade_up"),
+    /** Default "fade_up", or "none" for an overlay that stays until the video ends. */
+    exitAnimation: overlayAnimationSchema.optional(),
     enterDurationSec: z.number().min(0).max(2).default(0.35),
     exitDurationSec: z.number().min(0).max(2).default(0.25),
   })
@@ -1203,6 +1204,22 @@ function resolveOverlayWindow(
   return { startSec, endSec };
 }
 
+/** Vietnamese letters with marks above or below, which need more room between lines of capitals. */
+export function hasVietnameseMarks(text: string): boolean {
+  return /[À-ỹĐđ]/.test(text.normalize("NFC"));
+}
+
+export function isAllCapsText(text: string): boolean {
+  return text.length >= 4 && text === text.toUpperCase() && text !== text.toLowerCase();
+}
+
+function defaultLineHeight(item: OverlayConfig, roleLineHeight: number): number {
+  const plain = (item.text ?? "").replaceAll("*", "").trim();
+  if (!item.uppercase && !isAllCapsText(plain)) return roleLineHeight;
+  if (hasVietnameseMarks(plain)) return Math.max(roleLineHeight, 1.22);
+  return item.uppercase ? Math.max(roleLineHeight, 1.16) : roleLineHeight;
+}
+
 function resolveOverlayStyleDefaults(
   item: OverlayConfig,
   presetId: TypographyPresetId,
@@ -1218,7 +1235,7 @@ function resolveOverlayStyleDefaults(
     fontFamily: item.fontFamily ?? defaultFont,
     fontSizePx: item.fontSizePx ?? roleDef.fontSizePx,
     fontWeight: item.fontWeight ?? roleDef.fontWeight,
-    lineHeight: item.lineHeight ?? (item.uppercase ? Math.max(roleDef.lineHeight, 1.16) : roleDef.lineHeight),
+    lineHeight: item.lineHeight ?? defaultLineHeight(item, roleDef.lineHeight),
     letterSpacingEm: item.letterSpacingEm ?? roleDef.letterSpacingEm,
     buttonShape: item.buttonShape ?? preset.ctaShape,
     colorRgb: item.colorRgb ? [item.colorRgb[0], item.colorRgb[1], item.colorRgb[2]] : defaultColor,
@@ -1240,6 +1257,7 @@ function cloneOverlayDonut(donut: OverlayConfig["donut"]): ResolvedOverlay["donu
 function toResolvedOverlay(
   item: OverlayConfig,
   window: { startSec: number; endSec: number },
+  videoEndSec: number,
   presetId: TypographyPresetId,
   isVertical: boolean,
 ): ResolvedOverlay {
@@ -1268,7 +1286,7 @@ function toResolvedOverlay(
     ...(item.callout ? { callout: { ...item.callout, cardFillRgb: [...item.callout.cardFillRgb] as [number, number, number] } } : {}),
     ...(donut ? { donut } : {}),
     ...(item.backdrop ? { backdrop: { ...item.backdrop, colorRgb: [...item.backdrop.colorRgb] as [number, number, number] } } : {}),
-    enterAnimation: item.enterAnimation, exitAnimation: item.exitAnimation,
+    enterAnimation: item.enterAnimation, exitAnimation: item.exitAnimation ?? (window.endSec >= videoEndSec - 1e-3 ? "none" : "fade_up"),
     enterDurationSec: item.enterDurationSec, exitDurationSec: item.exitDurationSec,
   };
 }
@@ -1283,7 +1301,7 @@ function resolveOverlaysV2(
 ): ResolvedOverlay[] {
   if (!overlays || overlays.length === 0) return [];
   const shotsById = new Map<string, ResolvedShot>(shots.map((shot) => [shot.id, shot]));
-  return overlays.map((item) => toResolvedOverlay(item, resolveOverlayWindow(item, shots, shotsById, fps, outputDurationSec), presetId, isVertical));
+  return overlays.map((item) => toResolvedOverlay(item, resolveOverlayWindow(item, shots, shotsById, fps, outputDurationSec), outputDurationSec, presetId, isVertical));
 }
 
 function buildBlurKeyframesFromLegacy(

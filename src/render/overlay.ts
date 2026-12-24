@@ -1010,6 +1010,39 @@ function tokenizeRichWords(spans: RichTextSpan[]): Array<{ word: string; highlig
   return tokens;
 }
 
+function computeStaggerItemProgress(
+  enterProgress: number,
+  globalIdx: number,
+  totalCount: number,
+  minItemDur: number,
+): number {
+  const itemDur = Math.min(0.45, Math.max(minItemDur, 3.0 / Math.max(3, totalCount + 2)));
+  const startP = totalCount <= 1 ? 0 : (globalIdx / (totalCount - 1)) * (1 - itemDur);
+  return Math.max(0, Math.min(1, (enterProgress - startP) / itemDur));
+}
+
+function measureKerningSafeTokenX(
+  ctx: CanvasContext2DLike,
+  lineStartX: number,
+  prefix: string,
+  token: string,
+): number {
+  if (prefix.length === 0) return lineStartX;
+  return lineStartX + ctx.measureText(prefix + token).width - ctx.measureText(token).width;
+}
+
+function splitGraphemes(text: string): string[] {
+  const clusters: string[] = [];
+  for (const ch of Array.from(text.normalize("NFC"))) {
+    if (/\p{M}/u.test(ch) && clusters.length > 0) {
+      clusters[clusters.length - 1] += ch;
+    } else {
+      clusters.push(ch);
+    }
+  }
+  return clusters;
+}
+
 function drawRichLineWithStagger(
   ctx: CanvasContext2DLike,
   block: MeasuredOverlayBlock,
@@ -1022,29 +1055,29 @@ function drawRichLineWithStagger(
 ): number {
   const isStagger = block.overlay.enterAnimation === "word_stagger" && block.anim.enterProgress < 0.999;
   const words = tokenizeRichWords(spans);
-  let cursorX = lineStartX;
+  let prefix = "";
   ctx.textAlign = "left";
   for (let w = 0; w < words.length; w++) {
     const tok = words[w]!;
     const globalIdx = wordOffset + w;
+    const tokenX = measureKerningSafeTokenX(ctx, lineStartX, prefix, tok.word);
     ctx.save();
     if (isStagger) {
-      const slotSpan = 1 / Math.max(1, totalWords + 1);
-      const localP = Math.max(0, Math.min(1, (block.anim.enterProgress - globalIdx * slotSpan * 0.7) / Math.max(0.25, slotSpan * 2)));
+      const localP = computeStaggerItemProgress(block.anim.enterProgress, globalIdx, totalWords, 0.25);
       const eased = easeOutCubic(localP);
       ctx.globalAlpha = block.anim.opacity * eased;
       const blur = (1 - eased) * Math.max(1, Math.round(10 * scale));
-      if (blur > 0.4) ctx.filter = `blur(${blur.toFixed(1)}px)`;
+      if (blur > 0.08) ctx.filter = `blur(${blur.toFixed(1)}px)`;
       const yShift = (1 - eased) * Math.round(16 * scale);
       ctx.fillStyle = rgbaCss(tok.highlighted ? block.overlay.accentRgb : block.overlay.colorRgb, 1);
-      ctx.fillText(tok.word, cursorX, lineY + yShift);
+      ctx.fillText(tok.word, tokenX, lineY + yShift);
     } else {
       ctx.fillStyle = rgbaCss(tok.highlighted ? block.overlay.accentRgb : block.overlay.colorRgb, 1);
-      ctx.fillText(tok.word, cursorX, lineY);
+      ctx.fillText(tok.word, tokenX, lineY);
     }
     ctx.filter = "none";
     ctx.restore();
-    cursorX += ctx.measureText(tok.word).width;
+    prefix += tok.word;
   }
   return words.length;
 }
@@ -1078,26 +1111,26 @@ function drawRichLineWithCharBlur(
 ): number {
   const chars: Array<{ ch: string; highlighted: boolean }> = [];
   for (const span of spans) {
-    for (const ch of Array.from(span.text)) chars.push({ ch, highlighted: span.highlighted });
+    for (const ch of splitGraphemes(span.text)) chars.push({ ch, highlighted: span.highlighted });
   }
-  let cursorX = lineStartX;
+  let prefix = "";
   ctx.textAlign = "left";
-  const slotSpan = 1 / Math.max(1, totalChars + 2);
   for (let i = 0; i < chars.length; i++) {
     const item = chars[i]!;
-    const localP = Math.max(0, Math.min(1, (block.anim.enterProgress - (charOffset + i) * slotSpan * 0.72) / Math.max(0.18, slotSpan * 3.0)));
+    const localP = computeStaggerItemProgress(block.anim.enterProgress, charOffset + i, totalChars, 0.22);
     const eased = easeOutCubic(localP);
     if (eased > 0.01) {
+      const charX = measureKerningSafeTokenX(ctx, lineStartX, prefix, item.ch);
       ctx.save();
       ctx.globalAlpha = block.anim.opacity * eased;
       const blur = (1 - eased) * Math.max(1, Math.round(10 * scale));
-      if (blur > 0.4) ctx.filter = `blur(${blur.toFixed(1)}px)`;
+      if (blur > 0.08) ctx.filter = `blur(${blur.toFixed(1)}px)`;
       ctx.fillStyle = rgbaCss(item.highlighted ? block.overlay.accentRgb : block.overlay.colorRgb, 1);
-      ctx.fillText(item.ch, cursorX + (1 - eased) * Math.round(6 * scale), lineY);
+      ctx.fillText(item.ch, charX + (1 - eased) * Math.round(6 * scale), lineY);
       ctx.filter = "none";
       ctx.restore();
     }
-    cursorX += ctx.measureText(item.ch).width;
+    prefix += item.ch;
   }
   return chars.length;
 }
@@ -1129,7 +1162,7 @@ function drawBlockTextLines(
   ctx.textBaseline = "top";
   const lineSpansList = block.richLines ?? block.lines.map((line) => [{ text: line, highlighted: false }]);
   const totalCount = isCharBlur
-    ? lineSpansList.reduce((acc, spans) => acc + spans.reduce((c, s) => c + Array.from(s.text).length, 0), 0)
+    ? lineSpansList.reduce((acc, spans) => acc + spans.reduce((c, s) => c + splitGraphemes(s.text).length, 0), 0)
     : lineSpansList.reduce((acc, spans) => acc + tokenizeRichWords(spans).length, 0);
   let offset = 0;
   for (let i = 0; i < lineSpansList.length; i++) {
@@ -1418,7 +1451,7 @@ function drawMeasuredBlock(
   const scale = computeReferenceScale(width, height);
   ctx.save();
   ctx.globalAlpha = block.anim.opacity;
-  if (block.anim.blurPx > 0.3) ctx.filter = `blur(${block.anim.blurPx.toFixed(1)}px)`;
+  if (block.anim.blurPx > 0.08) ctx.filter = `blur(${block.anim.blurPx.toFixed(1)}px)`;
   if (block.anim.revealRatio < 0.999) {
     const clipH = Math.max(1, rect.height * block.anim.revealRatio);
     ctx.beginPath();
