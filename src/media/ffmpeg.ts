@@ -3,7 +3,7 @@ import { access, stat } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
-import type { ClipTimeline } from "./clip.js";
+import { TIME_TOLERANCE_SEC, type ClipTimeline } from "./clip.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -386,10 +386,12 @@ export async function probeClip(source: MediaSource): Promise<ClipProbe> {
   const frameTimesSec = stamps.map((s) => (latest = Math.max(latest, s.time - firstTime)));
   // One frame and no sound has no time axis, whatever the container.
   const still = stamps.length === 1 && !audio;
-  // The last frame stays up for its own duration; without one, for a typical interval.
+  // The last frame stays up for its own duration. Some recorders store none, or a token millisecond that
+  // would round the frame away; then it stays for a typical interval.
   const gaps = frameTimesSec.slice(1).map((time, i) => time - frameTimesSec[i]!).sort((a, b) => a - b);
+  const storedDuration = stamps[stamps.length - 1]!.duration;
   const lastDuration =
-    stamps[stamps.length - 1]!.duration ||
+    (storedDuration > 2 * TIME_TOLERANCE_SEC && storedDuration) ||
     gaps[gaps.length >> 1] ||
     (info.avgFrameRate > 0 ? 1 / info.avgFrameRate : 0.04);
 

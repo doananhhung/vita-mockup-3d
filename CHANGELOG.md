@@ -20,6 +20,9 @@
 
 ### Fixed
 - Cross-fades failed on FFmpeg 7.1.
+- The last frame of a recording was lost when the file gave it less than a millisecond.
+- On ARM, scenes with text came out slightly dark.
+- FFmpeg 7.1 could not save an image in a folder with `%d` in its name.
 - Bright dots inside the device screen, from holes between triangles.
 - Two renders sharing a cache could read each other's half-written frames.
 - A remux or text pass that makes no progress is stopped.

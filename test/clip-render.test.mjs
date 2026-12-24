@@ -99,7 +99,8 @@ for (const rotation of [90, -90, 180]) {
 const counter = (k) => [16 + 8 * k, 16 + 8 * k, 16 + 8 * k];
 const counterClip = (name, frames, args) =>
   makeClip(file(name), { width: 120, height: 260, frames, paint: counter, args });
-const shown = (frame, x = 180, y = 320) => Math.round((pixel(frame, 360, x, y)[1] - 16) / 8);
+// `+ 0` turns -0 into 0, for a decoder that rounds a level down.
+const shown = (frame, x = 180, y = 320) => Math.round((pixel(frame, 360, x, y)[1] - 16) / 8) + 0;
 
 test("sourceStartSec, sourceEndSec and playAtSec select exactly those frames", async () => {
   const clip = counterClip("range.mp4", 30);
@@ -134,6 +135,13 @@ test("a variable frame rate recording shows the frame that was on screen", async
   const { frames, codes } = await render({ path: clip }, { durationSec: 1.5 });
   assert.deepEqual(frames.map((f) => shown(f)), [0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 3, 3]);
   assert.ok(codes.includes("CLIP_VFR"));
+});
+
+test("the last frame is shown even when the file gives it almost no duration", async () => {
+  const ended = file("tiny-last.mp4");
+  ffmpeg(["-i", counterClip("tiny-last-source.mp4", 3), "-c", "copy", "-bsf:v", "setts=duration='if(eq(N,2),5,DURATION)'", "-video_track_timescale", "10240", ended]);
+  const { frames } = await render({ path: ended }, { durationSec: 0.5 });
+  assert.deepEqual(frames.map((f) => shown(f)), [0, 1, 2, 2, 2]);
 });
 
 test("frames cut off by an MP4 edit list are not counted", async () => {
