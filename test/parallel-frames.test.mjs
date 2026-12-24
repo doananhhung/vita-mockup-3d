@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { Pass1Cache, renderVideo } from "../dist/index.js";
+import { Pass2Pool } from "../dist/render/pass2-pool.js";
 import { freshDir, makeClip } from "./helpers.mjs";
 
 const dir = freshDir("parallel-frames");
@@ -63,4 +64,11 @@ test("a frame that a worker cannot read stops the render and leaves no video", a
   const cache = new Unwritten(file("cache"), 0, 1 << 28);
   await assert.rejects(render("broken.mp4", 3, { cache }), /Missing Step 1 cache entry/);
   assert.ok(!existsSync(file("broken.mp4")));
+});
+
+test("a worker that is gone refuses frames instead of never answering", { timeout: 20000 }, async () => {
+  const pool = new Pass2Pool(file("cache"), 2);
+  await pool.close();
+  await assert.rejects(pool.draw(0, []), /exited unexpectedly/);
+  await assert.rejects(pool.draw(1, []), /exited unexpectedly/);
 });

@@ -18,6 +18,8 @@ interface Pending {
 export class Pass2Pool {
   private readonly workers: Worker[];
   private readonly pending = new Map<number, Pending>();
+  /** Why a worker is gone. Frames for it fail at once instead of waiting for an answer. */
+  private readonly gone: Array<Error | undefined> = [];
   private nextId = 0;
 
   constructor(cacheDir: string, readonly size: number) {
@@ -52,6 +54,8 @@ export class Pass2Pool {
       return { ...picture, buffer: bytes };
     };
     const sent = screens.map(({ main, cover }) => ({ ...(main ? { main: own(main) } : {}), ...(cover ? { cover: own(cover) } : {}) }));
+    const gone = this.gone[worker];
+    if (gone) return Promise.reject(gone);
     return new Promise((resolve, reject) => {
       this.pending.set(id, { worker, resolve, reject });
       this.workers[worker]!.postMessage({ type: "frame", id, localFrame, screens: sent } satisfies Pass2WorkerRequest, transfer);
@@ -63,6 +67,7 @@ export class Pass2Pool {
   }
 
   private fail(worker: number, err: Error): void {
+    this.gone[worker] ??= err;
     for (const [id, job] of this.pending) {
       if (job.worker !== worker) continue;
       this.pending.delete(id);
