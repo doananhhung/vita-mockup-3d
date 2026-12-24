@@ -395,7 +395,7 @@ const SCHEMA_SECTIONS: Readonly<Record<Exclude<SchemaSectionId, "all">, string>>
   scene: [
     '## Scene root (schemaVersion: "2.0"). Unknown keys are errors.',
     '- resolution?: { width: 64..3840, height: 64..3840 } (default 1080x1920), fps?: 1..60 (default 30)',
-    '- deviceId?: string (default "iphone-15-pro-max"; the `devices` command lists all), materialMode?: "realistic"',
+    '- deviceId?: string (default "iphone-18-pro-max"; the `devices` command lists all), materialMode?: "realistic"',
     '- safeZone?: "none" | "tiktok" | "reels" | "shorts" (default "none")',
     '- typographyPreset?: "editorial_clean" | "minimal_keynote" | "editorial_serif" | "bold_campaign"',
     '- lighting?: { preset?: "studio_dark"|"studio_bright"|"dramatic_rim"|"soft_editorial"|"warm_golden"|"dual_color_accent", envPreset?, envIntensity?: 0..5, envRotationDeg?, exposure?: 0.1..4, toneMapping?: "aces"|"neutral"|"linear", spotIntensity?: 0..5, lights?: SphericalLight[] }',

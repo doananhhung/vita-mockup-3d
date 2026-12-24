@@ -132,7 +132,7 @@ test("the compact schema reference names only fields, values and ranges the sche
   const reference = getCompactSchemaReference("all");
 
   const quoted = [...reference.matchAll(/"([^"]*)"/g)].map((match) => match[1]);
-  assert.deepEqual(quoted.filter((value) => !values.has(value) && value !== "iphone-15-pro-max"), []);
+  assert.deepEqual(quoted.filter((value) => !values.has(value) && value !== "iphone-18-pro-max"), []);
   for (const value of values) assert.ok(quoted.includes(value), `the reference lacks "${value}"`);
 
   // Outside quotes, comments in parentheses and headings, a lower-case word is a field name.

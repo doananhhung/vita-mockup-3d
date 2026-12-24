@@ -179,7 +179,7 @@ const video = await renderVideo({ scene, outputPath: "./out/final.mp4" });
 
 ## Bundled Assets, Benchmarks & Licenses
 
-- Default device is `iphone-15-pro-max` in Black Titanium. All models use their own built-in finish.
+- Default device is `iphone-18-pro-max`. All models use their own built-in finish.
 
 ### Android mockups
 

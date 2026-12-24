@@ -138,6 +138,8 @@ async function verifyAllNineCritiqueCodes() {
 async function verifyImageScrimContrastCases() {
   const imgScrimScene = {
     schemaVersion: "2.0",
+    // A phone that stays clear of the title: the image does not exist, so text over the phone cannot be measured.
+    deviceId: "iphone-15-pro-max",
     resolution: { width: 720, height: 1280 },
     fps: 30,
     edgeScrims: [{ position: "top", colorRgb: [8, 10, 16], opacity: 0.7, heightRatio: 0.45 }],
@@ -155,6 +157,7 @@ async function verifyImageScrimContrastCases() {
 
   const fullScrimScene = {
     schemaVersion: "2.0",
+    deviceId: "iphone-15-pro-max",
     resolution: { width: 1080, height: 1920 },
     fps: 30,
     edgeScrims: [

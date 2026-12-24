@@ -2,7 +2,7 @@
 
 ## Nguyên Tắc Tách Khối Cho Máy Black Titanium
 
-Model mặc định (`iphone-15-pro-max`) có thân máy màu **Black Titanium (đen titan)**. Đặt máy đen trên nền đen phẳng (`solid [11, 14, 20]`) sẽ làm toàn bộ viền máy chìm vào nền và triệt tiêu bóng đổ 3D.
+Model mặc định là `iphone-18-pro-max` màu đỏ rượu; `iphone-15-pro-max` có thân màu **Black Titanium (đen titan)**. Đặt máy đen trên nền đen phẳng (`solid [11, 14, 20]`) sẽ làm toàn bộ viền máy chìm vào nền và triệt tiêu bóng đổ 3D.
 
 1. **Ưu tiên nền sáng studio có chiều sâu ánh sáng:** Với tài chính, năng suất và đời sống, chọn nền sáng sạch kiểu phông vô cực (`radial_gradient` từ tâm sáng `[244, 248, 255]` ra viền `[204, 217, 236]` hoặc tông cát ấm `[250, 244, 234]` ra `[224, 212, 196]`). Thân máy đen và bóng đổ 3D sẽ bật khối tự nhiên nhất.
 2. **Nền tối bắt buộc phải có quầng sáng hậu cảnh (backdrop halo):** Khi thương hiệu dùng dark-mode, đặt tâm `radial_gradient` sáng rõ ngay sau thân máy (`innerRgb` có độ sáng `>= 0.04`, ví dụ `[64, 88, 130]` tỏa ra `[14, 19, 30]`) với `centerY: 0.62` cho `bottom_peek` và `centerY: 0.38` cho `top_heavy`, đi kèm `dramatic_rim`.

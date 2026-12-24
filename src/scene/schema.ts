@@ -558,7 +558,7 @@ export type MotionKeyframe = z.infer<typeof motionKeyframeSchema>;
 // The same shapes as in version 1.0, with hints that name version 2.0 places.
 const motionKeyframeV2Schema = strictV2(motionKeyframeSchema.shape);
 
-export const DEFAULT_DEVICE_ID = "iphone-15-pro-max";
+export const DEFAULT_DEVICE_ID = "iphone-18-pro-max";
 
 export const sceneConfigSchema = strictObject({
   schemaVersion: z.literal("1.0").default("1.0"),
