@@ -28,6 +28,8 @@ export interface RuntimeConfig {
   maxCacheDiskBytes: number;
   /** Minimum projected screen width in pixels before warning about readability. */
   minScreenPx: number;
+  /** Screen texture width limit for video and stills. */
+  maxScreenWidth: number;
   /** H.264 CRF quality factor (`18`–`23`, default `20`). */
   videoCrf: number;
   /** H.264 x264 preset (`veryfast` default). */
@@ -58,12 +60,17 @@ export function resolveRuntimeConfig(overrides?: Partial<RuntimeConfig>): Runtim
   const msaaRaw = overrides?.msaaSamples ?? readEnvNumber("VITA_MSAA_SAMPLES", 4);
   const msaaSamples: 1 | 4 = msaaRaw >= 4 ? 4 : 1;
   const workerRaw = overrides?.workerCount ?? readEnvNumber("VITA_WORKER_COUNT", defaultWorkerCount());
+  const screenWidth = overrides?.maxScreenWidth ?? readEnvNumber("VITA_MAX_SCREEN_WIDTH", 720);
+  if (!Number.isFinite(screenWidth) || screenWidth < 360 || screenWidth > 2160) {
+    throw new RangeError("maxScreenWidth must be between 360 and 2160");
+  }
 
   return {
     msaaSamples,
     anisoMaxTaps: overrides?.anisoMaxTaps ?? readEnvNumber("VITA_ANISO_MAX_TAPS", 8),
     tileSize: overrides?.tileSize ?? Math.round(readEnvNumber("VITA_TILE_SIZE", 32)),
     workerCount: Math.max(1, Math.round(workerRaw)),
+    maxScreenWidth: Math.floor(screenWidth / 2) * 2,
     glassReflectionIntensity:
       overrides?.glassReflectionIntensity ?? readEnvNumber("VITA_GLASS_REFLECTION", 0.04),
     cacheDir:

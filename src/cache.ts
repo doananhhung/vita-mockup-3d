@@ -134,6 +134,12 @@ export class Pass1Cache {
     return `${cacheKey}:${frameIndex}`;
   }
 
+  /** RAM entries are encoded locally or validated on disk read. Avoid inflating them twice. */
+  async probe(cacheKey: string, frameIndex: number): Promise<"ram" | "disk" | null> {
+    if (this.ram.has(this.memKey(cacheKey, frameIndex))) return "ram";
+    return (await this.get(cacheKey, frameIndex))?.source ?? null;
+  }
+
   async get(
     cacheKey: string,
     frameIndex: number,

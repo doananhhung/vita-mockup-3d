@@ -61,7 +61,7 @@ export const DEFAULT_DEVICE_ID = "iphone-15-pro-max";
 export const sceneConfigSchema = z.object({
   schemaVersion: z.literal("1.0").default("1.0"),
   deviceId: z.string().min(1).default(DEFAULT_DEVICE_ID),
-  /** v1 ships calibrated Black Titanium (`realistic`) finish only. */
+  /** Use the bundled materials of each model. */
   materialMode: z.literal("realistic").default("realistic"),
   resolution: z
     .object({

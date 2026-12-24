@@ -95,10 +95,11 @@ async function main() {
     listEnvPresets(),
   ]);
   assert.equal(pf.ok, true, `Preflight failed: ${pf.errors.join("; ")}`);
-  assert.deepEqual(pf.availableModels, [DEFAULT_DEVICE_ID]);
+  assert.deepEqual(pf.availableModels, devices.map(d => d.deviceId));
   assert.ok(envPresets.includes("studio") && envPresets.includes("studio_bright"));
-  assert.equal(devices.length, 1);
-  assert.equal(devices[0].deviceId, DEFAULT_DEVICE_ID);
+  for (const id of [DEFAULT_DEVICE_ID, "android-ultra", "android-orbit", "android-bar", "android-pixel-8"]) {
+    assert.ok(pf.availableModels.includes(id), id);
+  }
 
   // 2. Synthesize Clip A & Clip B
   const clipA = path.join(OUT_DIR, "clip-a.mp4");

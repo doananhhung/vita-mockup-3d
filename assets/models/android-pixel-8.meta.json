@@ -1,0 +1,28 @@
+{
+  "deviceId": "android-pixel-8",
+  "displayName": "Pixel 8 (Rose, unofficial)",
+  "version": "1.0.0",
+  "dimensionsMeters": {
+    "width": 0.0715,
+    "height": 0.1505,
+    "depth": 0.012835
+  },
+  "triangleCount": 6476,
+  "glbSizeBytes": 243836,
+  "dracoCompressed": false,
+  "screens": [
+    {
+      "id": 0,
+      "nodeName": "SCREEN_0",
+      "materialName": "SCREEN_0_display",
+      "widthMeters": 0.06509999999999999,
+      "heightMeters": 0.1448,
+      "aspectRatio": 0.44958563535911594,
+      "recommendedResolutionPx": [
+        1080,
+        2400
+      ],
+      "cutoutNode": "Selfie"
+    }
+  ]
+}

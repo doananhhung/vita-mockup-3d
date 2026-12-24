@@ -525,7 +525,7 @@ export async function renderPreview(options: RenderPreviewOptions): Promise<Rend
     let screenW = 0;
     let screenH = 0;
     if (scene.screenClip) {
-      const targetScreenW = Math.min(720, meta.screens[0]?.recommendedResolutionPx[0] ?? 540);
+      const targetScreenW = Math.min(runtime.maxScreenWidth, meta.screens[0]?.recommendedResolutionPx[0] ?? 540);
       const aspect = meta.screens[0]?.aspectRatio ?? 9 / 19.5;
       const targetScreenH = Math.max(2, Math.round(targetScreenW / aspect) & ~1);
       const decoder = openScreenDecodePipe(
@@ -765,6 +765,7 @@ export interface RenderVideoResult {
   totalFrames: number;
   workerCountUsed: number;
   pass1RenderedFrames: number;
+  pass1ReusedFrames: number;
   pass1CacheHitsRam: number;
   pass1CacheHitsDisk: number;
   totalWallMs: number;
@@ -805,15 +806,21 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
   const missingTasks: Array<{ frameIndex: number; poseJson: string }> = [];
   const preCachedSources = new Map<number, "ram" | "disk">();
 
+  // Pass 1 depends only on the fixed setup and pose. Keep the first index for
+  // each exact pose so old cache files and worker output remain compatible.
+  const firstByPose = new Map<string, number>();
+  const bodyIndices: number[] = [];
   for (let i = 0; i < totalFrames; i++) {
-    const existing = await cache.get(cacheKey, i);
+    const poseJson = JSON.stringify(computeFramePose(scene, i, totalFrames));
+    const first = firstByPose.get(poseJson);
+    bodyIndices.push(first ?? i);
+    if (first !== undefined) continue;
+    firstByPose.set(poseJson, i);
+    const existing = await cache.probe(cacheKey, i);
     if (existing) {
-      preCachedSources.set(i, existing.source);
+      preCachedSources.set(i, existing);
     } else {
-      missingTasks.push({
-        frameIndex: i,
-        poseJson: JSON.stringify(computeFramePose(scene, i, totalFrames)),
-      });
+      missingTasks.push({ frameIndex: i, poseJson });
     }
   }
 
@@ -878,7 +885,7 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
       );
     }
     const aspect = meta.screens[0]?.aspectRatio ?? 9 / 19.5;
-    screenDecodeW = Math.min(720, Math.max(360, inputMediaInfo.width)) & ~1;
+    screenDecodeW = Math.min(runtime.maxScreenWidth, Math.max(360, inputMediaInfo.width)) & ~1;
     screenDecodeH = Math.max(2, Math.round(screenDecodeW / aspect) & ~1);
     decoder = openScreenDecodePipe(
       scene.screenClip.path,
@@ -912,12 +919,16 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
   let pass2AndEncodeMs = 0;
   let lastScreenFrame: Buffer | undefined;
 
+  let body: CachedPass1Frame | undefined;
   try {
     for (let i = 0; i < totalFrames; i++) {
       const tRead = performance.now();
-      const loaded = await cache.get(cacheKey, i);
-      if (!loaded) {
-        throw new Error(`Missing Pass 1 cache entry for key=${cacheKey} frame=${i}`);
+      const index = bodyIndices[i]!;
+      if (index !== bodyIndices[i - 1]) {
+        body = (await cache.get(cacheKey, index))?.frame;
+      }
+      if (!body) {
+        throw new Error(`Missing Pass 1 cache entry for key=${cacheKey} frame=${index}`);
       }
       pass1Ms += performance.now() - tRead;
 
@@ -930,10 +941,10 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
       }
 
       const rgb24 = wasm.composite_pass2_frame(
-        loaded.frame.metaJson,
-        loaded.frame.bodyRgba,
-        loaded.frame.screenAlpha,
-        loaded.frame.glassSpec,
+        body.metaJson,
+        body.bodyRgba,
+        body.screenAlpha,
+        body.glassSpec,
         lastScreenFrame,
         screenDecodeW,
         screenDecodeH,
@@ -956,6 +967,7 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
     totalFrames,
     workerCountUsed,
     pass1RenderedFrames,
+    pass1ReusedFrames: totalFrames - firstByPose.size,
     pass1CacheHitsRam,
     pass1CacheHitsDisk,
     totalWallMs: performance.now() - wallStart,

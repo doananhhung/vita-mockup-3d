@@ -27,7 +27,8 @@ Pass 1 disk cache defaults to `<cwd>/.cache/vita-mockup-3d` (override with `VITA
 | Setting | Recommended Value | When to Use |
 | :--- | :--- | :--- |
 | `deviceId` | `"iphone-15-pro-max"` | Default flagship smartphone (Black Titanium, 2.5D bevel, clear screen glass). |
-| `materialMode` | `"realistic"` (v1 only) | v1 is calibrated exclusively for Black Titanium (black finish). Do not attempt to recolor the body in v1. |
+| Android `deviceId` | `"android-pixel-8"`, `"android-bar"`, `"android-ultra"`, `"android-orbit"` | Original mockups with a centered selfie camera. |
+| `materialMode` | `"realistic"` | Use the finish included with each model. |
 | `lighting.envPreset` | `"studio"` | Dark or navy gradient backgrounds; pairs with soft spotlight pool (`spotIntensity: 0.32`). |
 | `lighting.envPreset` | `"studio_bright"` | White or light backgrounds (`spotIntensity: 0.10`) while keeping Black Titanium surfaces clean and readable. |
 | `shadow.mode` | `"floating"` or `"floor"` | `"floating"` for hovering shots; `"floor"` for grounded 360 turntable with real shadow catcher. |

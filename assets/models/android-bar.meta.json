@@ -1,0 +1,28 @@
+{
+  "deviceId": "android-bar",
+  "displayName": "Android Bar (Sage)",
+  "version": "1.0.0",
+  "dimensionsMeters": {
+    "width": 0.0737,
+    "height": 0.153,
+    "depth": 0.012835
+  },
+  "triangleCount": 7948,
+  "glbSizeBytes": 298540,
+  "dracoCompressed": false,
+  "screens": [
+    {
+      "id": 0,
+      "nodeName": "SCREEN_0",
+      "materialName": "SCREEN_0_display",
+      "widthMeters": 0.0684,
+      "heightMeters": 0.1484,
+      "aspectRatio": 0.46091644204851756,
+      "recommendedResolutionPx": [
+        1080,
+        2340
+      ],
+      "cutoutNode": "Selfie"
+    }
+  ]
+}

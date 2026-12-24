@@ -126,7 +126,25 @@ Every quality, concurrency, and cache limit is configurable via `runtime` option
 
 ## Bundled Assets, Benchmarks & Licenses
 
-- Default v1 device: `iphone-15-pro-max` in calibrated **Black Titanium (black finish only)**. Multi-color presets are intentionally excluded from v1 until per-color PBR calibration is completed.
+- Default device is `iphone-15-pro-max` in Black Titanium. All models use their own built-in finish.
+
+### Android mockups
+
+Set `deviceId` in the scene to one of these original, unofficial models.
+
+| ID | Finish and camera design | Suggested input |
+| --- | --- | --- |
+| `android-pixel-8` | Rose, dual camera bar | 1080 × 2400 |
+| `android-bar` | Sage, triple camera bar | 1080 × 2340 |
+| `android-ultra` | Graphite, individual lens rings | 1440 × 3056 |
+| `android-orbit` | Cobalt, circular camera island | 1440 × 3140 |
+
+Use `node scripts/generate-android.mjs` to regenerate the four GLBs and metadata. Dimensions and details are approximate. For close-ups set `VITA_MAX_SCREEN_WIDTH=1440` or pass `runtime: { maxScreenWidth: 1440 }` to renderVideo or renderPreview. The default is 720. Higher values cost memory and CPU. Contact sheets keep their own draft resolution.
+
+Identical poses share one Pass 1 body render within a video. The screen still updates on every frame. `pass1ReusedFrames` counts duplicates separately from cache hits.
+
+### References
+
 - Recorded Linux ARM64 2-vCPU benchmark vs Chromium Three.js and Remotion: [BENCHMARK_ARM64.md](./BENCHMARK_ARM64.md).
 - AI Agent operational playbook: [AGENT_GUIDE.md](./AGENT_GUIDE.md).
 - Package code (`src/`, `bindings/`, `core/`): MIT License ([LICENSE](./LICENSE)).
