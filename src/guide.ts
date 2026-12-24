@@ -400,3 +400,67 @@ export function getRecipeTemplate(id: RecipeId): SceneConfigV2Input {
   }
   return RECIPE_CATALOG[id].buildScene();
 }
+
+export type SchemaSectionId = "all" | "scene" | "shot" | "overlay" | "audio";
+
+const SCHEMA_SECTIONS: Readonly<Record<Exclude<SchemaSectionId, "all">, string>> = {
+  scene: [
+    "## Scene Root (schemaVersion: \"2.0\")",
+    "- resolution: { width: 64..3840, height: 64..3840 } (default 1080x1920), fps: 1..60 (default 30)",
+    "- deviceId: \"iphone-15-pro-max\", materialMode: \"realistic\"",
+    "- safeZone: \"none\" | \"tiktok\" | \"reels\" | \"shorts\" (default \"none\")",
+    "- lighting: { preset: \"studio_dark\"|\"studio_bright\"|\"dramatic_rim\"|\"soft_editorial\"|\"warm_golden\"|\"dual_color_accent\", envIntensity?, exposure?, lights?: SphericalLight[] }",
+    "- typographyPreset: \"editorial_clean\" | \"minimal_keynote\" | \"editorial_serif\" | \"bold_campaign\"",
+    "- background: { type: \"solid\", rgb } | { type: \"linear_gradient\", topRgb, bottomRgb } | { type: \"radial_gradient\", innerRgb, outerRgb, centerX, centerY, radius } | { type: \"mesh_gradient\", topLeftRgb, topRightRgb, bottomLeftRgb, bottomRightRgb } | { type: \"image\", path, blur?, dim?, vignette? }",
+    "- backgroundOrbs?: [{ colorRgb, opacity: 0..1, centerX, centerY, radius: 0.05..2, driftX?, driftY? }] (max 6; override with [] per shot)",
+    "- edgeScrims?: [{ position: \"top\"|\"bottom\", colorRgb, opacity: 0..0.85, heightRatio: 0.1..0.6 }] (max 2)",
+    "- screenClip?: { path, startSec?, endSec?, playbackRate?, holdEndFrame?, keepAudio? }",
+    "- beatSync?: { bpm: 60..200, offsetSec?, snapMode?: \"nearest\"|\"downbeat\" } | { beatTimesSec: number[] }",
+    "- shots: Shot[] (1..32, total <= 60s), overlays?: Overlay[] (0..64), audio?: AudioV2",
+  ].join("\n"),
+  shot: [
+    "## Shot & Multi-Device Layer (shots[])",
+    "- id: string, kind: \"device\" | \"graphic\" (default \"device\"; graphic skips Step 1 in 0ms)",
+    "- durationSec: 0.1..60, transitionIn?: { type: \"cut\"|\"crossfade\"|\"slide_up\"|\"slide_down\"|\"smooth_left\"|\"smooth_right\"|\"zoom_in\", durationSec?: 0..2 }",
+    "- viewport?: { centerX: -0.5..1.5, centerY: -0.5..1.5, heightRatio: 0.15..1.5 } (preferred over framing)",
+    "- framing?: \"center\" | \"left_third\" | \"right_third\" | \"bottom_peek\" | \"top_heavy\"",
+    "- motion: { preset: \"rise_in\"|\"orbit_showcase\"|\"focus_zoom\"|\"tilt_settle\"|\"side_dock\"|\"hero_outro\"|\"keyframes\"|..., easing: \"linear\"|\"ease_in_out_cubic\"|\"ease_out_cubic\"|\"ease_out_quint\"|\"ease_in_out_sine\"|\"ease_out_back\", yawStartDeg?, yawEndDeg?, pitchDeg?, rollDeg?, floatAmplitude?, cameraDistance?, cameraFovDeg?, keyframes?: [{ timeSec, easing?, devicePosition:[x,y,z], deviceRotationDeg:[rx,ry,rz], deviceScale?, cameraPosition?, cameraTarget?, cameraFovDeg? }] }",
+    "- blurKeyframes?: [{ timeSec, value: 0..40, easing? }], opacityKeyframes?: [{ timeSec, value: 0..1, easing? }]",
+    "- background?: BackgroundV2, backgroundOrbs?: AmbientOrb[] (pass [] to disable scene orbs), lighting?, shadow?: { mode: \"floating\"|\"contact\"|\"none\", opacity?: 0..1 }",
+    "- devices?: DeviceLayer[] (1..4 devices sorted by zIndex; each has id, deviceId?, zIndex, viewport?, motion?, lighting?, shadow?, screenSegment?, focusRect?: [x,y,w,h], blurKeyframes?, opacityKeyframes?)",
+  ].join("\n"),
+  overlay: [
+    "## Overlay (overlays[], max 64; short-edge scaled by min(w,h)/1080)",
+    "- id: string, kind: \"eyebrow\"|\"headline\"|\"subheadline\"|\"cta_pill\"|\"badge\"|\"logo\"|\"counter\"|\"callout\"|\"donut_chart\"",
+    "- timing: shotId? AND/OR startSec?, endSec? (defaults to full shot)",
+    "- placement: slot?: \"top_safe\"|\"bottom_safe\"|\"left_col\"|\"right_col\"|\"center\" OR anchor?: { xRatio: 0.05..0.95, yRatio: 0.05..0.95 }, offsetXPx?, offsetYPx?, rotationDeg?: -180..180, zIndex?",
+    "- text?: string (supports inline *accent* highlight), imagePath?, fontFamily?, fontPath?, fontSizePx?: 1..420, fontWeight?: 100..900, lineHeight?: 0.85..2.0 (use >= 1.16 for uppercase Vietnamese), letterSpacingEm?: -0.04..0.25, uppercase?, align?: \"left\"|\"center\"|\"right\"",
+    "- style: colorRgb, accentRgb, buttonShape?: \"pill\"|\"square\", paddingXPx?, paddingYPx?, maxWidthRatio?: 0.1..0.95, maxHeightPx?: 1..600, opacity?: 0..1, elevationShadow?, allowScreenOverlap?, glow?: { colorRgb, opacity, radiusPx }, backdrop?: { colorRgb, opacity, radiusPx, paddingPx }",
+    "- animations: enterAnimation / exitAnimation: \"none\"|\"fade_up\"|\"slide_in\"|\"scale_pop\"|\"mask_reveal\"|\"blur_in\"|\"word_stagger\"|\"spring_pop\"|\"char_blur_in\", enterDurationSec?, exitDurationSec?, keyframes?: [{ timeSec, easing?, offsetXPx?, offsetYPx?, scale?, rotationDeg?, opacity?, blurPx? }]",
+    "- counter?: { from, to, decimals?: 0..4, prefix?, suffix?, unit?, caption?, locale?, countDurationSec?, staggerSec?: 0..1, unitSizePx?, captionSizePx? }",
+    "- callout?: { badgeText?, metaRightText?, subtitle?, iconPath?, cardFillRgb?, cardOpacity?, radiusPx?, minWidthRatio?: 0.1..0.95, paddingXPx?, paddingYPx?, iconSizePx? }",
+    "- donut?: { sizePx: 80..900, thicknessRatio: 0.1..0.48, startAngleDeg?, sweepDurationSec?, gapDeg?, centerFillRgb?, slices: [{ value, colorRgb }], centerCounter?: CounterConfig }",
+  ].join("\n"),
+  audio: [
+    "## Audio (audio)",
+    "- clipAudio?: { enabled?: true, volumeDb?: -60..12, fadeInSec?, fadeOutSec? }",
+    "- bgm?: { path, startSec?, volumeDb?: -60..12, fadeInSec?, fadeOutSec?, loop?: true }",
+    "- voiceover?: { path, startSec?, volumeDb?: -60..12, duckBgmDb?: -24..0 }",
+    "- sfx?: [{ path, startSec: 0..60, volumeDb?: -60..12, fadeInSec?, fadeOutSec? }] (max 32)",
+    "- normalizeLoudness?: boolean (default true)",
+  ].join("\n"),
+};
+
+/**
+ * Returns a concise, AI-readable JSON schema reference (`< 80` lines) so agents never need
+ * to grep or sed `dist/schema.d.ts` to look up exact field names and ranges.
+ */
+export function getCompactSchemaReference(section: SchemaSectionId = "all"): string {
+  if (section === "all") {
+    return [SCHEMA_SECTIONS.scene, SCHEMA_SECTIONS.shot, SCHEMA_SECTIONS.overlay, SCHEMA_SECTIONS.audio].join("\n\n");
+  }
+  if (!Object.hasOwn(SCHEMA_SECTIONS, section)) {
+    throw new Error(`Unknown schema section "${String(section)}". Valid: all, scene, shot, overlay, audio`);
+  }
+  return SCHEMA_SECTIONS[section];
+}
