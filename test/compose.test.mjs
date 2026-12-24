@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { renderPreview, renderVideo } from "../dist/index.js";
+import { Pass1Cache, renderPreview, renderVideo } from "../dist/index.js";
 import { decodeFrames, ffmpeg, freshDir, renderInChild } from "./helpers.mjs";
 
 const dir = freshDir("compose");
@@ -94,3 +94,34 @@ for (const [name, job, message] of [
     assert.ok(!existsSync(outputPath));
   });
 }
+
+test("poses repaired again and again are counted as renders and never as negative cache hits", { timeout: 60000 }, async () => {
+  // Every entry looks present and then cannot be read, as after an eviction.
+  class Evicted extends Pass1Cache {
+    async probe() {
+      return "disk";
+    }
+    async get() {
+      return null;
+    }
+  }
+  const yaw = [0, 0, 30, 30, 0, 0, 30, 30];
+  const result = await renderVideo({
+    scene: {
+      fps: yaw.length,
+      durationSec: 1,
+      resolution: { width: 180, height: 320 },
+      motion: {
+        archetype: "keyframes",
+        floatAmplitude: 0,
+        keyframes: yaw.map((y, i) => ({ timeSec: i / yaw.length, deviceRotationDeg: [0, y, 0] })),
+      },
+    },
+    outputPath: file("evicted.mp4"),
+    cache: new Evicted(file("cache evicted"), 1 << 26, 1 << 26),
+    runtime: { workerCount: 1 },
+  });
+  assert.equal(result.pass1ReusedFrames, 6, "two distinct poses");
+  assert.equal(result.pass1RenderedFrames, 4, "one render per change of pose");
+  assert.deepEqual([result.pass1CacheHitsDisk, result.pass1CacheHitsRam], [0, 0]);
+});
