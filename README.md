@@ -169,3 +169,17 @@ These unofficial models are supplied under CC BY 4.0. See [credits and modificat
 ### iPhone Duo Concept
 
 Use `iphone-duo` for the open inner display (2048 × 1442 input) or `iphone-duo-folded` for the closed cover display (1080 × 1610). These are fixed hinge poses. Choose one per shot. The cover is dark when open. Use a landscape canvas for the open phone, or increase cameraDistance to about 0.56 for 9:16 framing.
+
+#### Animated hinge
+
+[Watch the six-second demo](examples/iphone-duo-cycle.mp4) rendered with the [Ranguel concept model](CREDITS.md).
+
+After installing dependencies and building TypeScript and WASM, run from the repository root with FFmpeg on PATH.
+
+```sh
+npm run duo -- inner.png cover.png duo.mp4 144 1200 cycle
+```
+
+The last three arguments select frames, even output width and direction (`cycle`, `close`, `open`). The default is 120 frames at 960 pixels wide. Output is a silent 3:2 H.264 video at 24 fps. A cycle starts open, folds shut and opens again.
+
+This standalone renderer uses the first image from each input and maps them onto two OLED surfaces. It rotates the housings and bends the inner mesh at the hinge. The motion is procedural and independent of the original rig. The normal scene renderer still uses fixed poses. Lighting and tone mapping affect the two textures in this mode.
