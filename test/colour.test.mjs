@@ -56,9 +56,13 @@ for (const [name, clip, assumed] of [
   ["untagged HD BT.709", encoded("hd-untagged.mp4", 720, 1280, "bt709", "unknown"), true],
   ["tagged HD BT.601", encoded("hd-601.mp4", 720, 1280, "bt601", "smpte170m"), false],
   ["untagged small BT.601", encoded("small-untagged.mp4", 360, 640, "bt601", "unknown"), false],
+  // Browser recorders write VP8, whose colours are BT.601 whatever the size.
+  ["HD VP8", makeClip(path.join(dir, "hd.webm"), {
+    width: 720, height: 1280, frames: 3, paint: () => BRAND, args: ["-c:v", "libvpx", "-b:v", "2M", "-pix_fmt", "yuv420p"],
+  }), false],
 ]) {
   test(`screen colours: ${name}`, async () => {
-    const output = path.join(dir, `${path.basename(clip, ".mp4")}-out.mp4`);
+    const output = path.join(dir, `${path.basename(clip)}-out.mp4`);
     const { warningDetails } = await renderVideo({
       scene: frontalScene({ durationSec: 0.3, screenClip: { path: clip, keepAudio: false, fit: "cover" } }),
       outputPath: output,

@@ -105,7 +105,7 @@ Results carry `warnings` (text) and `warningDetails` (`{ code, message }`). Code
 | `CLIP_SOURCE_TRUNCATED` | The range is longer than the video after `playAtSec`. |
 | `CLIP_HELD_LAST_FRAME` | The picture ended first; its last frame is repeated. |
 | `CLIP_VFR` | The recording has a variable frame rate. |
-| `CLIP_COLOR_ASSUMED_BT709` | An HD video (longer side 1280 px or more) has no colour matrix tag and is read as BT.709. |
+| `CLIP_COLOR_ASSUMED_BT709` | An HD video (longer side 1280 px or more) has no colour matrix tag and is read as BT.709. VP8 is always BT.601 and is left alone. |
 | `SCREEN_SMALL` | The screen is too narrow in the frame for its text to be readable. |
 
 ## Programmatic API

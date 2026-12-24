@@ -357,7 +357,9 @@ export async function probeClip(source: MediaSource): Promise<ClipProbe> {
   // RGB and palette files have no matrix to choose.
   const untagged = !video.color_space || video.color_space === "unknown";
   const rgb = /^(rgb|bgr|gbr|argb|abgr|0rgb|0bgr|pal8|mono|x2)/.test(info.pixelFormat);
-  const assumeBt709 = !still && !imageFile && untagged && !rgb && Math.max(info.width, info.height) >= 1280;
+  // VP8 is BT.601 by definition, although FFmpeg leaves its stream untagged.
+  const assumeBt709 =
+    !still && !imageFile && untagged && !rgb && info.videoCodec !== "vp8" && Math.max(info.width, info.height) >= 1280;
 
   return {
     info,
