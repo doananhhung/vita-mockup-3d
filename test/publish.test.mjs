@@ -113,6 +113,36 @@ test("the screen clip cannot be the output, even with overwrite", async () => {
   assert.deepEqual(readFileSync(clip), before);
 });
 
+// FFmpeg reads "file:x" and x alike, so the guard must too.
+test("the screen clip cannot be overwritten through a file: path or for a still image", async () => {
+  const before = readFileSync(clip);
+  const scene = small({ screenClip: { path: `file:${clip}` } });
+  for (const render of [renderVideo, renderPreview, renderContactSheet]) {
+    await assert.rejects(render({ scene, outputPath: clip, cacheDir, overwrite: true }), /also an input/);
+  }
+  assert.deepEqual(readFileSync(clip), before);
+});
+
+test("a clip name that starts like an option, or holds %d, is read as a file", async () => {
+  const f = folder("odd 100%d names", { "-x.mp4": readFileSync(clip) });
+  const cwd = process.cwd();
+  process.chdir(f.at);
+  try {
+    await renderVideo(video("out.mp4", { scene: small({ screenClip: { path: "-x.mp4" } }) }));
+    await renderPreview({ scene: small({ screenClip: { path: "file:-x.mp4" } }), outputPath: "out.png" });
+  } finally {
+    process.chdir(cwd);
+  }
+  assert.deepEqual(f.list(), ["-x.mp4", "out.mp4", "out.png"]);
+});
+
+test("a missing screen clip is reported as screenClip.path", async () => {
+  const f = folder("missing-clip");
+  const scene = small({ screenClip: { path: f.path("nope.mp4") } });
+  await assert.rejects(renderVideo(video(f.path("out/out.mp4"), { scene })), /^Error: screenClip\.path: ".*nope\.mp4" does not exist/);
+  assert.deepEqual(f.list(), [], "nothing may be created, not even the output folder");
+});
+
 test("a directory as outputPath is refused", async () => {
   const f = folder("directory");
   await assert.rejects(renderVideo(video(f.at, { overwrite: true })), /is a directory/);

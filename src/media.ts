@@ -1,4 +1,6 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { stat } from "node:fs/promises";
+import path from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
 import type { ClipTimeline } from "./clip.js";
@@ -75,8 +77,35 @@ async function ffprobe(args: string[]): Promise<unknown> {
   return JSON.parse(stdout) as unknown;
 }
 
-async function probeStreams(filePath: string) {
-  const parsed = ffprobeOutputSchema.parse(await ffprobe(["-show_streams", "-show_format", filePath]));
+export interface MediaSource {
+  /** The path or URL as the caller wrote it, for messages. */
+  name: string;
+  /** What FFmpeg and ffprobe get as their input. */
+  input: string;
+  /** Absolute path when the input is a local file. */
+  localPath: string | null;
+}
+
+/**
+ * Resolves an input once, so FFmpeg, ffprobe and the output guard all mean the same file. An existing
+ * file wins over reading its name as a protocol or option; other `scheme:` strings are left to FFmpeg.
+ */
+export async function resolveMediaSource(name: string, field = "screenClip.path"): Promise<MediaSource> {
+  const bare = name.replace(/^file:/i, "");
+  const found = await stat(bare).catch(() => null);
+  if (found && !found.isDirectory()) {
+    const localPath = path.resolve(bare);
+    return { name, input: `file:${localPath}`, localPath };
+  }
+  // Two or more characters before the colon, so a Windows drive letter is not a scheme.
+  if (/^[a-z][a-z0-9+.-]+:/i.test(name) && bare === name) return { name, input: name, localPath: null };
+  // A numbered image sequence such as frames/%04d.png names no single file.
+  if (!found && /%0?\d*d/.test(path.basename(bare))) return { name, input: path.resolve(bare), localPath: null };
+  throw new Error(`${field}: "${name}" ${found ? "is a folder; give a file" : "does not exist"}.`);
+}
+
+async function probeStreams({ name: filePath, input }: MediaSource) {
+  const parsed = ffprobeOutputSchema.parse(await ffprobe(["-show_streams", "-show_format", input]));
   const video = parsed.streams.find((s) => s.codec_type === "video");
   if (!video || !video.width || !video.height) {
     throw new Error(`No valid video/image stream found in ${filePath}`);
@@ -123,7 +152,7 @@ async function probeStreams(filePath: string) {
  * Inspects a video or image file via `ffprobe` to detect resolution, duration, VFR, and audio.
  */
 export async function inspectMedia(filePath: string): Promise<MediaInfo> {
-  return (await probeStreams(filePath)).info;
+  return (await probeStreams(await resolveMediaSource(filePath, "inspect"))).info;
 }
 
 /**
@@ -204,14 +233,15 @@ async function readFrameStamps(filePath: string): Promise<FrameStamp[]> {
 }
 
 /** Everything the renderer needs to know about a screen recording. */
-export async function probeClip(filePath: string): Promise<ClipProbe> {
-  const { info, video, audio, format } = await probeStreams(filePath);
+export async function probeClip(source: MediaSource): Promise<ClipProbe> {
+  const filePath = source.name;
+  const { info, video, audio, format } = await probeStreams(source);
   if (info.rotationDeg % 90 !== 0) {
     throw new Error(
       `screenClip.path: "${filePath}" has a display rotation of ${info.rotationDeg} degrees; re-encode it at 0, 90, 180 or 270.`,
     );
   }
-  const stamps = await readFrameStamps(filePath);
+  const stamps = await readFrameStamps(source.input);
   const [num, den] = (video.time_base ?? "").split("/").map(Number);
   if (!num || !den || stamps.length === 0 || stamps.some((s) => !Number.isFinite(s.pts))) {
     throw new Error(`screenClip.path: "${filePath}" has no readable frame timestamps; re-encode it to MP4.`);
@@ -711,6 +741,9 @@ export async function encodeRgbaToPng(
     "1",
     "-pix_fmt",
     "rgba",
+    // Keeps FFmpeg from reading "%d" in a folder name as a sequence pattern.
+    "-update",
+    "1",
     outputPath,
   ]);
 

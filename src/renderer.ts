@@ -15,8 +15,10 @@ import {
   checkBinaryVersion,
   encodeRgbaToPng,
   openVideoEncodePipe,
+  resolveMediaSource,
   verifyOutput,
   type MediaInfo,
+  type MediaSource,
   type SourceFrameReader,
   type VideoEncoderPipe,
 } from "./media.js";
@@ -457,13 +459,17 @@ async function renderMissingPass1InWorkers(params: {
   }
 }
 
-/** Refuses a bad destination before rendering; the screen clip is never a valid destination. */
-function openOutput(
+/**
+ * Resolves the screen clip and refuses a bad destination before any rendering; the clip is never a
+ * valid destination.
+ */
+async function openFiles(
   options: { outputPath: string; overwrite?: boolean },
   scene: SceneConfig,
-): Promise<PendingOutput> {
-  const inputs = scene.screenClip ? [scene.screenClip.path] : [];
-  return prepareOutput(options.outputPath, options.overwrite, inputs);
+): Promise<{ media: MediaSource | null; output: PendingOutput }> {
+  const media = scene.screenClip ? await resolveMediaSource(scene.screenClip.path) : null;
+  const inputs = media?.localPath ? [media.localPath] : [];
+  return { media, output: await prepareOutput(options.outputPath, options.overwrite, inputs) };
 }
 
 async function writePng(output: PendingOutput, rgba: Uint8Array, width: number, height: number): Promise<void> {
@@ -505,7 +511,7 @@ export interface RenderPreviewResult {
  */
 export async function renderPreview(options: RenderPreviewOptions): Promise<RenderPreviewResult> {
   const scene = validateScene(options.scene);
-  const output = await openOutput(options, scene);
+  const { media, output } = await openFiles(options, scene);
   const runtime = resolveRuntimeConfig(options.runtime);
   const wasm = loadWasmBindings();
   const { glbBytes, hdrBytes, meta } = await loadDeviceAssets(scene);
@@ -516,7 +522,7 @@ export async function renderPreview(options: RenderPreviewOptions): Promise<Rend
       ? Math.max(0, Math.min(totalFrames - 1, Math.round(options.frameIndex)))
       : Math.round(Math.max(0, Math.min(1, options.progress ?? 0.5)) * (totalFrames - 1));
 
-  const clip = await prepareScreenClip(scene, meta, runtime, totalFrames);
+  const clip = await prepareScreenClip(scene, meta, runtime, totalFrames, media);
   const warningDetails: RenderWarning[] = [...(clip?.warnings ?? [])];
   const session = new wasm.MockupSession(glbBytes, hdrBytes);
 
@@ -639,7 +645,7 @@ export async function renderContactSheet(
 ): Promise<RenderContactSheetResult> {
   const t0 = performance.now();
   const baseScene = validateScene(options.scene);
-  const output = await openOutput(options, baseScene);
+  const { media, output } = await openFiles(options, baseScene);
   const runtime = resolveRuntimeConfig(options.runtime);
   const cols = Math.max(1, Math.min(6, Math.round(options.cols ?? 3)));
   const rows = Math.max(1, Math.min(6, Math.round(options.rows ?? 3)));
@@ -662,7 +668,7 @@ export async function renderContactSheet(
 
   const wasm = loadWasmBindings();
   const { glbBytes, hdrBytes, meta } = await loadDeviceAssets(cellScene);
-  const clip = await prepareScreenClip(cellScene, meta, runtime, totalFrames);
+  const clip = await prepareScreenClip(cellScene, meta, runtime, totalFrames, media);
   const warningDetails: RenderWarning[] = [...(clip?.warnings ?? [])];
   const session = new wasm.MockupSession(glbBytes, hdrBytes);
 
@@ -788,7 +794,7 @@ export interface RenderVideoResult {
 export async function renderVideo(options: RenderVideoOptions): Promise<RenderVideoResult> {
   const wallStart = performance.now();
   const scene = validateScene(options.scene);
-  const output = await openOutput(options, scene);
+  const { media, output } = await openFiles(options, scene);
   const runtime = resolveRuntimeConfig(options.runtime);
   for (const side of ["width", "height"] as const) {
     const value = scene.resolution[side];
@@ -813,7 +819,7 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
   });
 
   const totalFrames = Math.max(1, Math.round(scene.durationSec * scene.fps));
-  const clip = await prepareScreenClip(scene, meta, runtime, totalFrames);
+  const clip = await prepareScreenClip(scene, meta, runtime, totalFrames, media);
 
   // Phase A: Probe cache for missing Pass 1 frames and render missing ones in parallel worker_threads.
   const tPass1Start = performance.now();
@@ -895,10 +901,10 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
     crf: runtime.videoCrf,
     preset: runtime.videoPreset,
   };
-  if (scene.screenClip?.keepAudio && clip?.probe.audio) {
+  if (scene.screenClip?.keepAudio && media && clip?.probe.audio) {
     const { videoStartSec, audio } = clip.probe;
     encodeOpts.audio = {
-      path: scene.screenClip.path,
+      path: media.input,
       startSec: videoStartSec + clip.range.sourceStartSec,
       endSec: videoStartSec + clip.range.sourceEndSec,
       delaySec: clip.range.playAtSec,

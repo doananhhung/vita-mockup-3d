@@ -9,7 +9,7 @@ import {
   type ScreenFit,
 } from "./clip.js";
 import type { RuntimeConfig } from "./config.js";
-import { openSourceFrameReader, probeClip, type ClipProbe, type SourceFrameReader } from "./media.js";
+import { openSourceFrameReader, probeClip, type ClipProbe, type MediaSource, type SourceFrameReader } from "./media.js";
 import type { DeviceMeta, SceneConfig } from "./schema.js";
 
 const DEFAULT_SCREEN_ASPECT = 9 / 19.5;
@@ -26,10 +26,11 @@ export async function prepareScreenClip(
   meta: DeviceMeta,
   runtime: RuntimeConfig,
   totalFrames: number,
+  media: MediaSource | null,
 ): Promise<PreparedClip | null> {
   const clip = scene.screenClip;
-  if (!clip) return null;
-  const probe = await probeClip(clip.path);
+  if (!clip || !media) return null;
+  const probe = await probeClip(media);
   const { info, timeline } = probe;
   const aspect = meta.screens[0]?.aspectRatio ?? DEFAULT_SCREEN_ASPECT;
   const source = { width: info.displayWidth, height: info.displayHeight };
@@ -51,7 +52,7 @@ export async function prepareScreenClip(
     openReader(outputFrames) {
       const indices = [...new Set(outputFrames.map((i) => plan.frames[i]!.sourceIndex))].sort((a, b) => a - b);
       return openSourceFrameReader(
-        clip.path,
+        media.input,
         indices,
         screenFilters(fit, clip.padRgb),
         texture.width,
