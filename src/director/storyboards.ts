@@ -41,6 +41,15 @@ interface Look {
 
 const FOV_DEG = 34;
 
+/**
+ * A 9:16 video is made for TikTok, Reels and Shorts, whose own buttons and captions cover the top 13%, the
+ * bottom 24% and a strip at the right. Texts stand where all three leave them free, on the axis of the phone.
+ */
+const isTall = (look: Look): boolean => look.aspect < 0.6;
+const TALL_TITLE = { slot: undefined, anchor: { xRatio: 0.5, yRatio: 0.198 }, align: "center" as const, fontSizePx: 104, maxWidthRatio: 0.9 };
+/** In the middle of the free area, and narrow enough to stay clear of the buttons at the right. */
+const TALL_BIG_WORD = { slot: undefined, anchor: { xRatio: 0.5, yRatio: 0.44 }, align: "center" as const, fontSizePx: 150, maxWidthRatio: 0.7 };
+
 /** A camera that looks straight at `target`; `distance` in metres (0.38 shows a whole phone, 0.18 is a close-up). */
 function view(timeSec: number, rotation: Vec3, distance: number, target: [number, number], easing: Easing, position: Vec3 = [0, 0, 0]) {
   const [x, y] = target;
@@ -58,7 +67,7 @@ function camera(...keyframes: ReturnType<typeof view>[]): NonNullable<Shot["moti
 function besideTitle(look: Look, distance: number): [number, number] {
   const height = 2 * distance * Math.tan((FOV_DEG * Math.PI) / 360);
   // Two lines of text take a larger share of a 4:5 picture than of a 9:16 one.
-  return look.portrait ? [0, height * (look.aspect > 0.9 ? 0.25 : look.aspect > 0.7 ? 0.2 : 0.14)] : [-height * look.aspect * 0.2, 0];
+  return look.portrait ? [0, height * (look.aspect > 0.9 ? 0.25 : look.aspect > 0.7 ? 0.2 : 0.15)] : [-height * look.aspect * 0.2, 0];
 }
 
 const NO_SHADOW = { mode: "none" as const, opacity: 0 };
@@ -68,14 +77,14 @@ function title(look: Look, shotId: string, text: string, extra: Partial<Overlay>
     id: `${shotId}-title`, kind: "headline", slot: look.portrait ? "top_safe" : "left_col", shotId, text,
     fontSizePx: look.portrait ? 116 : 96, fontWeight: 800, lineHeight: 1.14, letterSpacingEm: -0.04,
     colorRgb: [...look.theme.inkRgb], accentRgb: [...look.theme.accentRgb],
-    enterAnimation: "word_stagger", enterDurationSec: 0.5, exitAnimation: "none", ...extra,
+    enterAnimation: "word_stagger", enterDurationSec: 0.5, exitAnimation: "none", ...(isTall(look) ? TALL_TITLE : {}), ...extra,
   };
 }
 
 /** Text on a card, for shots where the screen fills the frame. */
 function caption(look: Look, shotId: string, text: string): Overlay {
   return title(look, shotId, text, {
-    slot: "bottom_safe", fontSizePx: 96, colorRgb: [...look.theme.ctaTextRgb], accentRgb: [...look.theme.ctaTextRgb],
+    ...(isTall(look) ? { anchor: { xRatio: 0.5, yRatio: 0.215 } } : { slot: "bottom_safe" as const }), fontSizePx: 96, colorRgb: [...look.theme.ctaTextRgb], accentRgb: [...look.theme.ctaTextRgb],
     backdrop: { colorRgb: [...look.theme.ctaFillRgb], opacity: 1, radiusPx: 44, paddingPx: 40 },
     allowScreenOverlap: true, enterAnimation: "spring_pop",
   });
@@ -87,7 +96,7 @@ function wordShot(id: string, durationSec: number, rgb: Rgb): Shot {
 
 function bigWord(look: Look, shotId: string, text: string, colorRgb: Rgb, extra: Partial<Overlay> = {}): Overlay {
   return title(look, shotId, text, {
-    slot: "center", fontSizePx: 164, maxWidthRatio: 0.92, colorRgb: [...colorRgb], accentRgb: [...colorRgb],
+    ...(isTall(look) ? TALL_BIG_WORD : { slot: "center" as const, fontSizePx: 164, maxWidthRatio: 0.92 }), colorRgb: [...colorRgb], accentRgb: [...colorRgb],
     enterAnimation: "scale_pop", enterDurationSec: 0.16, ...extra,
   });
 }
@@ -97,7 +106,7 @@ function endcard(look: Look): { shot: Shot; overlays: Overlay[] } {
   return {
     shot: { id: "endcard", kind: "graphic", durationSec: 3 },
     overlays: [
-      title(look, "endcard", "[Tên ứng dụng]", { slot: undefined, anchor: { xRatio: 0.5, yRatio: look.portrait ? 0.42 : 0.38 }, align: "center", fontSizePx: 150, enterAnimation: "char_blur_in" }),
+      title(look, "endcard", "[Tên ứng dụng]", { slot: undefined, anchor: { xRatio: 0.5, yRatio: look.portrait ? 0.42 : 0.38 }, align: "center", ...(isTall(look) ? { fontSizePx: 132, maxWidthRatio: 0.7 } : { fontSizePx: 150 }), enterAnimation: "char_blur_in" }),
       {
         id: "endcard-cta", kind: "cta_pill", shotId: "endcard", text: "[Lời kêu gọi]", anchor: { xRatio: 0.5, yRatio: look.portrait ? 0.62 : 0.7 },
         fontSizePx: 56, fontWeight: 700, buttonShape: "pill", accentRgb: [...theme.ctaFillRgb], colorRgb: [...theme.ctaTextRgb], elevationShadow: true, enterAnimation: "spring_pop", enterDurationSec: 0.6,
@@ -166,8 +175,9 @@ function kineticLaunch(look: Look): { shots: Shot[]; overlays: Overlay[] } {
           id: "center", zIndex: 1,
           viewport: look.portrait ? { centerX: 0.5, centerY: short ? 0.73 : 0.64, heightRatio: short ? 0.57 : 0.64 } : { centerX: square ? 0.75 : 0.7, centerY: 0.52, heightRatio: square ? 0.56 : 0.82 },
           motion: camera(
+            // No overshoot: it would push the phone into the title for a moment.
             view(0, [14, 0, 0], 0.4, [0, 0], "linear", [0, -0.2, 0]),
-            view(0.5, [3, 0, 0], 0.4, [0, 0], "ease_out_back"),
+            view(0.5, [3, 0, 0], 0.4, [0, 0], "ease_out_cubic"),
             view(2.5, [0, 0, 0], 0.4, [0, 0], "ease_in_out_sine"),
           ),
         }],
@@ -191,7 +201,7 @@ function kineticLaunch(look: Look): { shots: Shot[]; overlays: Overlay[] } {
           { timeSec: 0.5, offsetYPx: 0, scale: 1, rotationDeg: -2, easing: "ease_out_back" },
         ],
       },
-      bigWord(look, "flip-a", "[Điểm mạnh]", flipInk), bigWord(look, "flip-b", "[Điểm mạnh khác]", flipBack),
+      bigWord(look, "flip-a", "[Điểm mạnh]", flipInk), bigWord(look, "flip-b", "[Điểm khác]", flipBack),
       title(look, "trio", "[Các màn hình\n*chính*]"),
       ...end.overlays,
     ],

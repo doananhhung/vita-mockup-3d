@@ -29,6 +29,16 @@ test("no template is rejected by the critique that guards a render", { timeout: 
   }
 });
 
+test("tall storyboards keep every text clear of the TikTok, Reels and Shorts buttons, and of the phone", { timeout: 180000 }, async () => {
+  for (const { id } of listPacingBlueprints().slice(0, 3)) {
+    for (const safeZone of ["tiktok", "reels", "shorts"]) {
+      const scene = composeSceneBlueprint({ theme: "apple_light", blueprint: id, safeZone });
+      const { issues } = await critiqueScene({ scene });
+      assert.deepEqual(issues.filter((i) => i.severity === "error" || i.code === "FLAT_CAMERA").map((i) => `${i.code} ${i.overlayId}: ${i.measuredValue}`), [], `${id} ${safeZone}`);
+    }
+  }
+});
+
 test("compose plays the recording on from shot to shot, and holds its end", () => {
   const scene = composeSceneBlueprint({ theme: "apple_light", blueprint: "guided_tour", clip: { path: "app.mp4", durationSec: 7 }, deviceId: "galaxy-s26-ultra" });
   assert.equal(scene.deviceId, "galaxy-s26-ultra");
