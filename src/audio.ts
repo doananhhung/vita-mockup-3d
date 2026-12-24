@@ -215,8 +215,11 @@ function appendFinalAudioMix(
   filterParts: string[],
   mixInputs: string[],
   normalizeLoudness: boolean,
+  outputDurationSec: number,
 ): string {
-  const postChain = normalizeLoudness ? "alimiter=limit=0.95,loudnorm=I=-14:TP=-1.5:LRA=11" : "alimiter=limit=0.95";
+  const loudness = normalizeLoudness ? "alimiter=limit=0.95,loudnorm=I=-14:TP=-1.5:LRA=11" : "alimiter=limit=0.95";
+  // Exactly the video's length (loudnorm also changes the rate), so the output needs no `-shortest`.
+  const postChain = `${loudness},aresample=48000,apad,atrim=end_sample=${Math.round(outputDurationSec * 48000)}`;
   if (mixInputs.length === 1) {
     filterParts.push(`${mixInputs[0]!}${postChain}[a_out]`);
   } else {
@@ -281,6 +284,6 @@ export function buildAudioFilterGraph(params: {
   if (mixInputs.length === 0) {
     return { inputArgs: [], filterParts: [], mapAudioLabel: null, activeTracks: [], duckingApplied: false };
   }
-  const mapAudioLabel = appendFinalAudioMix(filterParts, mixInputs, Boolean(params.audioConfig?.normalizeLoudness));
+  const mapAudioLabel = appendFinalAudioMix(filterParts, mixInputs, Boolean(params.audioConfig?.normalizeLoudness), params.outputDurationSec);
   return { inputArgs, filterParts, mapAudioLabel, activeTracks, duckingApplied: willDuck };
 }

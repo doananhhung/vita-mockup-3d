@@ -769,6 +769,18 @@ function spawnFfmpegSink(args: string[]): FfmpegSink {
   };
 }
 
+/** Runs FFmpeg to completion, and stops it when its frame and byte counts stop changing. */
+export async function runFfmpeg(args: string[], action: string): Promise<void> {
+  const sink = spawnFfmpegSink(["-progress", "pipe:1", "-nostdin", ...args]);
+  sink.proc.stdin!.end();
+  const limitMs = timeLimits.stallMs;
+  if (await stalls(sink.exited, sink.progressedAt, limitMs)) {
+    await sink.abort();
+    throw new Error(`FFmpeg ${action} failed (${noProgress(limitMs)})`);
+  }
+  if (sink.proc.exitCode !== 0) throw await sink.failure(action);
+}
+
 /**
  * RGB to limited-range BT.709 with matching tags. Without it FFmpeg writes untagged BT.601, which
  * players that assume BT.709 for HD show with shifted colours.
@@ -899,9 +911,9 @@ export function openVideoEncodePipe(options: {
     args.push("-filter_complex", audioFilter(options.audio), "-map", "[audio]");
     args.push("-c:a", "aac", "-b:a", String(audioBitRate(options.audio)));
   } else if (options.extraAudioInputArgs && options.audioMapLabel) {
-    args.push("-map", options.audioMapLabel, "-c:a", "aac", "-b:a", "192k", "-shortest");
+    args.push("-map", options.audioMapLabel, "-c:a", "aac", "-b:a", "192k");
   } else if (options.audioSourcePath) {
-    args.push("-map", "1:a:0?", "-c:a", "aac", "-b:a", "192k", "-shortest");
+    args.push("-map", "1:a:0?", "-c:a", "aac", "-b:a", "192k");
   }
 
   args.push(options.outputPath);
@@ -1109,7 +1121,7 @@ export async function remuxStep2Video(options: {
   }
   args.push("-map", "0:v:0", "-c:v", "copy", "-movflags", "+faststart");
   if (options.audioSourcePath) {
-    args.push("-map", "1:a:0?", "-c:a", "aac", "-b:a", "192k", "-shortest");
+    args.push("-map", "1:a:0?", "-c:a", "aac", "-b:a", "192k");
   }
   args.push(options.outputPath);
   await execFileAsync("ffmpeg", args, { maxBuffer: 4 * 1024 * 1024 });

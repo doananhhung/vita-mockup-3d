@@ -34,6 +34,7 @@ import {
   type MediaInfo,
   type VideoEncoderPipe,
 } from "./media.js";
+import { renderClipSoundBed } from "./clip-sound.js";
 import { createLayerClips, openScreenFrames, type LayerClip, type ScreenFrames } from "./screen.js";
 import {
   blendRgbaOverRgba,
@@ -1449,7 +1450,6 @@ interface ScreenProbeResult {
   clips: Map<ResolvedDeviceLayer, LayerClip>;
   screenClipHashes: Array<{ shotIndex: number; deviceLayerId?: string; path: string; size: number; mtimeMs: number; segment: ScreenSegmentConfig }>;
   inputMediaInfo?: MediaInfo;
-  audioSeg?: ScreenSegmentConfig;
 }
 
 async function probeScreenClips(
@@ -1462,7 +1462,6 @@ async function probeScreenClips(
   const clips = new Map<ResolvedDeviceLayer, LayerClip>();
   const screenClipHashes: ScreenProbeResult["screenClipHashes"] = [];
   let inputMediaInfo: MediaInfo | undefined;
-  let audioSeg: ScreenSegmentConfig | undefined;
   for (const shot of timeline.shots) {
     for (const dev of shot.devices) {
       const segment = dev.screenSegment;
@@ -1475,14 +1474,12 @@ async function probeScreenClips(
       const clip = await prepareClip(segment, modelAssetsById.get(dev.deviceId)!.meta, shot.frameCount, clipLabel(shot, dev));
       clips.set(dev, clip);
       inputMediaInfo ??= clip.probe.info;
-      if (!audioSeg && segment.keepAudio && clip.probe.info.hasAudio) audioSeg = segment;
     }
   }
   return {
     clips,
     screenClipHashes,
     ...(inputMediaInfo ? { inputMediaInfo } : {}),
-    ...(audioSeg ? { audioSeg } : {}),
   };
 }
 
@@ -1808,7 +1805,7 @@ interface Step2PipelineParams {
   step2CacheKey?: string;
   clips: Map<ResolvedDeviceLayer, LayerClip>;
   modelAssetsById: Map<string, LoadedModelAssets>;
-  audioSeg?: ScreenSegmentConfig;
+  clipSound?: string;
   outputPath: string;
   runtime: RuntimeConfig;
 }
@@ -1820,7 +1817,7 @@ async function finalizeStep2Output(params: {
   outputPath: string;
   timeline: NormalizedTimeline;
   runtime: RuntimeConfig;
-  audioSeg?: ScreenSegmentConfig;
+  clipSound?: string;
 }): Promise<{ remuxMs: number; step3Ms: number; step3Applied: boolean }> {
   const committedPath = await params.step2Cache.commitTemp(params.tempStep2Path, params.step2CacheKey);
   if (hasStep3Work(params.timeline)) {
@@ -1828,7 +1825,7 @@ async function finalizeStep2Output(params: {
       step2VideoPath: committedPath,
       outputPath: params.outputPath,
       timeline: params.timeline,
-      ...(params.audioSeg ? { clipAudioSource: { path: params.audioSeg.path, startSec: params.audioSeg.startSec } } : {}),
+      ...(params.clipSound ? { clipAudioSource: { path: params.clipSound, startSec: 0 } } : {}),
       runtime: params.runtime,
     });
     return { remuxMs: 0, step3Ms: step3Res.step3Ms, step3Applied: step3Res.step3Applied };
@@ -1837,7 +1834,7 @@ async function finalizeStep2Output(params: {
   await remuxStep2Video({
     step2VideoPath: committedPath,
     outputPath: params.outputPath,
-    ...(params.audioSeg ? { audioSourcePath: params.audioSeg.path, audioStartSec: params.audioSeg.startSec } : {}),
+    ...(params.clipSound ? { audioSourcePath: params.clipSound } : {}),
   });
   return { remuxMs: performance.now() - tRemux, step3Ms: 0, step3Applied: false };
 }
@@ -1848,7 +1845,7 @@ function openStep2OrInlineEncoder(params: Step2PipelineParams, tempStep2Path?: s
   const inlineAudio = useInlineStep3
     ? buildAudioFilterGraph({
         outputDurationSec: params.timeline.outputDurationSec,
-        ...(params.audioSeg ? { clipAudioSource: { path: params.audioSeg.path, startSec: params.audioSeg.startSec } } : {}),
+        ...(params.clipSound ? { clipAudioSource: { path: params.clipSound, startSec: 0 } } : {}),
         ...(params.timeline.audio ? { audioConfig: params.timeline.audio } : {}),
         baseInputIndex: 1,
       })
@@ -1863,8 +1860,8 @@ function openStep2OrInlineEncoder(params: Step2PipelineParams, tempStep2Path?: s
     bt709: false, // Step 3 converts its overlays with FFmpeg's default matrix; change both together.
     ...(inlineAudio?.mapAudioLabel
       ? { extraAudioInputArgs: inlineAudio.inputArgs, audioFilterParts: inlineAudio.filterParts, audioMapLabel: inlineAudio.mapAudioLabel }
-      : !cachingStep2 && !useInlineStep3 && params.audioSeg
-        ? { audioSourcePath: params.audioSeg.path, audioStartSec: params.audioSeg.startSec }
+      : !cachingStep2 && !useInlineStep3 && params.clipSound
+        ? { audioSourcePath: params.clipSound }
         : {}),
   });
   return { encoder, useInlineStep3 };
@@ -1893,7 +1890,7 @@ async function runStep2EncodePipeline(
     }
     await encoder.finish();
     if (tempStep2Path && params.step2CacheKey) {
-      const fin = await finalizeStep2Output({ step2Cache: params.step2Cache, tempStep2Path, step2CacheKey: params.step2CacheKey, outputPath: params.outputPath, timeline: params.timeline, runtime: params.runtime, ...(params.audioSeg ? { audioSeg: params.audioSeg } : {}) });
+      const fin = await finalizeStep2Output({ step2Cache: params.step2Cache, tempStep2Path, step2CacheKey: params.step2CacheKey, outputPath: params.outputPath, timeline: params.timeline, runtime: params.runtime, ...(params.clipSound ? { clipSound: params.clipSound } : {}) });
       pass2AndEncodeMs += fin.remuxMs;
       step3Ms = fin.step3Ms;
       step3Applied = fin.step3Applied;
@@ -1916,6 +1913,7 @@ interface Step2HitParams {
   draftMode: boolean;
   outputPath: string;
   screenProbe: ScreenProbeResult;
+  clipSound?: string;
   wallStart: number;
   warnings: string[];
 }
@@ -1933,7 +1931,7 @@ async function tryServeStep2CacheHit(params: Step2HitParams): Promise<RenderVide
       step2VideoPath: cachedStep2Path,
       outputPath: params.outputPath,
       timeline: params.timeline,
-      ...(params.screenProbe.audioSeg ? { clipAudioSource: { path: params.screenProbe.audioSeg.path, startSec: params.screenProbe.audioSeg.startSec } } : {}),
+      ...(params.clipSound ? { clipAudioSource: { path: params.clipSound, startSec: 0 } } : {}),
       runtime: params.runtime,
     });
     step3Ms = step3Res.step3Ms;
@@ -1943,7 +1941,7 @@ async function tryServeStep2CacheHit(params: Step2HitParams): Promise<RenderVide
     await remuxStep2Video({
       step2VideoPath: cachedStep2Path,
       outputPath: params.outputPath,
-      ...(params.screenProbe.audioSeg ? { audioSourcePath: params.screenProbe.audioSeg.path, audioStartSec: params.screenProbe.audioSeg.startSec } : {}),
+      ...(params.clipSound ? { audioSourcePath: params.clipSound } : {}),
     });
     pass2AndEncodeMs = performance.now() - tRemux;
   }
@@ -2006,7 +2004,11 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
     ? computeStep2CacheKey({ step1Keys: flatStep1Keys, timeline, screenClipHashes: screenProbe.screenClipHashes, bgImageHashes, runtime })
     : undefined;
 
+  const bed = await renderClipSoundBed(timeline, screenProbe.clips);
+  const clipSound = bed ? { clipSound: bed.path } : {};
+  try {
   const hitResult = await tryServeStep2CacheHit({
+    ...clipSound,
     step2Cache, ...(step2CacheKey ? { step2CacheKey } : {}), shotStep1Keys: flatStep1Keys, primaryCacheKey, timeline, runtime, draftMode, outputPath: options.outputPath, screenProbe, wallStart, warnings,
   });
   if (hitResult) return hitResult;
@@ -2017,11 +2019,14 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
   const step2Timing = await runStep2EncodePipeline({
     wasm, timeline, shotDeviceStep1Keys, cache, step2Cache, ...(step2CacheKey ? { step2CacheKey } : {}),
     clips: screenProbe.clips, modelAssetsById,
-    ...(screenProbe.audioSeg ? { audioSeg: screenProbe.audioSeg } : {}), outputPath: options.outputPath, runtime,
+    ...clipSound, outputPath: options.outputPath, runtime,
   });
   await step2Cache.touchAndEnforceBudget(step2CacheKey, new Set(flatStep1Keys));
   return buildRenderVideoResult({
     outputPath: options.outputPath, primaryCacheKey, ...(step2CacheKey ? { step2CacheKey } : {}), draftMode, timeline, step1Stats, step2Timing, wallStart,
     ...(screenProbe.inputMediaInfo ? { inputMediaInfo: screenProbe.inputMediaInfo } : {}), warnings,
   });
+  } finally {
+    await bed?.dispose();
+  }
 }

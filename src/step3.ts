@@ -105,7 +105,7 @@ async function runAudioOnlyCopyStep3(
   }
   args.push("-map", "0:v:0", "-c:v", "copy");
   if (audioGraph.mapAudioLabel) {
-    args.push("-map", audioGraph.mapAudioLabel, "-c:a", "aac", "-b:a", "192k", "-shortest");
+    args.push("-map", audioGraph.mapAudioLabel, "-c:a", "aac", "-b:a", "192k");
   }
   args.push("-movflags", "+faststart", outputPath);
   await execFileAsync("ffmpeg", args, { maxBuffer: 8 * 1024 * 1024 });
@@ -143,7 +143,7 @@ function buildStep3FullArgs(params: {
     "-pix_fmt", "yuv420p", "-movflags", "+faststart",
   );
   if (params.audioGraph.mapAudioLabel) {
-    args.push("-map", params.audioGraph.mapAudioLabel, "-c:a", "aac", "-b:a", "192k", "-shortest");
+    args.push("-map", params.audioGraph.mapAudioLabel, "-c:a", "aac", "-b:a", "192k");
   }
   args.push(params.outputPath);
   return args;
