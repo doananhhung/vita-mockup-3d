@@ -11,9 +11,12 @@ import {
   openScreenDecodePipe,
   openVideoEncodePipe,
   probeClip,
+  remuxStep2Video,
   resolveMediaSource,
   timeLimits,
 } from "../dist/media.js";
+import { normalizeScene } from "../dist/schema.js";
+import { runStep3FromStep2File } from "../dist/step3.js";
 import { ffmpeg, ffmpegChildren, freshDir } from "./helpers.mjs";
 
 const dir = freshDir("limits");
@@ -111,4 +114,32 @@ test("an audio scan from an input that stops delivering is stopped", { timeout: 
   // The probe and the frame list get the whole file; the scan for the end of the sound does not.
   const source = await resolveMediaSource(await stallingServer(2, { body: readFileSync(file("live.webm")) }));
   await withLimits({ stallMs: 1500 }, () => assert.rejects(probeClip(source), /cannot be read \(ffprobe no progress/));
+});
+
+test("a remux or Step 3 pass whose input stops delivering is stopped", { timeout: 60000 }, async () => {
+  const outputPath = file("stalled.mp4");
+  await withLimits({ stallMs: 1500 }, async () => {
+    await assert.rejects(
+      remuxStep2Video({ step2VideoPath: await stallingServer(0), outputPath }),
+      /FFmpeg remux failed \(no progress for 1\.5 s/,
+    );
+    // With an edge scrim, Step 3 re-encodes and is fed the drawn layer through a pipe.
+    const timeline = normalizeScene({
+      schemaVersion: "2.0",
+      resolution: { width: 160, height: 320 },
+      fps: 25,
+      shots: [{ id: "only", durationSec: 8 }],
+      edgeScrims: [{ position: "bottom" }],
+    });
+    await assert.rejects(
+      runStep3FromStep2File({
+        step2VideoPath: await stallingServer(0),
+        outputPath,
+        timeline,
+        runtime: { videoCrf: 18, videoPreset: "ultrafast" },
+      }),
+      /FFmpeg Step 3 failed \(no progress for 1\.5 s/,
+    );
+  });
+  assert.deepEqual(ffmpegChildren(), []);
 });

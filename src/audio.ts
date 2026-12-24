@@ -1,10 +1,8 @@
-import { execFile } from "node:child_process";
 import { stat } from "node:fs/promises";
-import { promisify } from "node:util";
 import { z } from "zod";
+import { ffprobe } from "./media.js";
 import type { AudioConfigV2, NormalizedTimeline, SfxTrackConfig } from "./schema.js";
 
-const execFileAsync = promisify(execFile);
 
 const ffprobeAudioSchema = z.object({
   streams: z
@@ -50,12 +48,7 @@ export async function inspectAudioStream(filePath: string): Promise<AudioStreamI
   if (!fileStat.isFile() || fileStat.size <= 0) {
     throw new Error(`Audio file is empty (0 bytes) or invalid: "${filePath}"`);
   }
-  const { stdout } = await execFileAsync(
-    "ffprobe",
-    ["-v", "error", "-print_format", "json", "-show_streams", "-show_format", filePath],
-    { maxBuffer: 4 * 1024 * 1024 },
-  );
-  const parsed = ffprobeAudioSchema.parse(JSON.parse(stdout));
+  const parsed = ffprobeAudioSchema.parse(await ffprobe(["-show_streams", "-show_format", filePath]));
   const audio = parsed.streams.find((stream) => stream.codec_type === "audio");
   if (!audio) {
     throw new Error(`No valid audio stream found in "${filePath}"`);

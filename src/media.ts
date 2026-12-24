@@ -111,7 +111,7 @@ async function stalls(work: Promise<unknown>, progressedAt: () => number, limitM
 
 const noProgress = (limitMs: number): string => `no progress for ${limitMs / 1000} s, so it was stopped`;
 
-async function ffprobe(args: string[], limitMs = timeLimits.probeMs): Promise<unknown> {
+export async function ffprobe(args: string[], limitMs = timeLimits.probeMs): Promise<unknown> {
   try {
     const { stdout } = await execFileAsync("ffprobe", ["-v", "error", "-print_format", "json", ...args], {
       maxBuffer: 64 * 1024 * 1024,
@@ -769,18 +769,79 @@ function spawnFfmpegSink(args: string[]): FfmpegSink {
   };
 }
 
-/** Runs FFmpeg to completion, and stops it when its frame and byte counts stop changing. */
-export async function runFfmpeg(args: string[], action: string): Promise<void> {
-  const sink = spawnFfmpegSink(["-progress", "pipe:1", "-nostdin", ...args]);
-  sink.proc.stdin!.end();
-  const limitMs = timeLimits.stallMs;
-  if (await stalls(sink.exited, sink.progressedAt, limitMs)) {
-    await sink.abort();
-    throw new Error(`FFmpeg ${action} failed (${noProgress(limitMs)})`);
-  }
-  if (sink.proc.exitCode !== 0) throw await sink.failure(action);
+/**
+ * Feeds a spawned FFmpeg through its standard input. A live FFmpeg can stop making progress, so
+ * every wait ends after `stallMs` without any.
+ */
+function framePipe(sink: FfmpegSink, action: string, stallMs: number) {
+  const stdin = sink.proc.stdin!;
+  let wake: (() => void) | null = null;
+  const notify = (): void => wake?.();
+  stdin.on("drain", notify);
+  stdin.on("error", notify);
+  void sink.exited.then(notify);
+
+  const stopped = (): boolean => sink.hasExited() || sink.inputBroken() || stdin.destroyed;
+  const unlessStalled = async (work: Promise<void>): Promise<void> => {
+    if (await stalls(work, sink.progressedAt, stallMs)) {
+      await sink.abort();
+      throw new Error(`FFmpeg ${action} failed (${noProgress(stallMs)})`);
+    }
+  };
+
+  return {
+    async writeFrame(frame: Uint8Array): Promise<void> {
+      if (stopped()) throw await sink.failure(action);
+      if (!stdin.write(frame) && !stopped()) {
+        // "drain" never fires once FFmpeg is gone, so also wake on exit and pipe errors.
+        await unlessStalled(
+          new Promise<void>((resolve) => {
+            wake = resolve;
+          }),
+        );
+        wake = null;
+      }
+      if (stopped()) throw await sink.failure(action);
+    },
+    async finish(): Promise<void> {
+      if (!stopped()) stdin.end();
+      await unlessStalled(sink.exited);
+      if (sink.proc.exitCode !== 0) throw await sink.failure(action);
+    },
+    abort: sink.abort,
+  };
 }
 
+/** x264 reports nothing while it fills its look-ahead, which takes longer for larger frames. */
+export const encodeStallMs = (width: number, height: number, stallMs = timeLimits.stallMs): number =>
+  stallMs * Math.max(1, (width * height) / (1920 * 1080));
+
+/**
+ * Runs FFmpeg to completion, writing `frames` to its standard input, and stops it when its frame
+ * and byte counts stop changing.
+ */
+export async function runFfmpeg(
+  args: string[],
+  action: string,
+  options: { frames?: Iterable<Uint8Array>; stallMs?: number } = {},
+): Promise<void> {
+  const sink = spawnFfmpegSink(["-progress", "pipe:1", ...(options.frames ? [] : ["-nostdin"]), ...args]);
+  const pipe = framePipe(sink, action, options.stallMs ?? timeLimits.stallMs);
+  try {
+    for (const frame of options.frames ?? []) {
+      try {
+        await pipe.writeFrame(frame);
+      } catch (error) {
+        // FFmpeg may finish successfully without reading the last frames.
+        if (sink.hasExited() && sink.proc.exitCode === 0) break;
+        throw error;
+      }
+    }
+    await pipe.finish();
+  } finally {
+    await sink.abort();
+  }
+}
 /**
  * RGB to limited-range BT.709 with matching tags. Without it FFmpeg writes untagged BT.601, which
  * players that assume BT.709 for HD show with shifted colours.
@@ -916,46 +977,7 @@ export function openVideoEncodePipe(options: {
 
   args.push(options.outputPath);
 
-  const sink = spawnFfmpegSink(args);
-  const stdin = sink.proc.stdin!;
-  let wake: (() => void) | null = null;
-  const notify = (): void => wake?.();
-  stdin.on("drain", notify);
-  stdin.on("error", notify);
-  void sink.exited.then(notify);
-
-  const stopped = (): boolean => sink.hasExited() || sink.inputBroken() || stdin.destroyed;
-  // x264 reports nothing while it fills its look-ahead, which takes longer for larger frames.
-  const stallMs = (options.stallMs ?? timeLimits.stallMs) * Math.max(1, (options.width * options.height) / (1920 * 1080));
-  /** A live FFmpeg can stop making progress; without a limit the render would never settle. */
-  const unlessStalled = async (work: Promise<void>): Promise<void> => {
-    if (await stalls(work, sink.progressedAt, stallMs)) {
-      await sink.abort();
-      throw new Error(`FFmpeg encode failed (${noProgress(stallMs)})`);
-    }
-  };
-
-  return {
-    async writeFrame(rgb24: Uint8Array): Promise<void> {
-      if (stopped()) throw await sink.failure("encode");
-      if (!stdin.write(rgb24) && !stopped()) {
-        // "drain" never fires once FFmpeg is gone, so also wake on exit and pipe errors.
-        await unlessStalled(
-          new Promise<void>((resolve) => {
-            wake = resolve;
-          }),
-        );
-        wake = null;
-      }
-      if (stopped()) throw await sink.failure("encode");
-    },
-    async finish(): Promise<void> {
-      if (!stopped()) stdin.end();
-      await unlessStalled(sink.exited);
-      if (sink.proc.exitCode !== 0) throw await sink.failure("encode");
-    },
-    abort: sink.abort,
-  };
+  return framePipe(spawnFfmpegSink(args), "encode", encodeStallMs(options.width, options.height, options.stallMs));
 }
 
 /**
@@ -1122,5 +1144,5 @@ export async function remuxStep2Video(options: {
     args.push("-map", "1:a:0?", "-c:a", "aac", "-b:a", "192k");
   }
   args.push(options.outputPath);
-  await execFileAsync("ffmpeg", args, { maxBuffer: 4 * 1024 * 1024 });
+  await runFfmpeg(args, "remux");
 }

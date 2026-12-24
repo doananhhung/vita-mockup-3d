@@ -1,8 +1,6 @@
-import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { promisify } from "node:util";
 import { buildAudioFilterGraph, type AudioFilterGraphResult } from "./audio.js";
 import type { RuntimeConfig } from "./config.js";
-import { BT709_FILTER, type VideoEncoderPipe } from "./media.js";
+import { BT709_FILTER, encodeStallMs, runFfmpeg, type VideoEncoderPipe } from "./media.js";
 import { blendRgbaOverRgb24, createOverlaySession, type OverlaySession } from "./overlay.js";
 import type { NormalizedTimeline, ShotTransitionType } from "./schema.js";
 
@@ -22,8 +20,6 @@ function mapTransitionToFfmpegXfade(type: ShotTransitionType): string {
       return "fade";
   }
 }
-
-const execFileAsync = promisify(execFile);
 
 export interface Step3FromFileParams {
   step2VideoPath: string;
@@ -108,7 +104,7 @@ async function runAudioOnlyCopyStep3(
     args.push("-map", audioGraph.mapAudioLabel, "-c:a", "aac", "-b:a", "192k");
   }
   args.push("-movflags", "+faststart", outputPath);
-  await execFileAsync("ffmpeg", args, { maxBuffer: 8 * 1024 * 1024 });
+  await runFfmpeg(args, "Step 3 audio mix");
 }
 
 function buildStep3FullArgs(params: {
@@ -153,87 +149,10 @@ function buildStep3FullArgs(params: {
   return args;
 }
 
-async function waitPipeDrain(proc: ChildProcess, getErr: () => Error | null): Promise<void> {
-  const stdin = proc.stdin;
-  if (!stdin) throw new Error("Step 3 FFmpeg stdin unavailable");
-  await new Promise<void>((resolve, reject) => {
-    const onDrain = (): void => {
-      cleanup();
-      resolve();
-    };
-    const onFail = (err?: Error): void => {
-      cleanup();
-      reject(err ?? getErr() ?? new Error("Step 3 FFmpeg exited before draining overlay pipe"));
-    };
-    const onClose = (): void => onFail();
-    const cleanup = (): void => {
-      stdin.off("drain", onDrain);
-      stdin.off("error", onFail);
-      proc.off("close", onClose);
-    };
-    stdin.once("drain", onDrain);
-    stdin.once("error", onFail);
-    proc.once("close", onClose);
-  });
-}
-
-function spawnStep3Process(args: string[], hasPipe: boolean): {
-  proc: ChildProcess;
-  getError: () => Error | null;
-  markAborted: () => void;
-  done: Promise<void>;
-} {
-  const proc = spawn("ffmpeg", args, { stdio: [hasPipe ? "pipe" : "ignore", "ignore", "pipe"] });
-  let stderrBuf = "";
-  let procError: Error | null = null;
-  let aborted = false;
-  proc.stderr?.on("data", (chunk: Buffer) => {
-    stderrBuf += chunk.toString("utf8");
-  });
-  proc.stdin?.on("error", (err) => {
-    if (!aborted) procError = err;
-  });
-  const done = new Promise<void>((resolve, reject) => {
-    proc.on("error", (err) => {
-      procError = err;
-      if (aborted) resolve();
-      else reject(err);
-    });
-    proc.on("close", (code) => {
-      if (aborted || code === 0) resolve();
-      else reject(new Error(`Step 3 FFmpeg failed (code ${code}): ${stderrBuf.trim()}`));
-    });
-  });
-  return { proc, getError: () => procError, markAborted: () => { aborted = true; }, done };
-}
-
-async function streamOverlaysToStep3Process(
-  args: string[],
-  timeline: NormalizedTimeline,
-  overlaySession: OverlaySession | null,
-): Promise<void> {
-  const { proc, getError, markAborted, done } = spawnStep3Process(args, Boolean(overlaySession));
-  if (!overlaySession) {
-    await done;
-    return;
-  }
+function* overlayFrames(timeline: NormalizedTimeline, overlaySession: OverlaySession): Generator<Uint8Array> {
   const emptyFrame = Buffer.alloc(timeline.resolution.width * timeline.resolution.height * 4);
-  try {
-    for (let f = 0; f < timeline.outputTotalFrames; f++) {
-      if (getError()) throw getError();
-      const rgba = overlaySession.renderFrameRgba(f / timeline.fps) ?? emptyFrame;
-      if (proc.stdin && !proc.stdin.write(rgba)) {
-        await waitPipeDrain(proc, getError);
-      }
-    }
-    proc.stdin?.end();
-    await done;
-  } catch (err) {
-    markAborted();
-    proc.stdin?.destroy();
-    proc.kill();
-    await done;
-    throw err;
+  for (let f = 0; f < timeline.outputTotalFrames; f++) {
+    yield overlaySession.renderFrameRgba(f / timeline.fps) ?? emptyFrame;
   }
 }
 
@@ -276,7 +195,11 @@ export async function runStep3FromStep2File(params: Step3FromFileParams): Promis
     runtime: params.runtime,
     audioGraph,
   });
-  await streamOverlaysToStep3Process(args, params.timeline, overlaySession);
+  const { width, height } = params.timeline.resolution;
+  await runFfmpeg(args, "Step 3", {
+    ...(overlaySession ? { frames: overlayFrames(params.timeline, overlaySession) } : {}),
+    stallMs: encodeStallMs(width, height),
+  });
   return { step3Applied: true, step3Ms: performance.now() - t0 };
 }
 
