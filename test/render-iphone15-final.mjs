@@ -145,6 +145,7 @@ async function main() {
   const res = await renderVideo({
     scene,
     outputPath: outMp4,
+    overwrite: true,
     cacheDir,
   });
 
