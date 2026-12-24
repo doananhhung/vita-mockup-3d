@@ -94,10 +94,10 @@ const BLUEPRINT_CATALOG: readonly PacingBlueprintSummary[] = [
 ] as const;
 
 function buildBlueprintShots(blueprint: PacingBlueprintId, isVertical: boolean): BlueprintShotInput[] {
-  const heroVp = isVertical ? { centerX: 0.5, centerY: 0.60, heightRatio: 0.74 } : { centerX: 0.68, centerY: 0.50, heightRatio: 0.84 };
-  const duoLeft = isVertical ? { centerX: 0.30, centerY: 0.64, heightRatio: 0.62 } : { centerX: 0.58, centerY: 0.52, heightRatio: 0.78 };
-  const duoRight = isVertical ? { centerX: 0.70, centerY: 0.61, heightRatio: 0.66 } : { centerX: 0.80, centerY: 0.50, heightRatio: 0.82 };
-  const dofVp = isVertical ? { centerX: 0.5, centerY: 0.62, heightRatio: 0.68 } : { centerX: 0.5, centerY: 0.52, heightRatio: 0.86 };
+  const heroVp = isVertical ? { centerX: 0.5, centerY: 0.585, heightRatio: 0.61 } : { centerX: 0.68, centerY: 0.50, heightRatio: 0.84 };
+  const duoLeft = isVertical ? { centerX: 0.30, centerY: 0.60, heightRatio: 0.56 } : { centerX: 0.58, centerY: 0.52, heightRatio: 0.78 };
+  const duoRight = isVertical ? { centerX: 0.70, centerY: 0.58, heightRatio: 0.60 } : { centerX: 0.80, centerY: 0.50, heightRatio: 0.82 };
+  const dofVp = isVertical ? { centerX: 0.5, centerY: 0.56, heightRatio: 0.64 } : { centerX: 0.5, centerY: 0.52, heightRatio: 0.86 };
   if (blueprint === "quick_3act") {
     return [
       { id: "hook", kind: "graphic", durationSec: 1.8 },
@@ -121,16 +121,16 @@ function buildBlueprintShots(blueprint: PacingBlueprintId, isVertical: boolean):
   if (blueprint === "feature_macro_dof") {
     return [
       { id: "hero", kind: "device", durationSec: 2.8, viewport: heroVp, motion: { preset: "rise_in", easing: "ease_out_back", floatAmplitude: 0.0015 } },
-      { id: "macro", kind: "device", durationSec: 2.4, shadow: { mode: "none", opacity: 0 }, motion: { preset: "keyframes", easing: "ease_in_out_sine", floatAmplitude: 0, keyframes: [{ timeSec: 0, easing: "linear", devicePosition: [0, 0, 0], deviceRotationDeg: [5, -6, -12], deviceScale: 1, cameraPosition: [0, 0.012, 0.195], cameraTarget: [0, 0.012, 0], cameraFovDeg: 34 }, { timeSec: 2.4, easing: "ease_in_out_sine", devicePosition: [0, 0, 0], deviceRotationDeg: [3, -3, -8], deviceScale: 1, cameraPosition: [0, 0.008, 0.188], cameraTarget: [0, 0.008, 0], cameraFovDeg: 34 }] } },
+      { id: "macro", kind: "device", durationSec: 2.6, shadow: { mode: "none", opacity: 0 }, motion: { preset: "diagonal_macro_glide", easing: "ease_in_out_sine", floatAmplitude: 0 } },
       { id: "dof", kind: "device", durationSec: 2.6, viewport: dofVp, blurKeyframes: [{ timeSec: 0, value: 3, easing: "linear" }, { timeSec: 0.35, value: 16, easing: "ease_out_cubic" }], motion: { preset: "gentle_float", easing: "ease_in_out_sine", floatAmplitude: 0.001 } },
       { id: "endcard", kind: "graphic", durationSec: 2.2 },
     ];
   }
   const trioDevs = isVertical
     ? [
-        { id: "left", zIndex: 0, viewport: { centerX: 0.25, centerY: 0.66, heightRatio: 0.60 }, motion: { preset: "tilt_settle" as const, easing: "ease_out_back" as const, yawStartDeg: 18, yawEndDeg: 10, floatAmplitude: 0.001 } },
-        { id: "right", zIndex: 0, viewport: { centerX: 0.75, centerY: 0.66, heightRatio: 0.60 }, motion: { preset: "tilt_settle" as const, easing: "ease_out_back" as const, yawStartDeg: -18, yawEndDeg: -10, floatAmplitude: 0.001 } },
-        { id: "center", zIndex: 1, viewport: { centerX: 0.50, centerY: 0.64, heightRatio: 0.68 }, motion: { preset: "rise_in" as const, easing: "ease_out_back" as const, yawStartDeg: -8, yawEndDeg: 0, floatAmplitude: 0.001 } },
+        { id: "left", zIndex: 0, viewport: { centerX: 0.25, centerY: 0.60, heightRatio: 0.56 }, motion: { preset: "tilt_settle" as const, easing: "ease_out_back" as const, yawStartDeg: 18, yawEndDeg: 10, floatAmplitude: 0.001 } },
+        { id: "right", zIndex: 0, viewport: { centerX: 0.75, centerY: 0.60, heightRatio: 0.56 }, motion: { preset: "tilt_settle" as const, easing: "ease_out_back" as const, yawStartDeg: -18, yawEndDeg: -10, floatAmplitude: 0.001 } },
+        { id: "center", zIndex: 1, viewport: { centerX: 0.50, centerY: 0.58, heightRatio: 0.62 }, motion: { preset: "rise_in" as const, easing: "ease_out_back" as const, yawStartDeg: -8, yawEndDeg: 0, floatAmplitude: 0.001 } },
       ]
     : [
         { id: "left", zIndex: 0, viewport: { centerX: 0.56, centerY: 0.54, heightRatio: 0.74 }, motion: { preset: "tilt_settle" as const, easing: "ease_out_back" as const, yawStartDeg: 18, yawEndDeg: 10, floatAmplitude: 0.001 } },
@@ -140,7 +140,7 @@ function buildBlueprintShots(blueprint: PacingBlueprintId, isVertical: boolean):
   return [
     { id: "hook", kind: "graphic", durationSec: 1.8 },
     { id: "hero", kind: "device", durationSec: 3.0, viewport: heroVp, blurKeyframes: [{ timeSec: 0, value: 14, easing: "linear" }, { timeSec: 0.35, value: 0, easing: "ease_out_cubic" }], motion: { preset: "rise_in", easing: "ease_out_back", floatAmplitude: 0.0015 } },
-    { id: "macro", kind: "device", durationSec: 2.2, shadow: { mode: "none", opacity: 0 }, motion: { preset: "keyframes", easing: "ease_in_out_sine", floatAmplitude: 0, keyframes: [{ timeSec: 0, easing: "linear", devicePosition: [0, 0, 0], deviceRotationDeg: [5, -6, -12], deviceScale: 1, cameraPosition: [0, 0.012, 0.195], cameraTarget: [0, 0.012, 0], cameraFovDeg: 34 }, { timeSec: 2.2, easing: "ease_in_out_sine", devicePosition: [0, 0, 0], deviceRotationDeg: [3, -3, -8], deviceScale: 1, cameraPosition: [0, 0.008, 0.188], cameraTarget: [0, 0.008, 0], cameraFovDeg: 34 }] } },
+    { id: "macro", kind: "device", durationSec: 2.6, shadow: { mode: "none", opacity: 0 }, motion: { preset: "diagonal_macro_glide", easing: "ease_in_out_sine", floatAmplitude: 0 } },
     { id: "dof", kind: "device", durationSec: 2.4, viewport: dofVp, blurKeyframes: [{ timeSec: 0, value: 3, easing: "linear" }, { timeSec: 0.35, value: 16, easing: "ease_out_cubic" }], motion: { preset: "gentle_float", easing: "ease_in_out_sine", floatAmplitude: 0.001 } },
     { id: "trio", kind: "device", durationSec: 2.4, devices: trioDevs },
     { id: "endcard", kind: "graphic", durationSec: 2.2 },
@@ -422,9 +422,10 @@ const SCHEMA_SECTIONS: Readonly<Record<Exclude<SchemaSectionId, "all">, string>>
     "## Shot & Multi-Device Layer (shots[])",
     "- id: string, kind: \"device\" | \"graphic\" (default \"device\"; graphic skips Step 1 in 0ms)",
     "- durationSec: 0.1..60, transitionIn?: { type: \"cut\"|\"crossfade\"|\"slide_up\"|\"slide_down\"|\"smooth_left\"|\"smooth_right\"|\"zoom_in\", durationSec?: 0..2 }",
-    "- viewport?: { centerX: -0.5..1.5, centerY: -0.5..1.5, heightRatio: 0.15..1.5 } (preferred over framing)",
+    "- viewport?: { centerX: -0.5..1.5, centerY: -0.5..1.5, heightRatio: 0.15..1.5 } (vertical 9:16 with top text: centerY 0.585, heightRatio 0.61 -> leaves balanced ~11% bottom margin)",
     "- framing?: \"center\" | \"left_third\" | \"right_third\" | \"bottom_peek\" | \"top_heavy\"",
-    "- motion: { preset: \"rise_in\"|\"orbit_showcase\"|\"focus_zoom\"|\"tilt_settle\"|\"side_dock\"|\"hero_outro\"|\"keyframes\"|..., easing: \"linear\"|\"ease_in_out_cubic\"|\"ease_out_cubic\"|\"ease_out_quint\"|\"ease_in_out_sine\"|\"ease_out_back\", yawStartDeg?, yawEndDeg?, pitchDeg?, rollDeg?, floatAmplitude?, cameraDistance?, cameraFovDeg?, keyframes?: [{ timeSec, easing?, devicePosition:[x,y,z], deviceRotationDeg:[rx,ry,rz], deviceScale?, cameraPosition?, cameraTarget?, cameraFovDeg? }] }",
+    "- motion: { preset: \"rise_in\"|\"orbit_showcase\"|\"focus_zoom\"|\"tilt_settle\"|\"side_dock\"|\"hero_outro\"|\"hero_three_quarter\"|\"low_angle_pitch_reveal\"|\"diagonal_macro_glide\"|\"keyframes\"|..., easing: \"linear\"|\"ease_in_out_cubic\"|\"ease_out_cubic\"|\"ease_out_quint\"|\"ease_in_out_sine\"|\"ease_out_back\"|\"smooth_spline\", yawStartDeg?, yawEndDeg?, pitchDeg?, rollDeg?, floatAmplitude?, cameraDistance?, cameraFovDeg?, keyframes?: [{ timeSec, easing?, devicePosition:[x,y,z], deviceRotationDeg:[rx,ry,rz], deviceScale?, cameraPosition?, cameraTarget?, cameraFovDeg? }] }",
+    "- glassReflectionIntensity?: 0..3 (Pass-2 screen glass sheen independent of Pass-1 body lights; use 1.2-1.6 on diagonal_macro_glide)",
     "- blurKeyframes?: [{ timeSec, value: 0..40, easing? }], opacityKeyframes?: [{ timeSec, value: 0..1, easing? }]",
     "- background?: BackgroundV2, backgroundOrbs?: AmbientOrb[] (pass [] to disable scene orbs), lighting?, shadow?: { mode: \"floating\"|\"contact\"|\"none\", opacity?: 0..1 }",
     "- devices?: DeviceLayer[] (1..4 devices sorted by zIndex; each has id, deviceId?, zIndex, viewport?, motion?, lighting?, shadow?, screenSegment?, focusRect?: [x,y,w,h], blurKeyframes?, opacityKeyframes?)",

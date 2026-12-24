@@ -61,8 +61,8 @@ Khi dựng quảng cáo 15-30 giây nhịp cao cho bất kỳ ngành app nào (f
 | Hồi | Loại cảnh & Nguyên thủy chính | Vai trò kể chuyện |
 | :--- | :--- | :--- |
 | **1. Hook đồ họa (2-3s)** | `kind: "graphic"`, `backgroundOrbs[]`, `headline` `160-196px` (`blur_in`) + câu hỏi nghiêng `rotationDeg: -2.4` (`word_stagger`) | Chạm nỗi đau bằng 3-4 nhịp cắt nhanh rồi đặt câu hỏi mở. |
-| **2. Giới thiệu app (3s)** | `kind: "device"`, `viewport: { centerX: 0.5, centerY: 0.6, heightRatio: 0.78 }`, `blurKeyframes` (`14 -> 0`), `logo` + `glow` | Đưa sản phẩm vào trung tâm bằng cú bật `ease_out_back`. |
-| **3. Macro thao tác (3-4s)** | `kind: "device"`, `cameraPosition` cận `0.18-0.19m`, `edgeScrims` đáy sáng `opacity: 0.85`, kéo lùi về toàn máy | Chứng minh thao tác nhanh và mượt ngay trên UI thật. |
+| **2. Giới thiệu app (3s)** | `kind: "device"`, `viewport: { centerX: 0.5, centerY: 0.585, heightRatio: 0.61 }`, `blurKeyframes` (`14 -> 0`), `logo` + `glow` | Đưa sản phẩm vào trung tâm cân đối (lề đáy ~`11%`) bằng cú bật `ease_out_back`. |
+| **3. Macro nghệ thuật 3D (2.8s)** | `kind: "device"`, `motion.preset: "low_angle_pitch_reveal"` hoặc `"diagonal_macro_glide"`, `transitionIn: { type: "cut" }`, `glassReflectionIntensity: 1.2-1.5` | Khoe chiều sâu 3D, cạnh titan và vệt phản xạ kính studio thật (không zoom phẳng 2D hay dán hộp chữ che màn hình). |
 | **4. Phân tích / DOF (3s)** | `kind: "device"` làm mờ hậu cảnh (`blurKeyframes: 4 -> 16`) + `donut_chart` tâm màn hình + 3-4 thẻ `callout` rack-focus | Biến dữ liệu ứng dụng thành trực quan dễ nhớ. |
 | **5. Thông báo chủ động (3s)** | `kind: "device"` + `callout` banner rộng (`minWidthRatio: 0.88`, `metaRightText: "now"`, `keyframes` thả từ trên xuống) | Nhấn mạnh tính năng nhắc nhở / cảnh báo tức thì. |
 | **6. Thẻ số liệu lật màu (3s)** | 2-3 cảnh `kind: "graphic"` (`backgroundOrbs: []`), đổi màu nền liên hoàn + `counter` `220-340px` kèm `staggerSec: 0.14` | Đóng đinh 3 con số ấn tượng nhất theo nhịp trống. |

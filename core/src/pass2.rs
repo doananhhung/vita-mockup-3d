@@ -321,12 +321,14 @@ fn fill_background(
     }
 }
 
+#[inline]
 fn sample_screen_linear(
     screen_tex: Option<&Texture>,
     homography: Option<[f32; 9]>,
     fx: f32,
     fy: f32,
     aniso_taps: f32,
+    dec_lut: &[f32; 256],
 ) -> Vec3 {
     let (Some(tex), Some(hm)) = (screen_tex, homography) else {
         return Vec3::splat(0.015);
@@ -344,8 +346,7 @@ fn sample_screen_linear(
     let dv_dx = (hm[3] - v * hm[6]) * inv_z;
     let du_dy = (hm[1] - u * hm[7]) * inv_z;
     let dv_dy = (hm[4] - v * hm[7]) * inv_z;
-    tex.sample_grad_clamped(Vec2::new(u, v), Vec2::new(du_dx, dv_dx), Vec2::new(du_dy, dv_dy), aniso_taps)
-        .truncate()
+    tex.sample_rgb_clamped(Vec2::new(u, v), Vec2::new(du_dx, dv_dx), Vec2::new(du_dy, dv_dy), aniso_taps, dec_lut)
 }
 
 fn blend_foreground_pixel(
@@ -386,6 +387,7 @@ fn add_screen_pixel_contribution(
     aniso_taps: f32,
     spec_scale: f32,
     lut: &[u8],
+    dec_lut: &[f32; 256],
 ) {
     let a_s = f32::from(sa_u8) / 255.0;
     let s3 = local_idx * 3;
@@ -394,7 +396,7 @@ fn add_screen_pixel_contribution(
         f32::from(pass1.glass_spec[s3 + 1]),
         f32::from(pass1.glass_spec[s3 + 2]),
     ) * spec_scale;
-    let total_lin = sample_screen_linear(screen_tex, homography, fx, fy, aniso_taps) + spec_lin;
+    let total_lin = sample_screen_linear(screen_tex, homography, fx, fy, aniso_taps, dec_lut) + spec_lin;
     fg[0] += f32::from(encode_srgb_u8(total_lin.x, lut)) / 255.0 * a_s;
     fg[1] += f32::from(encode_srgb_u8(total_lin.y, lut)) / 255.0 * a_s;
     fg[2] += f32::from(encode_srgb_u8(total_lin.z, lut)) / 255.0 * a_s;
@@ -412,6 +414,7 @@ fn composite_bbox_pixels(
     let w = pass1.frame_width as usize;
     let ch = if rgba_output { 4 } else { 3 };
     let lut = LINEAR_TO_SRGB_LUT.as_slice();
+    let dec_lut = crate::texture::srgb_lut();
     let homography = pass1.screens.first().filter(|s| s.visible).map(|s| s.homography_px_to_uv);
     let spec_scale = (GLASS_SPEC_MAX / 255.0) * config.glass_reflection_intensity.max(0.0);
     let aniso_taps = config.aniso_max_taps.max(1.0);
@@ -420,25 +423,94 @@ fn composite_bbox_pixels(
     for ly in 0..bh {
         let y = by0 + ly;
         let fy = y as f32 + 0.5;
+        let row_dst = (y * w + bx0) * ch;
+        let row_local = ly * bw;
         for lx in 0..bw {
-            let local_idx = ly * bw + lx;
+            let local_idx = row_local + lx;
             let b4 = local_idx * 4;
+            let body_a = pass1.body_rgba[b4 + 3];
             let sa_u8 = pass1.screen_alpha[local_idx];
-            if pass1.body_rgba[b4 + 3] == 0 && sa_u8 == 0 {
+            if body_a == 0 && sa_u8 == 0 {
+                continue;
+            }
+            let dst = row_dst + lx * ch;
+            // Fast path for ~95% interior opaque screen pixels (zero body alpha, full screen coverage).
+            if sa_u8 == 255 && body_a == 0 {
+                let s3 = local_idx * 3;
+                let spec_lin = Vec3::new(
+                    f32::from(pass1.glass_spec[s3]),
+                    f32::from(pass1.glass_spec[s3 + 1]),
+                    f32::from(pass1.glass_spec[s3 + 2]),
+                ) * spec_scale;
+                let total_lin = sample_screen_linear(screen_tex, homography, (bx0 + lx) as f32 + 0.5, fy, aniso_taps, dec_lut) + spec_lin;
+                out[dst] = encode_srgb_u8(total_lin.x, lut);
+                out[dst + 1] = encode_srgb_u8(total_lin.y, lut);
+                out[dst + 2] = encode_srgb_u8(total_lin.z, lut);
+                if rgba_output {
+                    out[dst + 3] = 255;
+                }
+                continue;
+            }
+            // Fast path for opaque body-only pixels (no screen coverage).
+            if sa_u8 == 0 && body_a == 255 {
+                out[dst] = pass1.body_rgba[b4];
+                out[dst + 1] = pass1.body_rgba[b4 + 1];
+                out[dst + 2] = pass1.body_rgba[b4 + 2];
+                if rgba_output {
+                    out[dst + 3] = 255;
+                }
                 continue;
             }
             let mut fg = [
                 f32::from(pass1.body_rgba[b4]) / 255.0,
                 f32::from(pass1.body_rgba[b4 + 1]) / 255.0,
                 f32::from(pass1.body_rgba[b4 + 2]) / 255.0,
-                f32::from(pass1.body_rgba[b4 + 3]) / 255.0,
+                f32::from(body_a) / 255.0,
             ];
             if sa_u8 > 0 {
-                add_screen_pixel_contribution(&mut fg, pass1, local_idx, sa_u8, screen_tex, homography, (bx0 + lx) as f32 + 0.5, fy, aniso_taps, spec_scale, lut);
+                add_screen_pixel_contribution(&mut fg, pass1, local_idx, sa_u8, screen_tex, homography, (bx0 + lx) as f32 + 0.5, fy, aniso_taps, spec_scale, lut, dec_lut);
             }
-            blend_foreground_pixel(out, (y * w + bx0 + lx) * ch, fg, rgba_output, is_transparent_bg);
+            blend_foreground_pixel(out, dst, fg, rgba_output, is_transparent_bg);
         }
     }
+}
+
+/// Pre-renders a static Pass 2 background into an RGB24/RGBA8 buffer once per shot.
+pub fn build_background_buffer(
+    w: usize,
+    h: usize,
+    background: &BackgroundSpec,
+    bg_rgb24: Option<&[u8]>,
+    rgba_output: bool,
+) -> Result<Vec<u8>, String> {
+    let channels = if rgba_output { 4 } else { 3 };
+    let mut out = vec![0u8; w * h * channels];
+    fill_background(&mut out, w, h, background, bg_rgb24, rgba_output)?;
+    Ok(out)
+}
+
+/// Composites a Pass 1 frame into a reusable output buffer starting from a pre-rendered background buffer.
+pub fn composite_pass2_from_bg_cache(
+    out: &mut Vec<u8>,
+    bg_cache: &[u8],
+    pass1: &Pass1Frame,
+    screen_tex: Option<&Texture>,
+    config: &Pass2Config,
+    rgba_output: bool,
+    is_transparent_bg: bool,
+) -> Result<(), String> {
+    validate_pass1_buffers(pass1)?;
+    let expected = (pass1.frame_width as usize) * (pass1.frame_height as usize) * (if rgba_output { 4 } else { 3 });
+    if bg_cache.len() != expected {
+        return Err(format!("Pass 2 bg_cache length {} != expected {}", bg_cache.len(), expected));
+    }
+    out.resize(expected, 0);
+    out.copy_from_slice(bg_cache);
+    if pass1.bbox.w == 0 || pass1.bbox.h == 0 {
+        return Ok(());
+    }
+    composite_bbox_pixels(out, pass1, screen_tex, config, rgba_output, is_transparent_bg);
+    Ok(())
 }
 
 /// Backwards-compatible v1 compositor wrapper for non-image backgrounds.

@@ -127,27 +127,121 @@ fn bin_with_tile(
     bins
 }
 
-/// Output of Pass 1 rasterization before bounding-box cropping and sRGB encoding.
-pub(crate) struct Pass1RasterOutput {
-    /// Premultiplied linear HDR of body + shadows (screen samples contribute zero).
-    pub body_hdr: Vec<Vec4>,
-    /// Exact MSAA coverage of `SCREEN_0` (`0..=255`).
-    pub screen_alpha: Vec<u8>,
-    /// Unscaled unit Fresnel glass specular reflection in linear RGB (zero where `screen_alpha == 0`).
-    pub glass_spec: Vec<Vec3>,
+/// Bins opaque triangles into tiles while rejecting empty tiles inside diagonal AABBs.
+fn bin_opaque_with_tile(
+    tris: &[ScreenTri],
+    width: usize,
+    height: usize,
+    tiles_x: usize,
+    tiles: usize,
+    tile_size: usize,
+    multisample: bool,
+) -> Vec<Vec<u32>> {
+    let mut bins = vec![Vec::new(); tiles];
+    let pad = if multisample { 0.375f32 } else { 0.0f32 };
+    for (i, t) in tris.iter().enumerate() {
+        let r = t.bounds;
+        let tx0 = r.x0 / tile_size;
+        let tx1 = r.x1.div_ceil(tile_size);
+        let ty0 = r.y0 / tile_size;
+        let ty1 = r.y1.div_ceil(tile_size);
+        // Fast path: single-tile triangle always belongs to that tile.
+        if tx0 + 1 == tx1 && ty0 + 1 == ty1 {
+            bins[ty0 * tiles_x + tx0].push(i as u32);
+            continue;
+        }
+        let eps = (t.a.abs() + t.b.abs()) * pad + Vec3::splat(1e-5);
+        for ty in ty0..ty1 {
+            let y0 = (ty * tile_size).max(r.y0);
+            let y1 = ((ty + 1) * tile_size).min(r.y1).min(height);
+            if y0 >= y1 {
+                continue;
+            }
+            let y_lo = y0 as f32 + 0.5;
+            let y_hi = (y1 - 1) as f32 + 0.5;
+            let by_max = Vec3::new(
+                t.b.x * if t.b.x >= 0.0 { y_hi } else { y_lo },
+                t.b.y * if t.b.y >= 0.0 { y_hi } else { y_lo },
+                t.b.z * if t.b.z >= 0.0 { y_hi } else { y_lo },
+            ) + t.c
+                + eps;
+            let row_base = ty * tiles_x;
+            for tx in tx0..tx1 {
+                let x0 = (tx * tile_size).max(r.x0);
+                let x1 = ((tx + 1) * tile_size).min(r.x1).min(width);
+                if x0 >= x1 {
+                    continue;
+                }
+                let x_lo = x0 as f32 + 0.5;
+                let x_hi = (x1 - 1) as f32 + 0.5;
+                let ax_max = Vec3::new(
+                    t.a.x * if t.a.x >= 0.0 { x_hi } else { x_lo },
+                    t.a.y * if t.a.y >= 0.0 { x_hi } else { x_lo },
+                    t.a.z * if t.a.z >= 0.0 { x_hi } else { x_lo },
+                );
+                let l_max = ax_max + by_max;
+                if l_max.x >= 0.0 && l_max.y >= 0.0 && l_max.z >= 0.0 {
+                    bins[row_base + tx].push(i as u32);
+                }
+            }
+        }
+    }
+    bins
 }
 
-/// Renders Pass 1 with separated device body/shadows vs replaceable screen mask + glass specular.
-pub(crate) fn rasterize_pass1(frame: &Frame, tile_size: usize) -> Pass1RasterOutput {
-    let tile_size = tile_size.clamp(8, 128);
+/// Compact quantized output of Pass 1 rasterization before bounding-box cropping.
+pub(crate) struct Pass1RasterOutput {
+    /// Premultiplied sRGB RGBA8 of body + shadows (screen samples contribute zero).
+    pub body_rgba: Vec<[u8; 4]>,
+    /// Exact MSAA coverage of `SCREEN_0` (`0..=255`).
+    pub screen_alpha: Vec<u8>,
+    /// Quantized Fresnel glass specular RGB8 (`0..=255` -> `0..=GLASS_SPEC_MAX`).
+    pub glass_spec: Vec<[u8; 3]>,
+}
+
+/// Reusable per-worker scratch buffers eliminating ~6,000 tile heap allocations per frame.
+#[derive(Default)]
+struct Pass1TileScratch {
+    depth: Vec<f32>,
+    ids: Vec<u32>,
+    body_colors: Vec<Vec4>,
+    screen_hits_px: Vec<u8>,
+    glass_spec_px: Vec<Vec3>,
+    uniform_screen: Vec<u8>,
+}
+
+impl Pass1TileScratch {
+    fn reset(&mut self, pixels: usize, ns: usize) {
+        let total = pixels * ns;
+        self.depth.clear();
+        self.depth.resize(total, 0.0);
+        self.ids.clear();
+        self.ids.resize(total, NO_TRI);
+        self.body_colors.clear();
+        self.body_colors.resize(total, Vec4::ZERO);
+        self.screen_hits_px.clear();
+        self.screen_hits_px.resize(pixels, 0);
+        self.glass_spec_px.clear();
+        self.glass_spec_px.resize(pixels, Vec3::ZERO);
+        self.uniform_screen.clear();
+        self.uniform_screen.resize(pixels, 0);
+    }
+}
+
+/// Renders Pass 1 with compact in-tile sRGB encoding, empty-tile skipping, and zero-alloc scratch reuse.
+pub(crate) fn rasterize_pass1(frame: &Frame, config: &crate::pass1::Pass1Config) -> Pass1RasterOutput {
+    let tile_size = config.tile_size.clamp(8, 128);
     let (w, h) = (frame.width, frame.height);
     let tiles_x = w.div_ceil(tile_size);
     let tiles = tiles_x * h.div_ceil(tile_size);
-    let opaque_bins = bin_with_tile(
-        frame.opaque.iter().map(|t| t.bounds),
+    let opaque_bins = bin_opaque_with_tile(
+        frame.opaque,
+        w,
+        h,
         tiles_x,
         tiles,
         tile_size,
+        frame.multisample,
     );
     let blended_bins = bin_with_tile(
         frame.blended.iter().map(|b| b.bounds()),
@@ -155,41 +249,70 @@ pub(crate) fn rasterize_pass1(frame: &Frame, tile_size: usize) -> Pass1RasterOut
         tiles,
         tile_size,
     );
-
-    let mut body_hdr = vec![Vec4::ZERO; w * h];
+    let mut body_rgba = vec![[0u8; 4]; w * h];
     let mut screen_alpha = vec![0u8; w * h];
-    let mut glass_spec = vec![Vec3::ZERO; w * h];
-    let body_target = SharedMut::new(&mut body_hdr);
+    let mut glass_spec = vec![[0u8; 3]; w * h];
+    let body_target = SharedMut::new(&mut body_rgba);
     let mask_target = SharedMut::new(&mut screen_alpha);
     let spec_target = SharedMut::new(&mut glass_spec);
+    let spec_scale = 255.0 / crate::pass1::GLASS_SPEC_MAX;
 
-    (0..tiles).into_par_iter().for_each(|tile| {
-        let (x0, y0) = (tile % tiles_x * tile_size, tile / tiles_x * tile_size);
-        let rect = Rect {
-            x0,
-            y0,
-            x1: (x0 + tile_size).min(w),
-            y1: (y0 + tile_size).min(h),
-        };
-        render_tile_pass1(
-            frame,
-            &opaque_bins[tile],
-            &blended_bins[tile],
-            rect,
-            |x, y, body, sa, spec| {
-                let idx = y * w + x;
-                // SAFETY: tiles are disjoint so each pixel index is written by at most one thread.
-                unsafe {
-                    body_target.write(idx, body);
-                    mask_target.write(idx, sa);
-                    spec_target.write(idx, spec);
-                }
-            },
-        );
-    });
+    (0..tiles)
+        .into_par_iter()
+        .for_each_init(Pass1TileScratch::default, |scratch, tile| {
+            if opaque_bins[tile].is_empty() && blended_bins[tile].is_empty() {
+                return;
+            }
+            let (x0, y0) = (tile % tiles_x * tile_size, tile / tiles_x * tile_size);
+            let rect = Rect {
+                x0,
+                y0,
+                x1: (x0 + tile_size).min(w),
+                y1: (y0 + tile_size).min(h),
+            };
+            render_tile_pass1(
+                frame,
+                &opaque_bins[tile],
+                &blended_bins[tile],
+                rect,
+                scratch,
+                |x, y, body, sa, spec| {
+                    let idx = y * w + x;
+                    // SAFETY: tiles are disjoint so each pixel index is written by at most one thread.
+                    // Buffers start zero-initialized, so skip zero writes on pure-screen / pure-body pixels.
+                    unsafe {
+                        if body != Vec4::ZERO {
+                            body_target.write(
+                                idx,
+                                super::post::encode_pixel(
+                                    body,
+                                    x,
+                                    y,
+                                    config.exposure,
+                                    config.tone_mapping,
+                                ),
+                            );
+                        }
+                        if sa != 0 {
+                            mask_target.write(idx, sa);
+                            if spec.x > 0.0 || spec.y > 0.0 || spec.z > 0.0 {
+                                spec_target.write(
+                                    idx,
+                                    [
+                                        (spec.x * spec_scale + 0.5).min(255.0) as u8,
+                                        (spec.y * spec_scale + 0.5).min(255.0) as u8,
+                                        (spec.z * spec_scale + 0.5).min(255.0) as u8,
+                                    ],
+                                );
+                            }
+                        }
+                    }
+                },
+            );
+        });
 
     Pass1RasterOutput {
-        body_hdr,
+        body_rgba,
         screen_alpha,
         glass_spec,
     }
@@ -200,6 +323,7 @@ fn render_tile_pass1(
     opaque: &[u32],
     blended: &[u32],
     tile: Rect,
+    scratch: &mut Pass1TileScratch,
     mut write: impl FnMut(usize, usize, Vec4, u8, Vec3),
 ) {
     let samples: &[Vec2] = if frame.multisample {
@@ -210,79 +334,329 @@ fn render_tile_pass1(
     let ns = samples.len();
     let tw = tile.x1 - tile.x0;
     let th = tile.y1 - tile.y0;
-    let first_sample = |x: usize, y: usize| ((y - tile.y0) * tw + x - tile.x0) * ns;
-    let mut depth = vec![0.0f32; tw * th * ns];
-    let mut ids = vec![NO_TRI; tw * th * ns];
+    scratch.reset(tw * th, ns);
+    let depth = scratch.depth.as_mut_slice();
+    let ids = scratch.ids.as_mut_slice();
+    let mut tile_min_depth = 0.0f32;
+    let mut tile_max_depth = 0.0f32;
+    let probe_indices = [
+        0usize,
+        (tw - 1) * ns,
+        ((th - 1) * tw) * ns,
+        (tw * th - 1) * ns,
+        ((th / 2) * tw + tw / 2) * ns,
+    ];
 
-    // Visibility pass: nearest opaque triangle (both body and screen participate in depth).
+    // Visibility pass with Tile Hi-Z early reject, trivial-accept fast path, and scanline stepping.
     for &ti in opaque {
         let t = &frame.opaque[ti as usize];
         let r = t.bounds.intersect(tile);
+        if r.x0 >= r.x1 || r.y0 >= r.y1 {
+            continue;
+        }
         let mut dl = [Vec3::ZERO; 4];
         let mut dz = [0.0f32; 4];
+        let mut dl_min = Vec3::splat(f32::INFINITY);
+        let mut dl_max = Vec3::splat(f32::NEG_INFINITY);
+        let mut dz_min = f32::INFINITY;
+        let mut dz_max = f32::NEG_INFINITY;
         for (s, o) in samples.iter().enumerate() {
-            dl[s] = t.a * o.x + t.b * o.y;
-            dz[s] = t.kx * o.x + t.ky * o.y;
+            let d = t.a * o.x + t.b * o.y;
+            let z_off = t.kx * o.x + t.ky * o.y;
+            dl[s] = d;
+            dz[s] = z_off;
+            dl_min = dl_min.min(d);
+            dl_max = dl_max.max(d);
+            dz_min = dz_min.min(z_off);
+            dz_max = dz_max.max(z_off);
         }
-        for y in r.y0..r.y1 {
-            let cy = y as f32 + 0.5;
-            for x in r.x0..r.x1 {
-                let cx = x as f32 + 0.5;
-                if t.clipped(cx, cy) {
-                    continue;
-                }
-                let l = t.bary(cx, cy);
-                let z = t.key(cx, cy);
-                let base = first_sample(x, y);
-                for s in 0..ns {
-                    if inside(l + dl[s]) {
-                        let zs = z + dz[s];
-                        if zs > depth[base + s] {
-                            depth[base + s] = zs;
-                            ids[base + s] = ti;
+        let x_lo = r.x0 as f32 + 0.5;
+        let x_hi = (r.x1 - 1) as f32 + 0.5;
+        let y_lo = r.y0 as f32 + 0.5;
+        let y_hi = (r.y1 - 1) as f32 + 0.5;
+        let z_max = t.key(
+            if t.kx >= 0.0 { x_hi } else { x_lo },
+            if t.ky >= 0.0 { y_hi } else { y_lo },
+        ) + dz_max;
+        if z_max <= tile_min_depth {
+            continue;
+        }
+
+        let ax_hi = Vec3::new(
+            t.a.x * if t.a.x >= 0.0 { x_hi } else { x_lo },
+            t.a.y * if t.a.y >= 0.0 { x_hi } else { x_lo },
+            t.a.z * if t.a.z >= 0.0 { x_hi } else { x_lo },
+        );
+        let by_hi = Vec3::new(
+            t.b.x * if t.b.x >= 0.0 { y_hi } else { y_lo },
+            t.b.y * if t.b.y >= 0.0 { y_hi } else { y_lo },
+            t.b.z * if t.b.z >= 0.0 { y_hi } else { y_lo },
+        );
+        let l_max = ax_hi + by_hi + t.c + dl_max;
+        if l_max.x < 0.0 || l_max.y < 0.0 || l_max.z < 0.0 {
+            continue;
+        }
+
+        let r_pixels = (r.x1 - r.x0) * (r.y1 - r.y0);
+        let has_clip = t.clip.is_some();
+        let ax_lo = Vec3::new(
+            t.a.x * if t.a.x >= 0.0 { x_lo } else { x_hi },
+            t.a.y * if t.a.y >= 0.0 { x_lo } else { x_hi },
+            t.a.z * if t.a.z >= 0.0 { x_lo } else { x_hi },
+        );
+        let by_lo = Vec3::new(
+            t.b.x * if t.b.x >= 0.0 { y_lo } else { y_hi },
+            t.b.y * if t.b.y >= 0.0 { y_lo } else { y_hi },
+            t.b.z * if t.b.z >= 0.0 { y_lo } else { y_hi },
+        );
+        let l_min = ax_lo + by_lo + t.c + dl_min;
+        let trivial_accept = !has_clip && l_min.x >= 0.0 && l_min.y >= 0.0 && l_min.z >= 0.0;
+        let covers_full_tile =
+            r.x0 == tile.x0 && r.x1 == tile.x1 && r.y0 == tile.y0 && r.y1 == tile.y1;
+
+        if trivial_accept {
+            let z_min = t.key(
+                if t.kx >= 0.0 { x_lo } else { x_hi },
+                if t.ky >= 0.0 { y_lo } else { y_hi },
+            ) + dz_min;
+            if z_min > tile_max_depth {
+                // Strictly nearer than all previous geometry in tile: unconditional write!
+                for y in r.y0..r.y1 {
+                    let cy = y as f32 + 0.5;
+                    let mut z = t.key(x_lo, cy);
+                    let mut base = ((y - tile.y0) * tw + (r.x0 - tile.x0)) * ns;
+                    for _ in r.x0..r.x1 {
+                        if ns == 4 {
+                            depth[base] = z + dz[0];
+                            ids[base] = ti;
+                            depth[base + 1] = z + dz[1];
+                            ids[base + 1] = ti;
+                            depth[base + 2] = z + dz[2];
+                            ids[base + 2] = ti;
+                            depth[base + 3] = z + dz[3];
+                            ids[base + 3] = ti;
+                        } else {
+                            depth[base] = z + dz[0];
+                            ids[base] = ti;
                         }
+                        z += t.kx;
+                        base += ns;
                     }
                 }
+                if covers_full_tile {
+                    tile_min_depth = z_min;
+                    tile_max_depth = z_max;
+                } else {
+                    tile_max_depth = tile_max_depth.max(z_max);
+                }
+            } else {
+                // Every sample is inside triangle: skip all 12 edge tests, depth-test only.
+                for y in r.y0..r.y1 {
+                    let cy = y as f32 + 0.5;
+                    let mut z = t.key(x_lo, cy);
+                    let mut base = ((y - tile.y0) * tw + (r.x0 - tile.x0)) * ns;
+                    for _ in r.x0..r.x1 {
+                        if ns == 4 {
+                            let z0 = z + dz[0];
+                            if z0 > depth[base] {
+                                depth[base] = z0;
+                                ids[base] = ti;
+                            }
+                            let z1 = z + dz[1];
+                            if z1 > depth[base + 1] {
+                                depth[base + 1] = z1;
+                                ids[base + 1] = ti;
+                            }
+                            let z2 = z + dz[2];
+                            if z2 > depth[base + 2] {
+                                depth[base + 2] = z2;
+                                ids[base + 2] = ti;
+                            }
+                            let z3 = z + dz[3];
+                            if z3 > depth[base + 3] {
+                                depth[base + 3] = z3;
+                                ids[base + 3] = ti;
+                            }
+                        } else {
+                            let z0 = z + dz[0];
+                            if z0 > depth[base] {
+                                depth[base] = z0;
+                                ids[base] = ti;
+                            }
+                        }
+                        z += t.kx;
+                        base += ns;
+                    }
+                }
+                tile_max_depth = tile_max_depth.max(z_max);
+                if covers_full_tile {
+                    tile_min_depth = tile_min_depth.max(z_min);
+                }
             }
+        } else {
+            for y in r.y0..r.y1 {
+                let cy = y as f32 + 0.5;
+                let mut l = t.bary(x_lo, cy);
+                let mut z = t.key(x_lo, cy);
+                let mut base = ((y - tile.y0) * tw + (r.x0 - tile.x0)) * ns;
+                for x in r.x0..r.x1 {
+                    if !has_clip || !t.clipped(x as f32 + 0.5, cy) {
+                        if ns == 4 {
+                            if inside(l + dl[0]) {
+                                let zs = z + dz[0];
+                                if zs > depth[base] {
+                                    depth[base] = zs;
+                                    ids[base] = ti;
+                                }
+                            }
+                            if inside(l + dl[1]) {
+                                let zs = z + dz[1];
+                                if zs > depth[base + 1] {
+                                    depth[base + 1] = zs;
+                                    ids[base + 1] = ti;
+                                }
+                            }
+                            if inside(l + dl[2]) {
+                                let zs = z + dz[2];
+                                if zs > depth[base + 2] {
+                                    depth[base + 2] = zs;
+                                    ids[base + 2] = ti;
+                                }
+                            }
+                            if inside(l + dl[3]) {
+                                let zs = z + dz[3];
+                                if zs > depth[base + 3] {
+                                    depth[base + 3] = zs;
+                                    ids[base + 3] = ti;
+                                }
+                            }
+                        } else if inside(l + dl[0]) {
+                            let zs = z + dz[0];
+                            if zs > depth[base] {
+                                depth[base] = zs;
+                                ids[base] = ti;
+                            }
+                        }
+                    }
+                    l += t.a;
+                    z += t.kx;
+                    base += ns;
+                }
+            }
+            tile_max_depth = tile_max_depth.max(z_max);
+        }
+
+        // Lock in tile Hi-Z min depth once a tile covered by multiple front triangles fills up.
+        if tile_min_depth == 0.0
+            && r_pixels >= 64
+            && depth[probe_indices[0]] > 0.0
+            && depth[probe_indices[1]] > 0.0
+            && depth[probe_indices[2]] > 0.0
+            && depth[probe_indices[3]] > 0.0
+            && depth[probe_indices[4]] > 0.0
+        {
+            tile_min_depth = depth.iter().copied().fold(f32::INFINITY, f32::min);
         }
     }
 
-    // Resolve opaque samples: separate body shading from screen coverage + Fresnel glass specular.
-    let mut body_colors = vec![Vec4::ZERO; tw * th * ns];
-    let mut screen_hits_px = vec![0u8; tw * th];
-    let mut glass_spec_px = vec![Vec3::ZERO; tw * th];
+    let body_colors = scratch.body_colors.as_mut_slice();
+    let screen_hits_px = scratch.screen_hits_px.as_mut_slice();
+    let glass_spec_px = scratch.glass_spec_px.as_mut_slice();
+    let uniform_screen = scratch.uniform_screen.as_mut_slice();
+    let has_blended = !blended.is_empty();
+    let mut has_deferred_screen = false;
 
     for y in tile.y0..tile.y1 {
+        let ly = y - tile.y0;
+        let cy = y as f32 + 0.5;
+        let row_px = ly * tw;
+        let y_anchor = (ly & 1) == 0 || ly + 1 == th;
         for x in tile.x0..tile.x1 {
-            let base = first_sample(x, y);
-            let px_idx = (y - tile.y0) * tw + (x - tile.x0);
+            let lx = x - tile.x0;
+            let px_idx = row_px + lx;
+            let base = px_idx * ns;
+            let id0 = ids[base];
+            // Fast path: uniform pixel (all samples share 1 triangle ID or empty background).
+            let uniform = ns == 1 || (ids[base + 1] == id0 && ids[base + 2] == id0 && ids[base + 3] == id0);
+            if uniform {
+                if id0 == NO_TRI {
+                    continue;
+                }
+                let tri = &frame.opaque[id0 as usize];
+                let draw = &frame.draws[tri.draw as usize];
+                if draw.material.screen_id.is_some() {
+                    screen_hits_px[px_idx] = ns as u8;
+                    if y_anchor && ((lx & 1) == 0 || lx + 1 == tw) {
+                        uniform_screen[px_idx] = 1;
+                        glass_spec_px[px_idx] =
+                            shade_screen_glass_spec(frame, tri, Vec2::new(x as f32 + 0.5, cy));
+                    } else {
+                        uniform_screen[px_idx] = 2;
+                        has_deferred_screen = true;
+                    }
+                } else {
+                    let color = shade_tri(frame, tri, Vec2::new(x as f32 + 0.5, cy));
+                    if has_blended && ns == 4 {
+                        body_colors[base] = color;
+                        body_colors[base + 1] = color;
+                        body_colors[base + 2] = color;
+                        body_colors[base + 3] = color;
+                    } else {
+                        body_colors[base] = color * ns as f32;
+                    }
+                }
+                continue;
+            }
+
             let px = &ids[base..base + ns];
             let mut s_hits = 0u8;
             let mut s_spec_sum = Vec3::ZERO;
-
+            let mut done_mask = 0u8;
             for (s, &id) in px.iter().enumerate() {
-                if id == NO_TRI || px[..s].contains(&id) {
+                if id == NO_TRI || (done_mask & (1 << s)) != 0 {
                     continue;
                 }
                 let tri = &frame.opaque[id as usize];
-                let draw = &frame.draws[tri.draw as usize];
-                let mut centroid = Vec2::ZERO;
-                let mut count = 0u8;
+                let draw_id = tri.draw;
+                let draw = &frame.draws[draw_id as usize];
+                // Group smooth-shaded MSAA samples from the same draw call (like GPU MSAA
+                // per-draw fragment shading) while preserving exact per-material & silhouette AA.
+                let merge_by_draw = !draw.material.flat_shading;
+                let mut same_tri_centroid = Vec2::ZERO;
+                let mut same_tri_count = 0u8;
+                let mut group_mask = 0u8;
+                let mut group_count = 0u8;
                 for (k, &other) in px.iter().enumerate().skip(s) {
-                    if other == id {
-                        centroid += samples[k];
-                        count += 1;
+                    if other == NO_TRI || (done_mask & (1 << k)) != 0 {
+                        continue;
+                    }
+                    let matches = if other == id {
+                        true
+                    } else if merge_by_draw {
+                        frame.opaque[other as usize].draw == draw_id
+                    } else {
+                        false
+                    };
+                    if matches {
+                        group_mask |= 1 << k;
+                        group_count += 1;
+                        if other == id {
+                            same_tri_centroid += samples[k];
+                            same_tri_count += 1;
+                        }
                     }
                 }
-                let at = Vec2::new(x as f32 + 0.5, y as f32 + 0.5) + centroid / count as f32;
+                done_mask |= group_mask;
+                let at = Vec2::new(x as f32 + 0.5, cy)
+                    + same_tri_centroid / f32::from(same_tri_count);
                 if draw.material.screen_id.is_some() {
                     let spec = shade_screen_glass_spec(frame, tri, at);
-                    s_hits += count;
-                    s_spec_sum += spec * f32::from(count);
+                    s_hits += group_count;
+                    s_spec_sum += spec * f32::from(group_count);
                 } else {
                     let color = shade_tri(frame, tri, at);
-                    for (k, &other) in px.iter().enumerate().skip(s) {
-                        if other == id {
+                    for k in s..ns {
+                        if (group_mask & (1 << k)) != 0 {
                             body_colors[base + k] = color;
                         }
                     }
@@ -295,34 +669,84 @@ fn render_tile_pass1(
         }
     }
 
+    // Separable 2x2 bilinear fill for uniform interior screen glass specular (boundary/edge
+    // pixels without valid neighbors fall back to exact per-pixel shading).
+    if has_deferred_screen {
+        // Pass A: fill horizontal midpoints on anchor rows (even ly or bottom row).
+        for ly in 0..th {
+            if (ly & 1) != 0 && ly + 1 != th {
+                continue;
+            }
+            let row_px = ly * tw;
+            let cy = (tile.y0 + ly) as f32 + 0.5;
+            for lx in (1..tw).step_by(2) {
+                let px_idx = row_px + lx;
+                if uniform_screen[px_idx] != 2 {
+                    continue;
+                }
+                if lx + 1 < tw && uniform_screen[px_idx - 1] == 1 && uniform_screen[px_idx + 1] == 1 {
+                    glass_spec_px[px_idx] = (glass_spec_px[px_idx - 1] + glass_spec_px[px_idx + 1]) * 0.5;
+                } else {
+                    let tri = &frame.opaque[ids[px_idx * ns] as usize];
+                    glass_spec_px[px_idx] =
+                        shade_screen_glass_spec(frame, tri, Vec2::new((tile.x0 + lx) as f32 + 0.5, cy));
+                }
+                uniform_screen[px_idx] = 1;
+            }
+        }
+        // Pass B: fill odd rows vertically using the now-complete anchor rows above & below.
+        for ly in (1..th).step_by(2) {
+            if ly + 1 == th {
+                continue;
+            }
+            let row_px = ly * tw;
+            let cy = (tile.y0 + ly) as f32 + 0.5;
+            for lx in 0..tw {
+                let px_idx = row_px + lx;
+                if uniform_screen[px_idx] != 2 {
+                    continue;
+                }
+                if uniform_screen[px_idx - tw] == 1 && uniform_screen[px_idx + tw] == 1 {
+                    glass_spec_px[px_idx] = (glass_spec_px[px_idx - tw] + glass_spec_px[px_idx + tw]) * 0.5;
+                } else {
+                    let tri = &frame.opaque[ids[px_idx * ns] as usize];
+                    glass_spec_px[px_idx] =
+                        shade_screen_glass_spec(frame, tri, Vec2::new((tile.x0 + lx) as f32 + 0.5, cy));
+                }
+            }
+        }
+    }
+
     // Blended triangles (soft shadow plane, shadow catcher) depth-test against opaque body & screen.
-    for &bi in blended {
-        if let Blended::Tri(t) = frame.blended[bi as usize] {
-            let additive = frame.draws[t.draw as usize].material.blending == Blending::Additive;
-            let r = t.bounds.intersect(tile);
-            for y in r.y0..r.y1 {
-                for x in r.x0..r.x1 {
-                    let base = first_sample(x, y);
-                    let center = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
-                    if t.clipped(center.x, center.y) {
-                        continue;
-                    }
-                    let mut centroid = Vec2::ZERO;
-                    let mut mask = 0u8;
-                    for (s, o) in samples.iter().enumerate() {
-                        let q = center + *o;
-                        if inside(t.bary(q.x, q.y)) && t.key(q.x, q.y) > depth[base + s] {
-                            centroid += *o;
-                            mask |= 1 << s;
+    if has_blended {
+        for &bi in blended {
+            if let Blended::Tri(t) = frame.blended[bi as usize] {
+                let additive = frame.draws[t.draw as usize].material.blending == Blending::Additive;
+                let r = t.bounds.intersect(tile);
+                for y in r.y0..r.y1 {
+                    for x in r.x0..r.x1 {
+                        let base = ((y - tile.y0) * tw + (x - tile.x0)) * ns;
+                        let center = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
+                        if t.clipped(center.x, center.y) {
+                            continue;
                         }
-                    }
-                    if mask == 0 {
-                        continue;
-                    }
-                    let src = shade_tri(frame, t, center + centroid / mask.count_ones() as f32);
-                    for s in 0..ns {
-                        if mask & (1 << s) != 0 {
-                            body_colors[base + s] = blend(body_colors[base + s], src, additive);
+                        let mut centroid = Vec2::ZERO;
+                        let mut mask = 0u8;
+                        for (s, o) in samples.iter().enumerate() {
+                            let q = center + *o;
+                            if inside(t.bary(q.x, q.y)) && t.key(q.x, q.y) > depth[base + s] {
+                                centroid += *o;
+                                mask |= 1 << s;
+                            }
+                        }
+                        if mask == 0 {
+                            continue;
+                        }
+                        let src = shade_tri(frame, t, center + centroid / mask.count_ones() as f32);
+                        for s in 0..ns {
+                            if mask & (1 << s) != 0 {
+                                body_colors[base + s] = blend(body_colors[base + s], src, additive);
+                            }
                         }
                     }
                 }
@@ -332,11 +756,19 @@ fn render_tile_pass1(
 
     let weight = 1.0 / ns as f32;
     for y in tile.y0..tile.y1 {
+        let row_px = (y - tile.y0) * tw;
         for x in tile.x0..tile.x1 {
-            let base = first_sample(x, y);
-            let px_idx = (y - tile.y0) * tw + (x - tile.x0);
-            let sum: Vec4 = body_colors[base..base + ns].iter().copied().sum();
+            let px_idx = row_px + (x - tile.x0);
+            let base = px_idx * ns;
             let hits = usize::from(screen_hits_px[px_idx]);
+            let sum: Vec4 = if ns == 4 {
+                body_colors[base] + body_colors[base + 1] + body_colors[base + 2] + body_colors[base + 3]
+            } else {
+                body_colors[base]
+            };
+            if hits == 0 && sum == Vec4::ZERO {
+                continue;
+            }
             let sa = ((hits * 255 + ns / 2) / ns).min(255) as u8;
             write(x, y, sum * weight, sa, glass_spec_px[px_idx]);
         }
@@ -560,20 +992,21 @@ fn blend(dst: Vec4, src: Vec4, additive: bool) -> Vec4 {
 
 /// Shades the triangle `t` at the screen point `at`.
 fn shade_tri(frame: &Frame, t: &ScreenTri, at: Vec2) -> Vec4 {
-    let b = t.perspective_bary(at.x, at.y);
-    // the next pixel right and down, for the derivatives of the normal and the UV (as the
-    // GPU computes them)
-    let b_right = t.perspective_bary(at.x + 1.0, at.y);
-    let b_down = t.perspective_bary(at.x, at.y + 1.0);
+    let bary0 = t.bary(at.x, at.y);
+    let persp = |bary: Vec3| -> Vec3 {
+        let p = bary * t.inv_w;
+        let sum = p.element_sum();
+        if sum.abs() < 1e-20 {
+            Vec3::splat(1.0 / 3.0)
+        } else {
+            p / sum
+        }
+    };
+    let b = persp(bary0);
+    let b_right = persp(bary0 + t.a);
+    let b_down = persp(bary0 + t.b);
     let s = frame.streams;
     let [i0, i1, i2] = t.v.map(|v| v as usize);
-    let position = s.pos[i0] * b.x + s.pos[i1] * b.y + s.pos[i2] * b.z;
-    let normal_at =
-        |b: Vec3| (s.nrm[i0] * b.x + s.nrm[i1] * b.y + s.nrm[i2] * b.z).normalize_or(Vec3::Y);
-    let normal = normal_at(b);
-    let right = normal_at(b_right) - normal;
-    let down = normal_at(b_down) - normal;
-    let cross = (s.pos[i1] - s.pos[i0]).cross(s.pos[i2] - s.pos[i0]);
     let draw = &frame.draws[t.draw as usize];
     let uv_at = |b: Vec3| s.uv[i0] * b.x + s.uv[i1] * b.y + s.uv[i2] * b.z;
     let (uv, uv_dx, uv_dy) = if draw.has_uv {
@@ -582,6 +1015,36 @@ fn shade_tri(frame: &Frame, t: &ScreenTri, at: Vec2) -> Vec4 {
     } else {
         (Vec2::ZERO, Vec2::ZERO, Vec2::ZERO)
     };
+    if matches!(draw.material.shading, crate::material::Shading::Unlit)
+        && draw.material.normal_map.is_none()
+        && !draw.material.fog
+    {
+        let surface = Surface {
+            position: Vec3::ZERO,
+            normal: Vec3::Y,
+            face_normal: Vec3::Y,
+            uv,
+            color: if draw.has_color {
+                s.col[i0] * b.x + s.col[i1] * b.y + s.col[i2] * b.z
+            } else {
+                Vec4::ONE
+            },
+            uv_dx,
+            uv_dy,
+            dpdu: Vec3::ZERO,
+            dpdv: Vec3::ZERO,
+            normal_variation: 0.0,
+            screen: Vec2::new(at.x.floor() + 0.5, at.y.floor() + 0.5),
+        };
+        return shade(frame.shade, draw, &surface);
+    }
+    let position = s.pos[i0] * b.x + s.pos[i1] * b.y + s.pos[i2] * b.z;
+    let normal_at =
+        |b: Vec3| (s.nrm[i0] * b.x + s.nrm[i1] * b.y + s.nrm[i2] * b.z).normalize_or(Vec3::Y);
+    let normal = normal_at(b);
+    let right = normal_at(b_right) - normal;
+    let down = normal_at(b_down) - normal;
+    let cross = (s.pos[i1] - s.pos[i0]).cross(s.pos[i2] - s.pos[i0]);
     let (dpdu, dpdv) = if draw.has_uv
         && let Some(normal_map) = &draw.material.normal_map
     {

@@ -30,7 +30,8 @@ export type CritiqueIssueCode =
   | "SMALL_PROJECTED_SCREEN"
   | "HEADLINE_TOO_LONG"
   | "TEXT_READING_SPEED_HIGH"
-  | "TIGHT_VIETNAMESE_LINE_HEIGHT";
+  | "TIGHT_VIETNAMESE_LINE_HEIGHT"
+  | "LOW_BOTTOM_MARGIN";
 
 export interface CritiqueIssue {
   code: CritiqueIssueCode;
@@ -332,6 +333,8 @@ function checkShotProjectionRules(
   shot: ResolvedShot,
   checkpoint: ProjectedCheckpoint,
   minScreenPx: number,
+  frameWidth: number,
+  frameHeight: number,
   issues: CritiqueIssue[],
   seen: Set<string>,
 ): void {
@@ -351,6 +354,23 @@ function checkShotProjectionRules(
       measuredValue: `${Math.round(checkpoint.projectedScreenWidthPx)} px`, threshold: `>= ${minScreenPx} px`,
       message: `Projected screen width on shot "${shot.id}" (${device.id}) is below minScreenPx (${minScreenPx}px).`,
       suggestedFix: `Reduce cameraDistance (e.g. 0.34-0.40) or increase viewport.heightRatio on shot "${shot.id}".`,
+    });
+  }
+  const isVertical = frameHeight > frameWidth * 1.2;
+  const isMacroPreset =
+    device.motionPreset === "low_angle_pitch_reveal" ||
+    device.motionPreset === "diagonal_macro_glide" ||
+    device.motionPreset === "focus_zoom" ||
+    device.motionPreset === "keyframes";
+  const bottomRatio = (checkpoint.screenBbox.y + checkpoint.screenBbox.height) / Math.max(1, frameHeight);
+  const topRatio = checkpoint.screenBbox.y / Math.max(1, frameHeight);
+  const widthRatio = checkpoint.screenBbox.width / Math.max(1, frameWidth);
+  if (isVertical && !isMacroPreset && checkpoint.screenVisible && topRatio >= 0.18 && widthRatio < 0.85 && bottomRatio > 0.915) {
+    pushUniqueIssue(issues, seen, {
+      code: "LOW_BOTTOM_MARGIN", severity: "warning", shotId: shot.id, timeSec: Number(checkpoint.timeSec.toFixed(2)),
+      measuredValue: `screenBottom=${(bottomRatio * 100).toFixed(1)}%`, threshold: "<= 91.5% on vertical full-device shots",
+      message: `Device "${device.id}" on shot "${shot.id}" sits too close to the bottom edge, leaving excess empty space at top.`,
+      suggestedFix: `Adjust viewport on "${shot.id}" to centerY: 0.57-0.59 and heightRatio: 0.58-0.62 so top and bottom margins stay visually balanced.`,
     });
   }
 }
@@ -500,7 +520,7 @@ export async function critiqueScene(options: CritiqueSceneOptions): Promise<Crit
   for (const shot of timeline.shots) checkDeviceBackgroundSeparation(shot, aspectRatio, bodyLumByDeviceId, issues, seen);
   for (const checkpoint of checkpoints) {
     const shot = timeline.shots[checkpoint.shotIndex]!;
-    checkShotProjectionRules(shot, checkpoint, runtime.minScreenPx, issues, seen);
+    checkShotProjectionRules(shot, checkpoint, runtime.minScreenPx, timeline.resolution.width, timeline.resolution.height, issues, seen);
     const placements = measurer.measureAtTime(checkpoint.timeSec);
     for (const placement of placements) {
       checkPlacementOverlapAndSafeZone(placement, shot, checkpoint, timeline, obstructedZones, safeZone, issues, seen);

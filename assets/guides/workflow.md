@@ -14,8 +14,8 @@
 1. Chạy `npx vita-mockup-3d preflight` và `npx vita-mockup-3d inspect <clip.mp4>` một lần đầu phiên để xác nhận thời lượng, VFR và rãnh âm thanh.
 2. Tra nhanh chủ đề cần chỉnh (`npx vita-mockup-3d guide <topic>`) thay vì đoán thông số 3D hay phối màu.
 3. Tạo tệp phiên bản `scene.v1.json` (không ghi đè bản đã duyệt; mỗi lần sửa tăng lên `scene.v2.json`, `scene.v3.json`).
-4. Chạy `npx vita-mockup-3d validate scene.v1.json --critique --safe-zone tiktok` để bắt sớm lỗi chữ đè máy, thiếu tương phản, hoặc lọt vùng nút che.
-5. Xuất lưới 3x3 kiểm tra bằng mắt trước khi render MP4: `npx vita-mockup-3d contact-sheet --scene scene.v1.json --out sheet.v1.png --safe-zone tiktok`.
+4. Chạy `npx vita-mockup-3d validate scene.v1.json --critique` để bắt sớm lỗi chữ đè máy, thiếu tương phản, hoặc máy tụt sát mép dưới (chỉ thêm `--safe-zone tiktok` khi xuất riêng cho TikTok).
+5. Xuất lưới 3x3 kiểm tra bằng mắt trước khi render MP4: `npx vita-mockup-3d contact-sheet --scene scene.v1.json --out sheet.v1.png`.
 6. Xuất nhanh bản nháp `--draft` khi cần duyệt chuyển động, sau đó xuất MP4 thành phẩm.
 
 ## Vòng Lặp Tự Nhận Lỗi & Đối Chiếu Thị Giác (`v2.3.0`)

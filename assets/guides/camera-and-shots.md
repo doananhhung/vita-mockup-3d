@@ -1,34 +1,40 @@
 # Cảnh Quay, Góc Máy & Bố Cục Điện Ảnh (`camera-and-shots`)
 
-## Nhịp Quảng Cáo Hiện Đại: Xen Kẽ Cảnh Đồ Họa 2D & Cảnh 3D
+## 1. Bố Cục Cân Bằng Cho Khung Dọc 9:16 (Tránh Trống Trên, Tụt Đáy)
 
-Bắt đầu từ `v2.1`, mỗi phần tử trong `shots[]` có thể chọn `kind: "device"` (mặc định, render iPhone 3D) hoặc `kind: "graphic"` (thuần đồ họa 2D, bỏ qua hoàn toàn Bước 1 WASM = `0ms`). Kết hợp xen kẽ hai loại cảnh giúp nhịp dựng sinh động hơn nhiều so với giữ máy 3D liên tục:
+Một lỗi phổ biến khi dựng video dọc có chữ phía trên là để đỉnh trống quá rộng (`13-15%`) trong khi điện thoại bị đẩy sát mép dưới (`96-99%`). Luôn tuân thủ quy tắc cân bằng sau:
 
-1. **Hook đồ họa (`kind: "graphic"`, 1.5-2.5 giây):** Nền sạch + chữ kinetic `word_stagger` / `blur_in` đặt ở `slot: "center"` kèm từ khóa nhấn màu `*...*`.
-2. **Toàn cảnh trung tâm (`kind: "device"`, `framing: "center"`):** Điện thoại lớn chiếm `60-65%` khung (`cameraDistance: 0.31-0.36`), dùng `easing: "ease_out_back"` để máy bật vào có độ nảy.
-3. **Zoom cận cảnh macro nghiêng chéo (`keyframes` / `focus_zoom`):** Áp sát `cameraDistance: 0.17-0.20`, `rollDeg: -26` đến `-18` độ khóa vào tính năng chính. Khi màn hình phủ `>= 85%` chiều ngang và có `edgeScrim` lót mép, có thể đặt phụ đề ngắn ở đáy mà không bị `critiqueScene` chặn.
-4. **Cảnh thẻ nổi Pop-out & làm mờ hậu cảnh (`deviceBlurPx`):** Đặt `deviceBlurPx: 10-16` (và `deviceBlurStartSec` nếu muốn máy sắc nét trước rồi mới mờ dần) để tạo chiều sâu trường ảnh (DOF) phía sau thẻ `kind: "callout"` nổi.
-5. **Thẻ số liệu & Endcard (`kind: "graphic"`):** Xen các nhịp 1 giây đếm số `kind: "counter"` đổi màu nền liên hoàn, và kết bằng endcard thuần logo + CTA ở `slot: "center"`.
+- **Mặc định dùng `safeZone: "none"`:** Khung dọc `9:16` tự chừa lề trên `6%` (`top_safe` nằm gọn trong `6.5-21%`). Chỉ bật `safeZone: "tiktok"` (hoặc `reels`, `shorts`) khi người dùng yêu cầu rõ cần né cụm nút giao diện mạng xã hội.
+- **Tỷ lệ chuẩn cho cảnh toàn thân có chữ ở trên:** Đặt `viewport: { centerX: 0.5, centerY: 0.585, heightRatio: 0.61 }` (hoặc `framing: "bottom_peek"`). Thân máy chiếm `28-89%` chiều cao khung, chừa khoảng thở `6-7%` giữa chữ và đỉnh máy, đồng thời giữ lề đáy cân xứng `10-11%`.
+- **Cảnh thuần sản phẩm không có chữ trên:** Đặt `centerY: 0.50`, `heightRatio: 0.76-0.82` (hoặc dùng preset `hero_three_quarter`).
 
-## Chọn `framing` Đúng Tỷ Lệ Khung Hình
-
-| Tỷ lệ video | `framing` khuyên dùng | `slot` chữ đi cặp | Ghi chú |
+| Tỷ lệ video | Bố cục khuyên dùng | `slot` chữ đi cặp | Ghi chú |
 | :--- | :--- | :--- | :--- |
-| 9:16 (điện ảnh tự do) | `center` | `top_safe`, `bottom_safe`, `center` hoặc không chữ | Mặc định `safeZone: "none"` chừa lề cân đối `8%` trên, `9%` dưới. |
-| 9:16 (TikTok / Reels) | `bottom_peek` / `top_heavy` | `top_safe` / `bottom_safe` | Bật `safeZone: "tiktok"` để tự né vùng caption `24%` dưới đáy. |
+| 9:16 (có chữ trên) | `viewport: { centerX: 0.5, centerY: 0.585, heightRatio: 0.61 }` | `top_safe` | `safeZone: "none"` mặc định; đáy máy luôn giữ trên `91.5%`. |
+| 9:16 (thuần 3D điện ảnh) | `hero_three_quarter`, `low_angle_pitch_reveal`, `diagonal_macro_glide` | Không chữ hoặc caption ngắn có `edgeScrim` | Không dán hộp chữ trắng (`backdrop`) che giữa màn hình app. |
+| 9:16 (TikTok / Reels bắt buộc né nút) | `bottom_peek` / `top_heavy` | `top_safe` / `bottom_safe` | Bật `safeZone: "tiktok"` chỉ khi cần né vùng caption `24%` dưới đáy. |
 | 16:9 / 1:1 / 4:5 | `left_third` / `right_third` | `right_col` / `left_col` | Giữ `cameraDistance >= 0.42` để máy không tràn sang cột chữ. |
 
-## Định Vị Theo Tỷ Lệ Khung Hình (`viewport`) & Ghép Nhiều Thiết Bị (`devices[]`)
+## 2. Ba Góc Quay Điện Ảnh 3D Chuẩn Studio (Cấm Zoom Phẳng 2D)
 
-Từ `v2.2`, thay vì đoán số mét thủ công cho các preset `framing`, ưu tiên dùng các công cụ nguyên lý sau:
+Tuyệt đối không dựng cảnh zoom cận bằng cách phóng to thẳng góc (`pitch = 0, roll = 0`) rồi dán hộp chữ trắng đè lên màn hình, vì hình sẽ phẳng như ảnh chụp 2D. Dùng trực tiếp 3 preset điện ảnh có sẵn hoặc công thức `keyframes` tương đương:
 
-1. **Định vị bằng `viewport: { centerX, centerY, heightRatio }`:** Khai báo tọa độ tâm mong muốn trên khung hình (`0..1`) và chiều cao điện thoại so với khung (ví dụ `heightRatio: 0.72` cho cảnh toàn thân trung tâm). Bộ dựng tự giải khoảng cách camera và độ dịch 3D chính xác trên mọi tỷ lệ (`9:16`, `16:9`, `1:1`) từ kích thước thật của thiết bị và góc nhìn FOV.
-2. **Đội hình nhiều thiết bị (`devices[]`, tối đa 4 máy/cảnh):** Mỗi phần tử trong `shot.devices[]` có `id`, `zIndex` (vẽ từ nhỏ đến lớn), `viewport` hoặc `framing`, `motion` (preset hoặc `keyframes` 3D), `screenSegment`, `blurKeyframes` và `opacityKeyframes` riêng. Dùng cho cảnh bung quạt 3 máy (Light + Dark mode), so sánh trước/sau hoặc máy phụ xếp lớp chiều sâu.
-3. **Đường cong độ mờ ống kính (`blurKeyframes`):** Thay thế độ mờ tĩnh một chiều bằng mảng `[{ timeSec, value, easing }]`. Có thể làm mờ khi máy lao vào khung (`12 -> 0` trong `0.25s`), kéo xóa phông DOF khi biểu đồ nổi lên (`0 -> 14`), và làm mờ thoát cảnh (`0 -> 16`) với biên bokeh mềm (`applyOpticalBlurRgba`).
+| Preset (`motion.preset`) | Bản chất chuyển động 3D | Phối cảnh & Tùy biến | Khi nào dùng |
+| :--- | :--- | :--- | :--- |
+| `hero_three_quarter` | Máy đứng giữa khung, xoay đằm 3/4 (`yaw: +24 -> +14`, `roll: +5 -> +2.5`, `pitch: -2`), `ease_in_out_sine` | `FOV 36`, chỉnh `yawStartDeg`/`yawEndDeg` hoặc `rollDeg < 0` để đảo chiều | Mở màn hoặc giới thiệu màn hình chính giàu khối 3D. |
+| `low_angle_pitch_reveal` | Khởi đầu cực gần đỉnh máy ở góc ngả sâu (`pitch: -58 -> -10`), camera lùi mượt 1 cung `ease_out_cubic` từ `0.132m` ra `0.285m` | `FOV: 44 -> 38`, phối cảnh hình thang sâu hun hút, kết thúc đứng uy nghiêm giữa khung | Chuyển nhịp từ cảnh mở sang tiết lộ toàn bộ màn hình tính năng chính. |
+| `diagonal_macro_glide` | Nghiêng chéo 3 trục đồng thời (`pitch: -48 -> -30`, `yaw: +28 -> +17`, `roll: +36 -> +32`), trượt chéo dọc thân máy theo 1 cung `ease_in_out_sine` | `FOV 42`, đặt `rollDeg < 0` để đảo hướng nghiêng; kết hợp `glassReflectionIntensity: 1.2-1.6` để quét vệt sáng kính studio | Cảnh cận cảnh nghệ thuật khoe độ dày cạnh titan, nút bấm và tương tác UI. |
 
-## Chuyển Cảnh `xfade`, Easing Lò Xo & Căn Nhịp
+### Hai Quy Tắc Chuyển Động Mượt Không Khựng
 
-- Hỗ trợ 7 kiểu `transitionIn.type`: `cut`, `crossfade`, `slide_up`, `slide_down`, `smooth_left`, `smooth_right`, `zoom_in` (độ dài khuyến nghị `0.22-0.35` giây).
-- Dùng `cut` sắc theo nhịp trống khi cắt vào cảnh **macro cận cảnh** hoặc thẻ số liệu đổi màu; dùng `slide_up` / `zoom_in` khi mở màn từ Hook đồ họa sang iPhone 3D.
-- Dùng `easing: "ease_out_back"` cho động tác bật vào giàu năng lượng và `ease_out_cubic` / `ease_in_out_sine` cho cảnh trôi êm.
-- Bật `beatSync: { bpm: 112-124 }` (hoặc `beatTimesSec`) để mốc cắt khớp nhịp trống. Mỗi kịch bản hỗ trợ tối đa `32` cảnh (`shots`), `64` lớp chữ/đồ họa (`overlays`) và `32` hiệu ứng âm thanh (`sfx`).
+1. **Một cung chuyển động liên tục hoặc `smooth_spline`:** Khi dùng `motion.keyframes[]` cho một cú lia máy liền mạch, chỉ dùng **2 keyframe đầu và cuối** với 1 đường easing (`ease_out_cubic` hoặc `ease_in_out_sine`). Nếu bắt buộc có `>= 3` điểm uốn lượn, dùng `easing: "smooth_spline"` (Catmull-Rom $C^1$) thay vì nối tiếp nhiều đoạn `ease_out_cubic` làm máy phanh dừng về `0` ở điểm giữa.
+2. **Dùng Hard Cut giữa các góc máy 3D:** Khi cắt từ `hero_three_quarter` sang `low_angle_pitch_reveal` rồi sang `diagonal_macro_glide`, dùng `transitionIn: { type: "cut" }` sạch theo nhịp nhạc. Không dùng `crossfade` kéo dài giữa hai góc máy 3D cùng một chiếc điện thoại vì sẽ tạo bóng ma nhân đôi thân máy.
+
+## 3. Nhịp Quảng Cáo Xen Kẽ 2D & Đa Thiết Bị
+
+Mỗi phần tử trong `shots[]` có thể chọn `kind: "device"` (mặc định) hoặc `kind: "graphic"` (thuần 2D, bỏ qua Bước 1 WASM = `0ms`):
+
+1. **Hook đồ họa (`kind: "graphic"`, 1.5-2.5s):** Nền sạch + chữ kinetic `word_stagger` / `blur_in` ở `slot: "center"` kèm từ khóa nhấn màu `*...*`.
+2. **Đội hình nhiều thiết bị (`devices[]`, tối đa 4 máy/cảnh):** Dùng `zIndex` và `viewport` riêng cho cảnh bung quạt 3 máy (Light + Dark mode) hoặc so sánh trước/sau.
+3. **Đường cong độ mờ ống kính (`blurKeyframes`):** Tạo hiệu ứng lao vào lấy nét (`14 -> 0` trong `0.35s`) hoặc xóa phông DOF (`0 -> 16`) phía sau thẻ `callout` / `donut_chart`.
+4. **Căn nhịp nhạc (`beatSync`):** Bật `beatSync: { bpm: 112-124 }` để mốc cắt khớp nhịp trống. Mỗi kịch bản hỗ trợ tối đa `32` cảnh, `64` lớp chữ/đồ họa và `32` hiệu ứng âm thanh (`sfx`).

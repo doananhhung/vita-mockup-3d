@@ -14,6 +14,7 @@ function applyScalarEasing(t: number, easing: EasingId): number {
     case "ease_out_quint":
       return 1 - Math.pow(1 - u, 5);
     case "ease_in_out_sine":
+    case "smooth_spline":
       return -(Math.cos(Math.PI * u) - 1) * 0.5;
     case "ease_out_back": {
       const c1 = 1.70158;

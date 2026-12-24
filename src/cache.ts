@@ -414,6 +414,18 @@ export class Pass1Cache {
     return `${cacheKey}:${frameIndex}`;
   }
 
+  /** Fast presence check without reading or inflating `.vp1c` payloads twice. */
+  async probe(cacheKey: string, frameIndex: number): Promise<"ram" | "disk" | null> {
+    if (this.ram.has(this.memKey(cacheKey, frameIndex))) return "ram";
+    if (this.maxDiskBytes <= 0) return null;
+    try {
+      const s = await stat(this.framePath(cacheKey, frameIndex));
+      return s.isFile() && s.size > 12 ? "disk" : null;
+    } catch {
+      return null;
+    }
+  }
+
   async get(
     cacheKey: string,
     frameIndex: number,
@@ -447,12 +459,22 @@ export class Pass1Cache {
   }
 
   async put(cacheKey: string, frameIndex: number, frame: CachedPass1Frame): Promise<void> {
+    await this.putAliases(cacheKey, [frameIndex], frame);
+  }
+
+  /** Compresses once and writes the same rendered Pass 1 frame to all identical-pose frame indices. */
+  async putAliases(cacheKey: string, frameIndices: number[], frame: CachedPass1Frame): Promise<void> {
+    if (frameIndices.length === 0) return;
     const encoded = serializeCompressedFrame(frame);
-    this.putRamEncoded(this.memKey(cacheKey, frameIndex), encoded);
+    for (const idx of frameIndices) {
+      this.putRamEncoded(this.memKey(cacheKey, idx), encoded);
+    }
     if (this.maxDiskBytes <= 0) return;
     const dir = path.join(this.diskDir, cacheKey);
     await mkdir(dir, { recursive: true });
-    await writeFile(this.framePath(cacheKey, frameIndex), encoded);
+    for (const idx of frameIndices) {
+      await writeFile(this.framePath(cacheKey, idx), encoded);
+    }
   }
 
   async enforceDiskBudget(preserveKey?: string): Promise<void> {

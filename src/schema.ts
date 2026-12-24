@@ -22,6 +22,7 @@ export const easingSchema = z.enum([
   "ease_out_quint",
   "ease_in_out_sine",
   "ease_out_back",
+  "smooth_spline",
 ]);
 export type EasingId = z.infer<typeof easingSchema>;
 
@@ -441,6 +442,9 @@ export const shotMotionPresetSchema = z.enum([
   "tilt_settle",
   "side_dock",
   "hero_outro",
+  "hero_three_quarter",
+  "low_angle_pitch_reveal",
+  "diagonal_macro_glide",
   "hero_reveal",
   "gentle_float",
   "turntable_360",
@@ -565,7 +569,7 @@ export const sceneConfigSchema = z.object({
       mode: "floating",
       opacity: 0.52,
     }),
-  glassReflectionIntensity: z.number().min(0).max(1).optional(),
+  glassReflectionIntensity: z.number().min(0).max(3).optional(),
   background: backgroundSchema.default({
     type: "linear_gradient",
     topRgb: [244, 246, 250],
@@ -623,7 +627,7 @@ export const deviceLayerSchema = z.object({
   }),
   lighting: lightingV2Schema.optional(),
   shadow: sceneConfigSchema.shape.shadow.optional(),
-  glassReflectionIntensity: z.number().min(0).max(1).optional(),
+  glassReflectionIntensity: z.number().min(0).max(3).optional(),
   screenSegment: screenSegmentSchema.optional(),
   focusRect: focusRectSchema.optional(),
   blurPx: z.number().min(0).max(40).default(0),
@@ -655,7 +659,7 @@ export const shotSchema = z
     shadow: sceneConfigSchema.shape.shadow.optional(),
     background: backgroundV2Schema.optional(),
     backgroundOrbs: z.array(ambientOrbSchema).max(6).optional(),
-    glassReflectionIntensity: z.number().min(0).max(1).optional(),
+    glassReflectionIntensity: z.number().min(0).max(3).optional(),
     screenSegment: screenSegmentSchema.optional(),
     focusRect: focusRectSchema.optional(),
     devices: z.array(deviceLayerSchema).min(1).max(4).optional(),
@@ -693,7 +697,7 @@ export const sceneConfigV2Schema = z
     fps: z.number().int().min(1).max(60).default(30),
     lighting: lightingV2Schema.default({ preset: "studio_dark" }),
     shadow: sceneConfigSchema.shape.shadow.default({ mode: "floating", opacity: 0.52 }),
-    glassReflectionIntensity: z.number().min(0).max(1).optional(),
+    glassReflectionIntensity: z.number().min(0).max(3).optional(),
     background: backgroundV2Schema.default({
       type: "linear_gradient",
       topRgb: [10, 14, 24],

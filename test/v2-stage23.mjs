@@ -332,6 +332,57 @@ async function testV231RegressionFixes() {
   });
   assert.equal(cliExit.code, 1);
   assert.ok(cliExit.out.includes('"blockedByCritique": true'));
+
+  // 5. Cinematography 3D presets + smooth_spline + vertical balance / LOW_BOTTOM_MARGIN guard
+  const cinemaScene = {
+    schemaVersion: "2.0",
+    resolution: { width: 360, height: 640 },
+    fps: 30,
+    shots: [
+      { id: "c1", kind: "device", durationSec: 1.0, motion: { preset: "hero_three_quarter" } },
+      { id: "c2", kind: "device", durationSec: 1.0, motion: { preset: "low_angle_pitch_reveal" } },
+      { id: "c3", kind: "device", durationSec: 1.0, glassReflectionIntensity: 1.5, motion: { preset: "diagonal_macro_glide" } },
+      {
+        id: "c4",
+        kind: "device",
+        durationSec: 1.0,
+        motion: {
+          preset: "keyframes",
+          keyframes: [
+            { timeSec: 0.0, easing: "linear", deviceRotationDeg: [-50, 0, 0], cameraPosition: [0, 0.05, 0.14], cameraTarget: [0, 0.04, 0], cameraFovDeg: 44 },
+            { timeSec: 0.5, easing: "smooth_spline", deviceRotationDeg: [-30, 0, 0], cameraPosition: [0, 0.025, 0.21], cameraTarget: [0, 0.02, 0], cameraFovDeg: 41 },
+            { timeSec: 1.0, easing: "smooth_spline", deviceRotationDeg: [-10, 0, 0], cameraPosition: [0, 0.0, 0.28], cameraTarget: [0, 0.0, 0], cameraFovDeg: 38 },
+          ],
+        },
+      },
+    ],
+  };
+  const cinemaTl = normalizeScene(cinemaScene);
+  assert.equal(cinemaTl.shots.length, 4);
+  assert.equal(cinemaTl.shots[2].glassReflectionIntensity, 1.5);
+
+  const balancedCrit = await critiqueScene({
+    scene: {
+      schemaVersion: "2.0",
+      resolution: { width: 1080, height: 1920 },
+      background: { type: "solid", rgb: [244, 247, 252] },
+      shots: [{ id: "bal", kind: "device", durationSec: 2.0, framing: "bottom_peek" }],
+      overlays: [{ id: "h", kind: "headline", slot: "top_safe", shotId: "bal", text: "Cân bằng", colorRgb: [15, 23, 42] }],
+    },
+    safeZone: "none",
+  });
+  assert.equal(balancedCrit.issues.some((i) => i.code === "LOW_BOTTOM_MARGIN"), false);
+
+  const lowMarginCrit = await critiqueScene({
+    scene: {
+      schemaVersion: "2.0",
+      resolution: { width: 1080, height: 1920 },
+      background: { type: "solid", rgb: [244, 247, 252] },
+      shots: [{ id: "low", kind: "device", durationSec: 2.0, viewport: { centerX: 0.5, centerY: 0.65, heightRatio: 0.72 } }],
+    },
+    safeZone: "none",
+  });
+  assert.ok(lowMarginCrit.issues.some((i) => i.code === "LOW_BOTTOM_MARGIN"), "Expected LOW_BOTTOM_MARGIN warning when phone hits bottom edge");
 }
 
 async function main() {

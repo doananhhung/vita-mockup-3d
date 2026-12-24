@@ -43,6 +43,12 @@ import {
   type OverlaySession,
 } from "./overlay.js";
 import type { WorkerShotGroup } from "./pass1-worker.js";
+import type {
+  Pass2WorkerError,
+  Pass2WorkerInitData,
+  Pass2WorkerMessage,
+  Pass2WorkerResult,
+} from "./pass2-worker.js";
 import { computeReferenceScale, resolveFocusZoomTarget, resolveFramingOffset, resolveViewportTransform } from "./presets.js";
 import {
   DEFAULT_DEVICE_ID,
@@ -83,8 +89,25 @@ interface WasmMockupSessionHandle {
   free(): void;
 }
 
+interface WasmVideoCompositorHandle {
+  update_screen(rgb: Uint8Array, width: number, height: number): void;
+  composite_frame(
+    metaJson: string,
+    bodyRgba: Uint8Array,
+    screenAlpha: Uint8Array,
+    glassSpec: Uint8Array,
+  ): Uint8Array;
+  free(): void;
+}
+
 interface WasmModuleBindings {
   MockupSession: new (glbBytes: Uint8Array, hdrBytes?: Uint8Array) => WasmMockupSessionHandle;
+  VideoCompositor?: new (
+    width: number,
+    height: number,
+    paramsJson: string,
+    bgRgb?: Uint8Array,
+  ) => WasmVideoCompositorHandle;
   composite_pass2_frame(
     metaJson: string,
     bodyRgba: Uint8Array,
@@ -272,6 +295,7 @@ function applyEasing(t: number, easing: SceneConfig["motion"]["easing"]): number
     case "ease_out_quint":
       return 1 - Math.pow(1 - u, 5);
     case "ease_in_out_sine":
+    case "smooth_spline":
       return -(Math.cos(Math.PI * u) - 1) / 2;
     case "ease_out_back": {
       const c1 = 1.70158;
@@ -335,23 +359,50 @@ export interface FramePosePayload {
   shadowScale?: number;
 }
 
+function catmullRom(p0: number, p1: number, p2: number, p3: number, t: number): number {
+  const t2 = t * t;
+  const t3 = t2 * t;
+  return (
+    0.5 *
+    (2 * p1 +
+      (-p0 + p2) * t +
+      (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 +
+      (-p0 + 3 * p1 - 3 * p2 + p3) * t3)
+  );
+}
+
+function catmullRom3(
+  p0: [number, number, number],
+  p1: [number, number, number],
+  p2: [number, number, number],
+  p3: [number, number, number],
+  t: number,
+): [number, number, number] {
+  return [
+    catmullRom(p0[0], p1[0], p2[0], p3[0], t),
+    catmullRom(p0[1], p1[1], p2[1], p3[1], t),
+    catmullRom(p0[2], p1[2], p2[2], p3[2], t),
+  ];
+}
+
 function findKeyframeSegment(
   sorted: MotionKeyframe[],
   timeSec: number,
-): { k0: MotionKeyframe; k1: MotionKeyframe; segT: number } {
+): { idx: number; k0: MotionKeyframe; k1: MotionKeyframe; rawT: number; segT: number } {
   const first = sorted[0]!;
   const last = sorted[sorted.length - 1]!;
-  if (timeSec <= first.timeSec) return { k0: first, k1: first, segT: 0 };
-  if (timeSec >= last.timeSec) return { k0: last, k1: last, segT: 1 };
+  if (timeSec <= first.timeSec) return { idx: 0, k0: first, k1: first, rawT: 0, segT: 0 };
+  if (timeSec >= last.timeSec) return { idx: Math.max(0, sorted.length - 2), k0: last, k1: last, rawT: 1, segT: 1 };
   for (let i = 0; i < sorted.length - 1; i++) {
     const a = sorted[i]!;
     const b = sorted[i + 1]!;
     if (timeSec >= a.timeSec && timeSec <= b.timeSec) {
       const span = Math.max(1e-6, b.timeSec - a.timeSec);
-      return { k0: a, k1: b, segT: applyEasing((timeSec - a.timeSec) / span, b.easing) };
+      const rawT = (timeSec - a.timeSec) / span;
+      return { idx: i, k0: a, k1: b, rawT, segT: applyEasing(rawT, b.easing) };
     }
   }
-  return { k0: last, k1: last, segT: 1 };
+  return { idx: Math.max(0, sorted.length - 2), k0: last, k1: last, rawT: 1, segT: 1 };
 }
 
 function evaluateKeyframesPose(
@@ -361,18 +412,33 @@ function evaluateKeyframesPose(
   shadowOffsetY?: number,
 ): FramePosePayload {
   const sorted = [...keyframes].sort((a, b) => a.timeSec - b.timeSec);
-  const { k0, k1, segT } = findKeyframeSegment(sorted, timeSec);
-  const devPos = lerp3(k0.devicePosition, k1.devicePosition, segT);
+  const { idx, k0, k1, rawT, segT } = findKeyframeSegment(sorted, timeSec);
+  const useSpline = sorted.length >= 3 && k1.easing === "smooth_spline";
+  const kPrev = sorted[Math.max(0, idx - 1)]!;
+  const kNext = sorted[Math.min(sorted.length - 1, idx + 2)]!;
+  const devPos = useSpline
+    ? catmullRom3(kPrev.devicePosition, k0.devicePosition, k1.devicePosition, kNext.devicePosition, rawT)
+    : lerp3(k0.devicePosition, k1.devicePosition, segT);
   const floatOffset = floatAmplitude !== 0 ? Math.sin(timeSec * Math.PI * 0.85) * floatAmplitude : 0;
   const posY = devPos[1] + floatOffset;
 
   return {
     devicePosition: [devPos[0], posY, devPos[2]],
-    deviceRotationDeg: lerp3(k0.deviceRotationDeg, k1.deviceRotationDeg, segT),
-    deviceScale: lerp(k0.deviceScale, k1.deviceScale, segT),
-    cameraPosition: lerp3(k0.cameraPosition, k1.cameraPosition, segT),
-    cameraTarget: lerp3(k0.cameraTarget, k1.cameraTarget, segT),
-    cameraFovDeg: lerp(k0.cameraFovDeg, k1.cameraFovDeg, segT),
+    deviceRotationDeg: useSpline
+      ? catmullRom3(kPrev.deviceRotationDeg, k0.deviceRotationDeg, k1.deviceRotationDeg, kNext.deviceRotationDeg, rawT)
+      : lerp3(k0.deviceRotationDeg, k1.deviceRotationDeg, segT),
+    deviceScale: useSpline
+      ? catmullRom(kPrev.deviceScale, k0.deviceScale, k1.deviceScale, kNext.deviceScale, rawT)
+      : lerp(k0.deviceScale, k1.deviceScale, segT),
+    cameraPosition: useSpline
+      ? catmullRom3(kPrev.cameraPosition, k0.cameraPosition, k1.cameraPosition, kNext.cameraPosition, rawT)
+      : lerp3(k0.cameraPosition, k1.cameraPosition, segT),
+    cameraTarget: useSpline
+      ? catmullRom3(kPrev.cameraTarget, k0.cameraTarget, k1.cameraTarget, kNext.cameraTarget, rawT)
+      : lerp3(k0.cameraTarget, k1.cameraTarget, segT),
+    cameraFovDeg: useSpline
+      ? catmullRom(kPrev.cameraFovDeg, k0.cameraFovDeg, k1.cameraFovDeg, kNext.cameraFovDeg, rawT)
+      : lerp(k0.cameraFovDeg, k1.cameraFovDeg, segT),
     shadowScale: Math.max(0.45, 1.0 - posY * 5.0),
     ...(shadowOffsetY !== undefined ? { shadowOffsetY } : {}),
   };
@@ -384,6 +450,7 @@ interface PoseAccumulator {
   scale: number;
   camPos: [number, number, number];
   camTarget: [number, number, number];
+  fovDeg: number;
 }
 
 function applyLegacyArchetypePose(
@@ -466,6 +533,49 @@ function applyRiseOrTiltMotion(
   return false;
 }
 
+function applyCinema3DMotion(
+  pose: PoseAccumulator,
+  device: ResolvedDeviceLayer,
+  tLinear: number,
+  deviceHeightMeters: number,
+): boolean {
+  const m = device.motion;
+  const hScale = Number.isFinite(deviceHeightMeters) && deviceHeightMeters > 0 ? deviceHeightMeters / 0.1599 : 1;
+  if (device.motionPreset === "hero_three_quarter") {
+    const s = applyEasing(tLinear, m.easing === "linear" ? "linear" : "ease_in_out_sine");
+    const yaw0 = m.yawStartDeg !== -22 ? m.yawStartDeg : 24;
+    const yaw1 = m.yawEndDeg !== 18 ? m.yawEndDeg : 14;
+    const rollSign = m.rollDeg < 0 ? -1 : 1;
+    pose.rot = [-2, lerp(yaw0, yaw1, s), lerp(5 * rollSign, 2.5 * rollSign, s)];
+    if (!device.viewport) {
+      pose.camPos = [0, 0, lerp(0.34, 0.328, s) * hScale];
+      pose.camTarget = [0, 0, 0];
+      pose.fovDeg = 36;
+    }
+    return true;
+  }
+  if (device.motionPreset === "low_angle_pitch_reveal") {
+    const s = applyEasing(tLinear, m.easing === "linear" ? "linear" : "ease_out_cubic");
+    pose.pos = [0, 0, 0];
+    pose.rot = [lerp(-58, -10, s), lerp(m.rollDeg < 0 ? -4 : 0, 0, s), 0];
+    pose.camPos = [0, lerp(0.056, 0.002, s) * hScale, lerp(0.132, 0.285, s) * hScale];
+    pose.camTarget = [0, lerp(0.048, 0.0, s) * hScale, 0];
+    pose.fovDeg = lerp(44, 38, s);
+    return true;
+  }
+  if (device.motionPreset === "diagonal_macro_glide") {
+    const s = applyEasing(tLinear, m.easing === "linear" ? "linear" : "ease_in_out_sine");
+    const dir = m.rollDeg < 0 ? -1 : 1;
+    pose.pos = [0, 0, 0];
+    pose.rot = [lerp(-48, -30, s), lerp(28 * dir, 17 * dir, s), lerp(36 * dir, 32 * dir, s)];
+    pose.camPos = [lerp(-0.012 * dir, 0.014 * dir, s) * hScale, lerp(0.018, -0.012, s) * hScale, lerp(0.168, 0.156, s) * hScale];
+    pose.camTarget = [lerp(-0.006 * dir, 0.012 * dir, s) * hScale, lerp(0.008, -0.016, s) * hScale, 0];
+    pose.fovDeg = 42;
+    return true;
+  }
+  return false;
+}
+
 function applyCommercialShotMotion(
   pose: PoseAccumulator,
   device: ResolvedDeviceLayer,
@@ -477,6 +587,7 @@ function applyCommercialShotMotion(
   deviceHeightMeters: number,
   screenSizeMeters?: { widthMeters: number; heightMeters: number },
 ): void {
+  if (applyCinema3DMotion(pose, device, tLinear, deviceHeightMeters)) return;
   const m = device.motion;
   const floatWave = Math.sin(tLinear * Math.PI * 2.0) * m.floatAmplitude;
   if (applyRiseOrTiltMotion(pose, device, tLinear, te, floatWave)) return;
@@ -573,11 +684,12 @@ export function computeDeviceFramePose(
     scale: 1.0,
     camPos: useViewport ? [0, 0, camZ] : [0, 0.045, camZ],
     camTarget: useViewport ? [...targetOffset] : [targetOffset[0], -0.008 + targetOffset[1], targetOffset[2]],
+    fovDeg: device.motion.cameraFovDeg,
   };
   applyCommercialShotMotion(pose, device, tLinear, te, deviceOffset, targetOffset, aspectRatio, deviceHeightMeters, screenSizeMeters);
   return {
     devicePosition: pose.pos, deviceRotationDeg: pose.rot, deviceScale: pose.scale,
-    cameraPosition: pose.camPos, cameraTarget: pose.camTarget, cameraFovDeg: device.motion.cameraFovDeg,
+    cameraPosition: pose.camPos, cameraTarget: pose.camTarget, cameraFovDeg: pose.fovDeg,
     shadowScale: Math.max(0.45, 1.0 - (pose.pos[1] - deviceOffset[1]) * 6.0),
     ...(device.shadow.offsetY !== undefined ? { shadowOffsetY: device.shadow.offsetY } : {}),
   };
@@ -1554,11 +1666,14 @@ async function renderAndStorePass1Task(
   cache: Pass1Cache,
   cacheKey: string,
   setupJson: string,
-  task: { frameIndex: number; poseJson: string },
+  task: { frameIndex: number; aliasFrames?: number[]; poseJson: string },
 ): Promise<void> {
   const handle = session.render_pass1_frame(setupJson, task.poseJson);
   try {
-    await cache.put(cacheKey, task.frameIndex, {
+    const targets = task.aliasFrames && task.aliasFrames.length > 0
+      ? [task.frameIndex, ...task.aliasFrames]
+      : [task.frameIndex];
+    await cache.putAliases(cacheKey, targets, {
       metaJson: handle.meta_json,
       bodyRgba: handle.body_rgba(),
       screenAlpha: handle.screen_alpha(),
@@ -1603,16 +1718,26 @@ async function collectDeviceMissingTasks(
   fps: number,
   aspect: number,
   meta: DeviceMeta,
-): Promise<{ tasks: Array<{ frameIndex: number; poseJson: string }>; ramHits: number; diskHits: number }> {
-  const tasks: Array<{ frameIndex: number; poseJson: string }> = [];
+): Promise<{ tasks: Array<{ frameIndex: number; aliasFrames?: number[]; poseJson: string }>; ramHits: number; diskHits: number }> {
+  const tasks: Array<{ frameIndex: number; aliasFrames?: number[]; poseJson: string }> = [];
+  const byPose = new Map<string, { frameIndex: number; aliasFrames?: number[]; poseJson: string }>();
   let ramHits = 0;
   let diskHits = 0;
   const screenDim = meta.screens[0] ? { widthMeters: meta.screens[0].widthMeters, heightMeters: meta.screens[0].heightMeters } : undefined;
   for (let lf = 0; lf < shot.frameCount; lf++) {
-    const existing = await cache.get(key, lf);
+    const existing = await cache.probe(key, lf);
     if (!existing) {
-      tasks.push({ frameIndex: lf, poseJson: JSON.stringify(computeDeviceFramePose(device, shot.frameCount, lf, fps, aspect, meta.dimensionsMeters.height, screenDim)) });
-    } else if (existing.source === "ram") {
+      const poseJson = JSON.stringify(computeDeviceFramePose(device, shot.frameCount, lf, fps, aspect, meta.dimensionsMeters.height, screenDim));
+      const dup = byPose.get(poseJson);
+      if (dup) {
+        if (!dup.aliasFrames) dup.aliasFrames = [];
+        dup.aliasFrames.push(lf);
+      } else {
+        const entry = { frameIndex: lf, poseJson };
+        byPose.set(poseJson, entry);
+        tasks.push(entry);
+      }
+    } else if (existing === "ram") {
       ramHits += 1;
     } else {
       diskHits += 1;
@@ -1712,6 +1837,7 @@ interface EncodeShotStep2Params {
   shot: ResolvedShot;
   deviceStep1Keys: string[];
   cache: Pass1Cache;
+  useMainThreadRamCache?: boolean;
   mediaInfoByPath: Map<string, MediaInfo>;
   modelAssetsById: Map<string, LoadedModelAssets>;
   runtime: RuntimeConfig;
@@ -1743,13 +1869,18 @@ interface DeviceStreamState {
   screenDecodeH: number;
   holdEndFrame: boolean;
   lastScreenFrame?: Buffer | undefined;
+  lastUploadedScreen?: Buffer | undefined;
   pass2ParamsJson: string;
+  compositor?: WasmVideoCompositorHandle | undefined;
 }
 
 function buildDeviceStreamStates(
   params: EncodeShotStep2Params,
   layered: boolean,
+  bgRgb?: Buffer,
+  createLocalCompositors = true,
 ): DeviceStreamState[] {
+  const { width, height } = params.timeline.resolution;
   return params.shot.devices.map((device, idx) => {
     const devMeta = params.modelAssetsById.get(device.deviceId)!.meta;
     const screenAspect = devMeta.screens[0]?.aspectRatio ?? 9 / 19.5;
@@ -1761,14 +1892,38 @@ function buildDeviceStreamStates(
       background: layered ? { type: "transparent" } : toRustBackground(params.shot.background),
       rgbaOutput: layered,
     });
+    const compositor = createLocalCompositors && params.wasm.VideoCompositor
+      ? new params.wasm.VideoCompositor(width, height, pass2ParamsJson, layered ? undefined : bgRgb)
+      : undefined;
     return {
       device,
       step1Key: params.deviceStep1Keys[idx]!,
       ...opened,
       holdEndFrame: device.screenSegment?.holdEndFrame !== false,
       pass2ParamsJson,
+      compositor,
     };
   });
+}
+
+function compositeDeviceViaState(
+  wasm: WasmModuleBindings,
+  state: DeviceStreamState,
+  frame: CachedPass1Frame,
+  bgRgb?: Buffer,
+): Uint8Array {
+  if (state.compositor) {
+    if (state.lastScreenFrame !== state.lastUploadedScreen) {
+      if (state.lastScreenFrame && state.screenDecodeW > 0 && state.screenDecodeH > 0) {
+        state.compositor.update_screen(state.lastScreenFrame, state.screenDecodeW, state.screenDecodeH);
+      } else {
+        state.compositor.update_screen(new Uint8Array(0), 0, 0);
+      }
+      state.lastUploadedScreen = state.lastScreenFrame;
+    }
+    return state.compositor.composite_frame(frame.metaJson, frame.bodyRgba, frame.screenAlpha, frame.glassSpec);
+  }
+  return compositePass2(wasm, frame, state.lastScreenFrame, state.screenDecodeW, state.screenDecodeH, bgRgb, state.pass2ParamsJson);
 }
 
 async function compositeLayeredShotFrame(params: {
@@ -1795,7 +1950,7 @@ async function compositeLayeredShotFrame(params: {
     st.lastScreenFrame = await advanceScreenFrame(st.decoder, st.lastScreenFrame, st.holdEndFrame);
     const opacity = computeEffectiveDeviceOpacity(st.device, params.localFrame, params.fps);
     if (opacity <= 1e-4) continue;
-    let devRgba = compositePass2(params.wasm, loaded.frame, st.lastScreenFrame, st.screenDecodeW, st.screenDecodeH, undefined, st.pass2ParamsJson);
+    let devRgba = compositeDeviceViaState(params.wasm, st, loaded.frame, undefined);
     const blurPx = computeEffectiveDeviceBlurPx(st.device, params.localFrame, params.fps, params.width, params.height);
     if (blurPx > 0.4) devRgba = applyOpticalBlurRgba(devRgba, params.width, params.height, blurPx);
     blendRgbaWithOpacityOverRgb24(frameRgb, devRgba, opacity);
@@ -1815,8 +1970,129 @@ async function compositeSingleFastShotFrame(
   if (!loaded) throw new Error(`Missing Step 1 cache entry for key=${state.step1Key} frame=${localFrame}`);
   const readMs = performance.now() - tRead;
   state.lastScreenFrame = await advanceScreenFrame(state.decoder, state.lastScreenFrame, state.holdEndFrame);
-  const frameRgb = compositePass2(wasm, loaded.frame, state.lastScreenFrame, state.screenDecodeW, state.screenDecodeH, bgRgb, state.pass2ParamsJson);
+  const frameRgb = compositeDeviceViaState(wasm, state, loaded.frame, bgRgb);
   return { frameRgb, readMs };
+}
+
+async function encodeSingleFastShotParallel(
+  params: EncodeShotStep2Params,
+  state: DeviceStreamState,
+  bgRgb?: Buffer,
+): Promise<{ readMs: number; compositeMs: number }> {
+  const { width, height } = params.timeline.resolution;
+  const totalFrames = params.shot.frameCount;
+  const poolSize = Math.max(2, Math.min(params.runtime.workerCount, 6, Math.floor(totalFrames / 2)));
+  const maxInFlight = poolSize * 2;
+  const workerScriptUrl = new URL("./pass2-worker.js", import.meta.url);
+  const initData: Pass2WorkerInitData = {
+    cacheDir: params.cache.directory,
+    width,
+    height,
+    paramsJson: state.pass2ParamsJson,
+    ...(bgRgb ? { bgRgb } : {}),
+  };
+  const workers: Worker[] = [];
+  const workerLastScreenId = new Array<number>(poolSize).fill(-2);
+  const readyFrames = new Map<number, Uint8Array>();
+  let totalReadMs = 0;
+  let inFlight = 0;
+  let workerErr: Error | null = null;
+  let wakeResolve: (() => void) | null = null;
+  const notify = (): void => {
+    const fn = wakeResolve;
+    wakeResolve = null;
+    if (fn) fn();
+  };
+  const waitWake = (): Promise<void> =>
+    new Promise((resolve) => {
+      wakeResolve = resolve;
+    });
+
+  const t0 = performance.now();
+  try {
+    for (let i = 0; i < poolSize; i++) {
+      const w = new Worker(workerScriptUrl, { workerData: initData });
+      w.on("message", (msg: Pass2WorkerResult | Pass2WorkerError) => {
+        inFlight -= 1;
+        if (!msg.ok) {
+          workerErr = new Error(msg.error);
+        } else {
+          totalReadMs += msg.readMs;
+          readyFrames.set(msg.localFrame, msg.frameRgb);
+        }
+        notify();
+      });
+      w.on("error", (err) => {
+        workerErr = err;
+        notify();
+      });
+      workers.push(w);
+    }
+
+    let nextDispatch = 0;
+    let nextWrite = 0;
+    let currentScreenId = -1;
+    let lastScreenRef: Buffer | undefined;
+
+    while (nextWrite < totalFrames) {
+      if (workerErr) throw workerErr;
+      while (nextDispatch < totalFrames && inFlight < maxInFlight) {
+        const nextFrame = await advanceScreenFrame(state.decoder, lastScreenRef, state.holdEndFrame);
+        if (nextFrame !== lastScreenRef) {
+          lastScreenRef = nextFrame;
+          currentScreenId += 1;
+        }
+        const wIdx = nextDispatch % poolSize;
+        const needScreen = workerLastScreenId[wIdx] !== currentScreenId;
+        workerLastScreenId[wIdx] = currentScreenId;
+        let pass1Frame: CachedPass1Frame | undefined;
+        if (params.useMainThreadRamCache) {
+          const loaded = await params.cache.get(state.step1Key, nextDispatch);
+          if (!loaded) throw new Error(`Missing Step 1 cache entry for key=${state.step1Key} frame=${nextDispatch}`);
+          pass1Frame = loaded.frame;
+        }
+        const msg: Pass2WorkerMessage = {
+          type: "frame",
+          localFrame: nextDispatch,
+          step1Key: state.step1Key,
+          ...(pass1Frame ? { pass1: pass1Frame } : {}),
+          screenId: currentScreenId,
+          ...(needScreen && lastScreenRef ? { screenRgb: lastScreenRef } : {}),
+          screenW: state.screenDecodeW,
+          screenH: state.screenDecodeH,
+        };
+        workers[wIdx]!.postMessage(msg);
+        inFlight += 1;
+        nextDispatch += 1;
+      }
+      while (readyFrames.has(nextWrite)) {
+        const frameRgb = readyFrames.get(nextWrite)!;
+        readyFrames.delete(nextWrite);
+        if (params.inlineStep3) await params.inlineStep3.pushShotFrame(params.shot.shotIndex, nextWrite, frameRgb);
+        else await params.encoder.writeFrame(frameRgb);
+        nextWrite += 1;
+      }
+      if (nextWrite < totalFrames && !readyFrames.has(nextWrite)) {
+        if (workerErr) throw workerErr;
+        if (inFlight >= maxInFlight || nextDispatch >= totalFrames) {
+          await waitWake();
+        }
+      }
+    }
+    // Disk reads run concurrently across the Pass 2 worker pool and overlap inside `compositeMs`.
+    void totalReadMs;
+    return { readMs: 0, compositeMs: performance.now() - t0 };
+  } finally {
+    const shutdownMsg: Pass2WorkerMessage = { type: "shutdown" };
+    for (const w of workers) {
+      try {
+        w.postMessage(shutdownMsg);
+      } catch {
+        // Ignore already-closed worker ports.
+      }
+    }
+    await Promise.all(workers.map((w) => w.terminate()));
+  }
 }
 
 async function encodeShotStep2Frames(params: EncodeShotStep2Params): Promise<{ readMs: number; compositeMs: number }> {
@@ -1826,13 +2102,22 @@ async function encodeShotStep2Frames(params: EncodeShotStep2Params): Promise<{ r
     : undefined;
   if (params.shot.kind === "graphic" || params.shot.devices.length === 0) return encodeGraphicShotFrames(params, bgRgb);
   const layered = shotNeedsLayeredComposite(params.shot);
-  const states = buildDeviceStreamStates(params, layered);
+  const useParallelPass2 =
+    !layered &&
+    Boolean(params.wasm.VideoCompositor) &&
+    params.runtime.workerCount > 1 &&
+    params.shot.frameCount >= 4 &&
+    params.runtime.maxCacheDiskBytes > 0;
+  const states = buildDeviceStreamStates(params, layered, bgRgb, !useParallelPass2);
   const staticBg = layered && !shotOrbsHaveDrift(params.shot)
     ? renderBackgroundFrameRgb24(params.shot.background, width, height, params.shot.backgroundOrbs, 0, bgRgb)
     : null;
   let readMs = 0;
   let compositeMs = 0;
   try {
+    if (useParallelPass2) {
+      return await encodeSingleFastShotParallel(params, states[0]!, bgRgb);
+    }
     for (let lf = 0; lf < params.shot.frameCount; lf++) {
       const tP2 = performance.now();
       const frameOut = layered
@@ -1845,6 +2130,7 @@ async function encodeShotStep2Frames(params: EncodeShotStep2Params): Promise<{ r
     }
   } finally {
     for (const st of states) {
+      st.compositor?.free();
       if (st.decoder) await st.decoder.close();
     }
   }
@@ -1856,6 +2142,7 @@ interface Step2PipelineParams {
   timeline: NormalizedTimeline;
   shotDeviceStep1Keys: string[][];
   cache: Pass1Cache;
+  useMainThreadRamCache?: boolean;
   step2Cache: Step2Cache;
   step2CacheKey?: string;
   mediaInfoByPath: Map<string, MediaInfo>;
@@ -1938,7 +2225,7 @@ async function runStep2EncodePipeline(
   let step3Applied = useInlineStep3;
   try {
     for (let sIdx = 0; sIdx < params.timeline.shots.length; sIdx++) {
-      const shotTiming = await encodeShotStep2Frames({ wasm: params.wasm, timeline: params.timeline, shot: params.timeline.shots[sIdx]!, deviceStep1Keys: params.shotDeviceStep1Keys[sIdx]!, cache: params.cache, mediaInfoByPath: params.mediaInfoByPath, modelAssetsById: params.modelAssetsById, runtime: params.runtime, encoder, ...(inlineStep3 ? { inlineStep3 } : {}) });
+      const shotTiming = await encodeShotStep2Frames({ wasm: params.wasm, timeline: params.timeline, shot: params.timeline.shots[sIdx]!, deviceStep1Keys: params.shotDeviceStep1Keys[sIdx]!, cache: params.cache, ...(params.useMainThreadRamCache ? { useMainThreadRamCache: true } : {}), mediaInfoByPath: params.mediaInfoByPath, modelAssetsById: params.modelAssetsById, runtime: params.runtime, encoder, ...(inlineStep3 ? { inlineStep3 } : {}) });
       extraPass1ReadMs += shotTiming.readMs;
       pass2AndEncodeMs += shotTiming.compositeMs;
     }
@@ -2063,7 +2350,7 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
   const wasm = loadWasmBindings();
   const step1Stats = await runStep1Phase({ wasm, timeline, shotDeviceStep1Keys, modelAssetsById, hdrMap, cache, effectiveCacheDir, runtime });
   const step2Timing = await runStep2EncodePipeline({
-    wasm, timeline, shotDeviceStep1Keys, cache, step2Cache, ...(step2CacheKey ? { step2CacheKey } : {}),
+    wasm, timeline, shotDeviceStep1Keys, cache, ...(options.cache ? { useMainThreadRamCache: true } : {}), step2Cache, ...(step2CacheKey ? { step2CacheKey } : {}),
     mediaInfoByPath: screenProbe.mediaInfoByPath, modelAssetsById,
     ...(screenProbe.audioSeg ? { audioSeg: screenProbe.audioSeg } : {}), outputPath: options.outputPath, runtime,
   });

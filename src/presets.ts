@@ -144,6 +144,9 @@ export type ShotMotionPresetId =
   | "tilt_settle"
   | "side_dock"
   | "hero_outro"
+  | "hero_three_quarter"
+  | "low_angle_pitch_reveal"
+  | "diagonal_macro_glide"
   | "hero_reveal"
   | "gentle_float"
   | "turntable_360"
@@ -405,6 +408,9 @@ export const SHOT_MOTION_PRESETS: readonly ShotMotionPresetId[] = [
   "tilt_settle",
   "side_dock",
   "hero_outro",
+  "hero_three_quarter",
+  "low_angle_pitch_reveal",
+  "diagonal_macro_glide",
   "hero_reveal",
   "gentle_float",
   "turntable_360",
@@ -500,7 +506,7 @@ export function resolveFramingViewport(
     case "right_third":
       return { centerX: isVertical ? 0.64 : 0.70, centerY: 0.5, heightRatio: isVertical ? 0.66 : 0.76 };
     case "bottom_peek":
-      return { centerX: 0.5, centerY: isVertical ? 0.62 : 0.66, heightRatio: isVertical ? 0.72 : 0.78 };
+      return { centerX: 0.5, centerY: isVertical ? 0.585 : 0.64, heightRatio: isVertical ? 0.61 : 0.74 };
     case "top_heavy":
       return { centerX: 0.5, centerY: isVertical ? 0.36 : 0.38, heightRatio: isVertical ? 0.68 : 0.76 };
   }
@@ -533,8 +539,8 @@ export function resolveFramingOffset(
       };
     case "bottom_peek":
       return isVertical
-        ? { deviceOffset: [0, -0.028 * hScale, 0], targetOffset: [0, 0.005 * hScale, 0] }
-        : { deviceOffset: [0, -0.042 * hScale, 0], targetOffset: [0, 0.008 * hScale, 0] };
+        ? { deviceOffset: [0, -0.020 * hScale, 0], targetOffset: [0, 0.004 * hScale, 0] }
+        : { deviceOffset: [0, -0.036 * hScale, 0], targetOffset: [0, 0.006 * hScale, 0] };
     case "top_heavy":
       return isVertical
         ? { deviceOffset: [0, 0.044 * hScale, 0], targetOffset: [0, -0.008 * hScale, 0] }

@@ -261,8 +261,8 @@ export function getSafeZoneRects(
 ): SafeZoneLayout {
   if (preset === "none") {
     const isVert = height > width * 1.2;
-    const topPad = isVert ? height * 0.08 : height * 0.065;
-    const bottomPad = isVert ? height * 0.09 : height * 0.065;
+    const topPad = isVert ? height * 0.06 : height * 0.06;
+    const bottomPad = isVert ? height * 0.08 : height * 0.065;
     const sidePad = width * 0.08;
     return {
       preset,
@@ -1439,7 +1439,7 @@ function layoutSlotStack(
   const measured = items.map((entry) => measureOverlayBlock(ctx, entry.overlay, entry.anim, slotBox.width, width, height, logoImages));
   const gapPx = Math.max(8, Math.round(22 * scale));
   const totalH = measured.reduce((acc, block) => acc + block.boxH, 0) + Math.max(0, measured.length - 1) * gapPx;
-  const topLift = layoutSafeZone === "none" ? 0.08 : 0.42;
+  const topLift = layoutSafeZone === "none" ? 0.04 : 0.14;
   let cursorY =
     slot === "bottom_safe"
       ? slotBox.y + Math.max(0, slotBox.height - totalH - Math.round(18 * scale))

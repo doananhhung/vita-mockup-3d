@@ -1,4 +1,4 @@
-# AGENT_GUIDE.md: Operating `vita-mockup-3d` v2.3.3 in Vita Dream Sandbox
+# AGENT_GUIDE.md: Operating `vita-mockup-3d` v2.4.0 in Vita Dream Sandbox
 
 Follow this playbook when building 3D device mockup commercials in a CPU-only sandbox (Node 20+, FFmpeg 5.1+, preinstalled `@napi-rs/canvas` via `NODE_PATH`, no GPU). Never patch files inside `node_modules/vita-mockup-3d`.
 
@@ -6,7 +6,7 @@ Follow this playbook when building 3D device mockup commercials in a CPU-only sa
 
 1. **Install locally (`EALLOWREMOTE` safe):**
    ```bash
-   curl -fsSL -o vita-mockup-3d.tgz https://github.com/doananhhung/vita-mockup-3d/releases/download/v2.3.3/vita-mockup-3d-2.3.3.tgz
+   curl -fsSL -o vita-mockup-3d.tgz https://github.com/doananhhung/vita-mockup-3d/releases/download/v2.4.0/vita-mockup-3d-2.4.0.tgz
    npm install --no-audit --no-fund ./vita-mockup-3d.tgz
    rm -f ./vita-mockup-3d.tgz
    ```
@@ -26,14 +26,14 @@ Caches default to `<cwd>/.cache/vita-mockup-3d` (override with `VITA_CACHE_DIR`)
 1. **Preflight & catalog check:** Run `npx vita-mockup-3d preflight` and `npx vita-mockup-3d devices` once per session to verify WASM SIMD, FFmpeg, `@napi-rs/canvas`, lighting/typography presets, and recipes.
 2. **Consult focused theory on demand:** Run `npx vita-mockup-3d guide <topic>` for only the area you are tuning (`workflow`, `lighting`, `camera-and-shots`, `color-and-background`, `typography`, `audio-and-music`, `recipes`).
 3. **Inspect source media:** Run `npx vita-mockup-3d inspect <clip.mp4>` to verify resolution, duration, VFR status, and audio tracks.
-4. **Author versioned scenes (`scene.v1.json`, `scene.v2.json`):** Never overwrite an approved scene config. Validate schema and aesthetics together:
+4. **Author versioned scenes (`scene.v1.json`, `scene.v2.json`):** Never overwrite an approved scene config. Keep `safeZone: "none"` by default (only pass `--safe-zone tiktok` when the user explicitly targets TikTok chrome). For vertical `9:16` shots with top headlines, use `viewport: { centerX: 0.5, centerY: 0.585, heightRatio: 0.61 }` so top and bottom margins stay balanced (`~11%` bottom clearance). Validate schema and aesthetics together:
    ```bash
-   npx vita-mockup-3d validate scene.v1.json --critique --safe-zone tiktok
+   npx vita-mockup-3d validate scene.v1.json --critique
    ```
    Fix every `error` issue using its `suggestedFix` before rendering.
-5. **Visual QA on 3x3 contact sheet:** Render all 3 steps (phone + screen/bg + typography) with platform guides:
+5. **Visual QA on 3x3 contact sheet:** Render all 3 steps (phone + screen/bg + typography):
    ```bash
-   npx vita-mockup-3d contact-sheet --scene scene.v1.json --out sheet.v1.png --safe-zone tiktok
+   npx vita-mockup-3d contact-sheet --scene scene.v1.json --out sheet.v1.png
    ```
 6. **Optional fast draft, then final MP4:** Pass `--draft` for quick motion review (`0.5x` resolution, `1x MSAA`, isolated from full-res cache), then render full resolution:
    ```bash
@@ -54,6 +54,7 @@ Instead of relying on rigid scene templates, combine these orthogonal primitives
 
 | Primitive | Field / Kind | When to Use |
 | :--- | :--- | :--- |
+| Cinematic 3D shots | `hero_three_quarter`, `low_angle_pitch_reveal`, `diagonal_macro_glide` | True 3-axis 3D studio angles with dynamic FOV (`36-44 deg`). Use hard `cut` between 3D angles (never ghosting `crossfade`), keep body lights low-key (`key: 1.5-1.9`, `envIntensity: 0.42-0.50`) and raise Pass-2 `glassReflectionIntensity` (`0.45-1.55`) for softbox glass sheen. Use 2-keyframe single arcs or `easing: "smooth_spline"` to avoid mid-shot velocity stalls. |
 | Graphic-only shot | `shot.kind: "graphic"` | Kinetic text hooks, color-flip stat cards, and brand endcards (`0ms` Step 1 cost). |
 | Viewport framing | `viewport: { centerX, centerY, heightRatio }` | Aspect-ratio-exact 3D placement without manual meter math (e.g. `heightRatio: 0.72-0.80`). |
 | Multi-device layers | `shot.devices[]` (1-4 devices) | 3-iPhone fan-out trios (Light + Dark mode), before/after comparisons, depth layering via `zIndex`. |

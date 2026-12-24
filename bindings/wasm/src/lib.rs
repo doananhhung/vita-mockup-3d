@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
-use vita_mockup_core::pass2::composite_pass2_with_bg;
+use vita_mockup_core::pass2::{
+    build_background_buffer, composite_pass2_from_bg_cache, composite_pass2_with_bg,
+};
 use vita_mockup_core::{
     BackgroundSpec, Camera, Environment, EnvironmentMap, Geometry, Light, Material, MaterialMode,
     Model, Node, NodeId, Pass1Config, Pass1Frame, Pass2Config, Rgb, Scene, ScreenProjection,
@@ -424,6 +426,93 @@ pub fn composite_pass2_frame(
         None,
         params_json,
     )
+}
+
+/// Stateful Pass 2 compositor caching the pre-rendered static background buffer, reusable
+/// output buffer, and incremental screen Texture across frames of a shot.
+#[wasm_bindgen]
+pub struct VideoCompositor {
+    cfg: Pass2Config,
+    rgba_output: bool,
+    is_transparent_bg: bool,
+    bg_cache: Vec<u8>,
+    out_buf: Vec<u8>,
+    screen_tex: Option<Texture>,
+}
+
+#[wasm_bindgen]
+impl VideoCompositor {
+    #[wasm_bindgen(constructor)]
+    pub fn new(
+        width: u32,
+        height: u32,
+        params_json: &str,
+        bg_rgb: Option<Vec<u8>>,
+    ) -> Result<VideoCompositor, JsValue> {
+        let params: Pass2ParamsDto = serde_json::from_str(params_json)
+            .map_err(|e| JsValue::from_str(&format!("Invalid Pass 2 params JSON: {e}")))?;
+        let bg_cache = build_background_buffer(
+            width as usize,
+            height as usize,
+            &params.background,
+            bg_rgb.as_deref(),
+            params.rgba_output,
+        )
+        .map_err(|e| JsValue::from_str(&e))?;
+        let is_transparent_bg = matches!(params.background, BackgroundSpec::Transparent);
+        Ok(Self {
+            cfg: Pass2Config {
+                aniso_max_taps: params.aniso_max_taps,
+                glass_reflection_intensity: params.glass_reflection_intensity,
+            },
+            rgba_output: params.rgba_output,
+            is_transparent_bg,
+            out_buf: vec![0u8; bg_cache.len()],
+            bg_cache,
+            screen_tex: None,
+        })
+    }
+
+    /// Updates the screen texture in place (reusing mipmap allocations when dimensions match).
+    pub fn update_screen(&mut self, rgb: &[u8], width: u32, height: u32) -> Result<(), JsValue> {
+        if rgb.is_empty() || width == 0 || height == 0 {
+            self.screen_tex = None;
+            return Ok(());
+        }
+        if let Some(tex) = &mut self.screen_tex
+            && tex.width == width
+            && tex.height == height
+        {
+            tex.update_rgb_rows(0, rgb);
+            return Ok(());
+        }
+        self.screen_tex = Some(Texture::from_rgb8_with_max_levels(width, height, rgb, true, 5));
+        Ok(())
+    }
+
+    /// Composites one Pass 1 frame using the cached background and current screen texture.
+    pub fn composite_frame(
+        &mut self,
+        meta_json: &str,
+        body_rgba: &[u8],
+        screen_alpha: &[u8],
+        glass_spec: &[u8],
+    ) -> Result<Vec<u8>, JsValue> {
+        let meta: Pass1MetaIn = serde_json::from_str(meta_json)
+            .map_err(|e| JsValue::from_str(&format!("Invalid Pass 1 meta JSON: {e}")))?;
+        let pass1 = build_pass1_frame(meta, body_rgba, screen_alpha, glass_spec);
+        composite_pass2_from_bg_cache(
+            &mut self.out_buf,
+            &self.bg_cache,
+            &pass1,
+            self.screen_tex.as_ref(),
+            &self.cfg,
+            self.rgba_output,
+            self.is_transparent_bg,
+        )
+        .map_err(|e| JsValue::from_str(&e))?;
+        Ok(self.out_buf.clone())
+    }
 }
 
 /// Extended Pass 2 compositor accepting an optional pre-scaled RGB24 background image

@@ -1,6 +1,6 @@
 {
   "name": "vita-mockup-3d",
-  "version": "2.3.3",
+  "version": "2.4.0",
   "description": "CPU-only 3-step 3D device mockup commercial renderer (WASM SIMD + Canvas typography + 3-track FFmpeg audio + aesthetic critique) for Vita Dream Sandbox",
   "type": "module",
   "main": "./dist/index.js",

@@ -9,7 +9,7 @@ export interface WorkerShotGroup {
   hdrPath: string;
   cacheKey: string;
   setupJson: string;
-  tasks: Array<{ frameIndex: number; poseJson: string }>;
+  tasks: Array<{ frameIndex: number; aliasFrames?: number[]; poseJson: string }>;
 }
 
 interface WorkerInitData {
@@ -68,7 +68,10 @@ async function processShotGroup(
   for (const task of group.tasks) {
     const handle = session.render_pass1_frame(group.setupJson, task.poseJson);
     try {
-      await diskCache.put(group.cacheKey, task.frameIndex, {
+      const targets = task.aliasFrames && task.aliasFrames.length > 0
+        ? [task.frameIndex, ...task.aliasFrames]
+        : [task.frameIndex];
+      await diskCache.putAliases(group.cacheKey, targets, {
         metaJson: handle.meta_json,
         bodyRgba: handle.body_rgba(),
         screenAlpha: handle.screen_alpha(),

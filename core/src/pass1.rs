@@ -7,7 +7,7 @@
 use glam::{Mat3, Mat4, Vec2, Vec3, Vec4};
 use serde::{Deserialize, Serialize};
 
-use crate::render::{post, prepare, raster, shade::ShadeContext, shadow::ShadowMap};
+use crate::render::{prepare, raster, shade::ShadeContext, shadow::ShadowMap};
 use crate::{Background, Camera, NodeId, Rgb, Scene, ToneMapping};
 
 /// Maximum linear HDR radiance represented in `glass_spec` RGB8 (`255 -> GLASS_SPEC_MAX`).
@@ -112,7 +112,36 @@ pub fn apply_material_mode(scene: &mut Scene, mode: MaterialMode) -> Option<Node
             mesh.material.screen_id = Some(0);
             continue;
         }
-        if matches!(mode, MaterialMode::Clay) {
+        if matches!(mode, MaterialMode::Realistic) {
+            if mat_name == "cutout_pill_nocolor" || mat_name == "ujsvqbwrmnqdwpx_nocolor" {
+                // Unify Dynamic Island pill + internal sensor cutouts into one seamless obsidian glass block
+                mesh.material.color = Rgb::hex(0x020203);
+                mesh.material.metalness = 0.0;
+                mesh.material.roughness = 0.045;
+                mesh.material.clearcoat = 0.0;
+                mesh.material.env_intensity = 0.12;
+                mesh.material.map = None;
+                mesh.material.metal_rough_map = None;
+            } else if mat_name == "xnrofrcqoxxhvzt_nocolor" {
+                // Darken translucent front camera lens cover so it reads as deep sapphire glass, not bright white
+                mesh.material.color = Rgb::hex(0x0a1020);
+                mesh.material.opacity = 0.08;
+                mesh.material.roughness = 0.045;
+                mesh.material.env_intensity = 0.15;
+            } else if mat_name == "front_gasket_nocolor" {
+                // Prevent high-roughness (0.65) bezel gasket from washing out grey/white under studio lights
+                mesh.material.color = Rgb::hex(0x030305);
+                mesh.material.metalness = 0.0;
+                mesh.material.roughness = 0.10;
+                mesh.material.env_intensity = 0.25;
+            } else if mat_name == "frame_titanium_colorable" {
+                // Keep Black Titanium deep black while letting edges catch crisp metallic rim highlights
+                mesh.material.color = Rgb::linear(0.52, 0.52, 0.56);
+                mesh.material.metalness = 0.78;
+                mesh.material.roughness = 0.55;
+                mesh.material.env_intensity = 0.55;
+            }
+        } else if matches!(mode, MaterialMode::Clay) {
             let clay_base = Rgb::hex(0xe8e4de);
             if mat_name.ends_with("_colorable") {
                 mesh.material.color = clay_base;
@@ -183,7 +212,10 @@ pub fn render_pass1(
         clip_plane: None,
     };
 
-    let (opaque, blended_tris) = prepare::setup_triangles(&mut world, &viewport, |_| true);
+    let (mut opaque, blended_tris) = prepare::setup_triangles(&mut world, &viewport, |_| true);
+    // Sort opaque triangles front-to-back (smallest view_depth first) so Pass 1 Hi-Z tile
+    // culling rejects occluded internal/rear chassis geometry immediately.
+    opaque.sort_unstable_by(|a, b| a.depth.total_cmp(&b.depth));
     let mut blended: Vec<raster::Blended> =
         blended_tris.iter().map(raster::Blended::Tri).collect();
     blended.sort_by(|a, b| b.depth().total_cmp(&a.depth()));
@@ -200,36 +232,48 @@ pub fn render_pass1(
             inverse_view_proj: view_proj.inverse(),
             multisample: config.msaa_samples >= 4,
         },
-        config.tile_size,
+        config,
     );
 
-    let full_body_rgba = post::encode(
-        &raster_out.body_hdr,
-        width,
-        height,
-        config.exposure,
-        config.tone_mapping,
-    );
+    // Restrict tight bbox scan to the union of projected triangle bounds (skips empty sky/margins).
+    let (mut scan_x0, mut scan_y0, mut scan_x1, mut scan_y1) = (width, height, 0usize, 0usize);
+    for t in &opaque {
+        scan_x0 = scan_x0.min(t.bounds.x0);
+        scan_y0 = scan_y0.min(t.bounds.y0);
+        scan_x1 = scan_x1.max(t.bounds.x1);
+        scan_y1 = scan_y1.max(t.bounds.y1);
+    }
+    for t in &blended_tris {
+        scan_x0 = scan_x0.min(t.bounds.x0);
+        scan_y0 = scan_y0.min(t.bounds.y0);
+        scan_x1 = scan_x1.max(t.bounds.x1);
+        scan_y1 = scan_y1.max(t.bounds.y1);
+    }
+    let scan_x1 = scan_x1.min(width);
+    let scan_y1 = scan_y1.min(height);
 
     // Compute tight bounding boxes for full Pass 1 content and for SCREEN_0 specifically.
     let (mut min_x, mut min_y, mut max_x, mut max_y) = (width, height, 0usize, 0usize);
     let (mut s_min_x, mut s_min_y, mut s_max_x, mut s_max_y) = (width, height, 0usize, 0usize);
-    for y in 0..height {
-        for x in 0..width {
-            let idx = y * width + x;
-            let ba = full_body_rgba[idx * 4 + 3];
-            let sa = raster_out.screen_alpha[idx];
-            if ba > 0 || sa > 0 {
-                min_x = min_x.min(x);
-                min_y = min_y.min(y);
-                max_x = max_x.max(x + 1);
-                max_y = max_y.max(y + 1);
-            }
-            if sa > 0 {
-                s_min_x = s_min_x.min(x);
-                s_min_y = s_min_y.min(y);
-                s_max_x = s_max_x.max(x + 1);
-                s_max_y = s_max_y.max(y + 1);
+    if scan_x0 < scan_x1 && scan_y0 < scan_y1 {
+        for y in scan_y0..scan_y1 {
+            let row = y * width;
+            for x in scan_x0..scan_x1 {
+                let idx = row + x;
+                let ba = raster_out.body_rgba[idx][3];
+                let sa = raster_out.screen_alpha[idx];
+                if ba > 0 || sa > 0 {
+                    min_x = min_x.min(x);
+                    min_y = min_y.min(y);
+                    max_x = max_x.max(x + 1);
+                    max_y = max_y.max(y + 1);
+                }
+                if sa > 0 {
+                    s_min_x = s_min_x.min(x);
+                    s_min_y = s_min_y.min(y);
+                    s_max_x = s_max_x.max(x + 1);
+                    s_max_y = s_max_y.max(y + 1);
+                }
             }
         }
     }
@@ -256,24 +300,22 @@ pub fn render_pass1(
         Bbox::default()
     };
 
-    // Pack tight bbox buffers.
+    // Pack tight bbox buffers directly from compact quantized tile outputs.
     let bw = bbox.w as usize;
     let bh = bbox.h as usize;
     let mut body_rgba = Vec::with_capacity(bw * bh * 4);
     let mut screen_alpha = Vec::with_capacity(bw * bh);
     let mut glass_spec = Vec::with_capacity(bw * bh * 3);
-    let inv_spec_max = 255.0 / GLASS_SPEC_MAX;
 
     for y in bbox.y as usize..(bbox.y + bbox.h) as usize {
-        for x in bbox.x as usize..(bbox.x + bbox.w) as usize {
-            let idx = y * width + x;
-            let p4 = idx * 4;
-            body_rgba.extend_from_slice(&full_body_rgba[p4..p4 + 4]);
-            screen_alpha.push(raster_out.screen_alpha[idx]);
-            let sp = raster_out.glass_spec[idx];
-            glass_spec.push((sp.x * inv_spec_max).clamp(0.0, 255.0).round() as u8);
-            glass_spec.push((sp.y * inv_spec_max).clamp(0.0, 255.0).round() as u8);
-            glass_spec.push((sp.z * inv_spec_max).clamp(0.0, 255.0).round() as u8);
+        let row_start = y * width + bbox.x as usize;
+        let row_end = row_start + bw;
+        for px in &raster_out.body_rgba[row_start..row_end] {
+            body_rgba.extend_from_slice(px);
+        }
+        screen_alpha.extend_from_slice(&raster_out.screen_alpha[row_start..row_end]);
+        for sp in &raster_out.glass_spec[row_start..row_end] {
+            glass_spec.extend_from_slice(sp);
         }
     }
 
