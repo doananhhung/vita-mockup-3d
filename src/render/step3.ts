@@ -126,9 +126,10 @@ function buildStep3FullArgs(params: {
   const filters: string[] = [...trans.filterParts];
   let finalVideoLabel = trans.videoOutLabel;
   if (params.hasOverlays) {
-    // Text is blended in RGB, and the result goes back to BT.709 like the Step 2 video.
+    // Text is blended in RGB, and the result goes back to BT.709 like the Step 2 video. Without accurate
+    // rounding, FFmpeg's fast path on ARM darkens the picture.
     filters.push(
-      `${finalVideoLabel}scale=in_color_matrix=bt709:in_range=tv,format=gbrp[v_rgb]`,
+      `${finalVideoLabel}scale=in_color_matrix=bt709:in_range=tv:flags=accurate_rnd+full_chroma_int,format=gbrp[v_rgb]`,
       `[v_rgb][1:v]overlay=0:0:shortest=1:format=gbrp,${BT709_FILTER}[v_out]`,
     );
   } else {
