@@ -574,6 +574,9 @@ function audioFilter(track: AudioTrack): string {
   );
 }
 
+/** Longest the encoder may take to accept a frame, or to finish, before the render is abandoned. */
+const ENCODER_STALL_MS = 120_000;
+
 /**
  * Opens an FFmpeg H.264 encode pipe (`yuv420p`, `+faststart`) accepting raw RGB24 frames
  * and optionally muxing the clip's audio (AAC), cut and padded to the video's exact length.
@@ -586,6 +589,8 @@ export function openVideoEncodePipe(options: {
   crf: number;
   preset: string;
   audio?: AudioTrack;
+  /** Overrides `ENCODER_STALL_MS`. */
+  stallMs?: number;
 }): VideoEncoderPipe {
   const args: string[] = [
     "-y",
@@ -638,22 +643,38 @@ export function openVideoEncodePipe(options: {
   void sink.exited.then(notify);
 
   const stopped = (): boolean => sink.hasExited() || sink.inputBroken() || stdin.destroyed;
+  const stallMs = options.stallMs ?? ENCODER_STALL_MS;
+  /** A live FFmpeg can stop making progress; without a limit the render would never settle. */
+  const unlessStalled = async (progress: Promise<void>): Promise<void> => {
+    let timer: NodeJS.Timeout | undefined;
+    const stalled = new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => resolve(true), stallMs);
+    });
+    const timedOut = await Promise.race([progress.then(() => false), stalled]);
+    clearTimeout(timer);
+    if (timedOut) {
+      await sink.abort();
+      throw new Error(`FFmpeg encode failed (no progress for ${stallMs / 1000} s, so it was stopped)`);
+    }
+  };
 
   return {
     async writeFrame(rgb24: Uint8Array): Promise<void> {
       if (stopped()) throw await sink.failure("encode");
       if (!stdin.write(rgb24) && !stopped()) {
         // "drain" never fires once FFmpeg is gone, so also wake on exit and pipe errors.
-        await new Promise<void>((resolve) => {
-          wake = resolve;
-        });
+        await unlessStalled(
+          new Promise<void>((resolve) => {
+            wake = resolve;
+          }),
+        );
         wake = null;
       }
       if (stopped()) throw await sink.failure("encode");
     },
     async finish(): Promise<void> {
       if (!stopped()) stdin.end();
-      await sink.exited;
+      await unlessStalled(sink.exited);
       if (sink.proc.exitCode !== 0) throw await sink.failure("encode");
     },
     abort: sink.abort,

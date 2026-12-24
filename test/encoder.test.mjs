@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import path from "node:path";
-import { freshDir, frontalScene, makeClip, renderInChild } from "./helpers.mjs";
+import { openVideoEncodePipe } from "../dist/media.js";
+import { ffmpegChildren, freshDir, frontalScene, makeClip, renderInChild } from "./helpers.mjs";
 
 const dir = freshDir("encoder");
 const cacheDir = path.join(dir, "cache");
@@ -58,6 +59,18 @@ test("a failing still-image encode rejects with FFmpeg's message", async () => {
   assert.equal(report.ok, false);
   assert.match(report.message, /FFmpeg PNG encode failed/);
   assert.deepEqual(report.ffmpegChildren, []);
+});
+
+test("an encoder that stops making progress is killed and reported", async () => {
+  // No FFmpeg can start and finish within 1 ms, which stands in for one that never finishes.
+  const encoder = openVideoEncodePipe({
+    outputPath: out("stalled.mp4"), width: 64, height: 64, fps: 10, crf: 20, preset: "veryfast", stallMs: 1,
+  });
+  await assert.rejects(async () => {
+    await encoder.writeFrame(new Uint8Array(64 * 64 * 3));
+    await encoder.finish();
+  }, /FFmpeg encode failed \(no progress for 0\.001 s/);
+  assert.deepEqual(ffmpegChildren(), []);
 });
 
 test("odd video dimensions fail before rendering, naming the field", async () => {
