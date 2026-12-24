@@ -23,12 +23,12 @@ const clip = readFileSync(file("clip.ts"));
 
 /** Serves the clip whole `complete` times, then only its first half and keeps the connection open. */
 const servers = [];
-async function stallingServer(complete, sent = clip.length >> 1) {
+async function stallingServer(complete, { body = clip, sent = body.length >> 1 } = {}) {
   let requests = 0;
   const server = createServer((_request, response) => {
     response.writeHead(200, { "content-type": "video/mp2t" });
-    if (++requests <= complete) response.end(clip);
-    else if (sent) response.write(clip.subarray(0, sent));
+    if (++requests <= complete) response.end(body);
+    else if (sent) response.write(body.subarray(0, sent));
   });
   servers.push(server);
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -52,7 +52,7 @@ const withLimits = async (limits, work) => {
 };
 
 test("ffprobe that gets no answer is stopped", { timeout: 30000 }, async () => {
-  const url = await stallingServer(0, 0);
+  const url = await stallingServer(0, { sent: 0 });
   await withLimits({ probeMs: 1000 }, () => assert.rejects(inspectMedia(url), /ffprobe gave no answer within 1 s/));
 });
 
@@ -102,4 +102,12 @@ test("a slow encode that keeps working outlasts the limit", { timeout: 120000 },
   const flushMs = performance.now() - flushStart;
   assert.ok(flushMs > stallMs, `the flush took ${flushMs} ms, which does not test the ${stallMs} ms limit`);
   assert.ok(statSync(file("slow.mp4")).size > 100000);
+});
+
+test("an audio scan from an input that stops delivering is stopped", { timeout: 30000 }, async () => {
+  ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=160x320:r=25:d=8", "-f", "lavfi", "-i", "sine=d=8", "-c:v", "libvpx",
+    "-c:a", "libopus", "-live", "1", file("live.webm")]);
+  // The probe and the frame list get the whole file; the scan for the end of the sound does not.
+  const source = await resolveMediaSource(await stallingServer(2, { body: readFileSync(file("live.webm")) }));
+  await withLimits({ stallMs: 1500 }, () => assert.rejects(probeClip(source), /cannot be read \(ffprobe no progress/));
 });

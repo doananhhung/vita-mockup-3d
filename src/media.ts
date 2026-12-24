@@ -267,26 +267,19 @@ interface FrameStamp {
 }
 
 /**
- * The time of every frame FFmpeg decodes, in the order the screen decoder numbers them. Container
- * packet lists are not used: a packet that yields no picture would shift every later frame.
+ * Runs a command that prints a listing, and stops it when it stops printing. Resolves with why it
+ * failed, or `null`.
  */
-async function readFrameStamps({ name, input }: MediaSource): Promise<FrameStamp[]> {
-  const proc = spawn(
-    "ffmpeg",
-    [
-      "-v", "error", "-nostdin", "-noautorotate", "-copyts", "-i", input,
-      "-map", "0:v:0", "-an", "-sn", "-dn",
-      // Tiny frames keep the checksum, which is not used, cheap. Microseconds keep the times exact.
-      "-vf", "settb=AVTB,scale=16:16:flags=neighbor",
-      "-fps_mode", "passthrough", "-enc_time_base", "1:1000000", "-flush_packets", "1", "-f", "framecrc", "pipe:1",
-    ],
-    { stdio: ["ignore", "pipe", "pipe"] },
-  );
-  let listing = "";
+async function runListing(
+  command: "ffmpeg" | "ffprobe",
+  args: string[],
+  onText: (chunk: string) => void,
+): Promise<string | null> {
+  const proc = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"] });
   let stderr = "";
   let progressedAt = 0;
   proc.stdout.setEncoding("utf8").on("data", (chunk: string) => {
-    listing += chunk;
+    onText(chunk);
     progressedAt = performance.now();
   });
   proc.stderr.on("data", (chunk: Buffer) => (stderr = (stderr + chunk.toString("utf8")).slice(-STDERR_TAIL_CHARS)));
@@ -305,8 +298,53 @@ async function readFrameStamps({ name, input }: MediaSource): Promise<FrameStamp
   if (await stalls(closed, () => progressedAt, limitMs)) {
     proc.kill("SIGKILL");
     await closed;
-    failure = noProgress(limitMs);
+    return noProgress(limitMs);
   }
+  return failure;
+}
+
+/**
+ * Time the last audio packet ends, on the input's clock. Matroska and live-written WebM store no
+ * duration for the stream, and the container's is either absent or an end time.
+ */
+async function readAudioEnd({ name, input }: MediaSource): Promise<number> {
+  let rest = "";
+  let end = Number.NEGATIVE_INFINITY;
+  const failure = await runListing(
+    "ffprobe",
+    ["-v", "error", "-select_streams", "a:0", "-show_entries", "packet=pts_time,duration_time", "-of", "csv=p=0", input],
+    (chunk) => {
+      const lines = (rest + chunk).split("\n");
+      rest = lines.pop()!;
+      for (const line of lines) {
+        const [time, duration] = line.split(",");
+        // A packet without a time (`N/A`) compares false and is skipped.
+        const packetEnd = Number(time) + (Number(duration) || 0);
+        if (packetEnd > end) end = packetEnd;
+      }
+    },
+  );
+  if (failure) throw new Error(`screenClip.path: "${name}" cannot be read (ffprobe ${failure})`);
+  return end;
+}
+
+/**
+ * The time of every frame FFmpeg decodes, in the order the screen decoder numbers them. Container
+ * packet lists are not used: a packet that yields no picture would shift every later frame.
+ */
+async function readFrameStamps({ name, input }: MediaSource): Promise<FrameStamp[]> {
+  let listing = "";
+  const failure = await runListing(
+    "ffmpeg",
+    [
+      "-v", "error", "-nostdin", "-noautorotate", "-copyts", "-i", input,
+      "-map", "0:v:0", "-an", "-sn", "-dn",
+      // Tiny frames keep the checksum, which is not used, cheap. Microseconds keep the times exact.
+      "-vf", "settb=AVTB,scale=16:16:flags=neighbor",
+      "-fps_mode", "passthrough", "-enc_time_base", "1:1000000", "-flush_packets", "1", "-f", "framecrc", "pipe:1",
+    ],
+    (chunk) => (listing += chunk),
+  );
   if (failure) throw new Error(`screenClip.path: "${name}" cannot be decoded (FFmpeg ${failure})`);
 
   const tb = /^#tb 0: (\d+)\/(\d+)/m.exec(listing);
@@ -324,7 +362,7 @@ async function readFrameStamps({ name, input }: MediaSource): Promise<FrameStamp
 /** Everything the renderer needs to know about a screen recording. */
 export async function probeClip(source: MediaSource): Promise<ClipProbe> {
   const filePath = source.name;
-  const { info, video, audio, format, imageFile } = await probeStreams(source);
+  const { info, video, audio, imageFile } = await probeStreams(source);
   if (info.rotationDeg % 90 !== 0) {
     throw new Error(
       `screenClip.path: "${filePath}" has a display rotation of ${info.rotationDeg} degrees; re-encode it at 0, 90, 180 or 270.`,
@@ -349,9 +387,12 @@ export async function probeClip(source: MediaSource): Promise<ClipProbe> {
 
   const endSec = frameTimesSec[frameTimesSec.length - 1]! + lastDuration;
   // Sound can carry on over the last frame, for example speech over a screen that stopped changing.
-  const endOf = (stream: { start_time?: string | undefined; duration?: string | undefined } | undefined): number =>
-    (Number(stream?.start_time) || 0) + (Number(stream?.duration) || Number.NEGATIVE_INFINITY) - firstTime;
-  const mediaEndSec = audio ? Math.max(endSec, endOf(audio), endOf(format)) : endSec;
+  let mediaEndSec = endSec;
+  if (audio) {
+    const stored = (Number(audio.start_time) || 0) + Number(audio.duration);
+    const audioEnd = Number.isFinite(stored) ? stored : await readAudioEnd(source);
+    mediaEndSec = Math.max(endSec, audioEnd - firstTime);
+  }
 
   // Screen recordings in HD are BT.709 even when they do not say so; FFmpeg would assume BT.601.
   // RGB and palette files have no matrix to choose.

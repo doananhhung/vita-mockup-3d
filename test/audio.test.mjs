@@ -1,6 +1,6 @@
 // Clip audio follows the video's source range and offset, and never changes the video's length.
 import assert from "node:assert/strict";
-import { rmSync } from "node:fs";
+import { rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { renderVideo } from "../dist/index.js";
@@ -150,3 +150,27 @@ for (const [label, delay] of [["audio", { audioDelaySec: 0.5 }], ["video", { vid
     assert.equal(result.startTime, 0);
   });
 }
+
+// Browser recorders write WebM as it comes, with no duration for the file or its streams.
+test("sound after the last video frame is kept when the file stores no duration", { timeout: 60000 }, async () => {
+  const source = clipWithTone("live-source.mkv", { videoSec: 2, audioSec: 4, from: 2.5, to: 3.5 });
+  const live = file("live.webm");
+  writeFileSync(live, ffmpeg(["-i", source, "-c:v", "libvpx", "-c:a", "libopus", "-f", "webm", "pipe:1"]));
+  assert.equal(ffprobeJson(live).format.duration, undefined);
+  const result = await render("live", { path: live }, 4);
+  near(result.toneFrom, 2.5, "tone start");
+  near(result.toneTo, 3.5, "tone end");
+  assert.ok(result.codes.includes("CLIP_HELD_LAST_FRAME"));
+  assert.ok(!result.codes.includes("CLIP_SOURCE_TRUNCATED"), result.codes.join());
+});
+
+// Matroska reports where a stream ends, not how long it is, so its start must not be added again.
+test("a recording whose streams start late is not taken to be longer than it is", { timeout: 60000 }, async () => {
+  const source = clipWithTone("offset-source.mp4", { videoSec: 2, audioSec: 2, from: 0.5, to: 0.8 });
+  const late = file("offset.mkv");
+  ffmpeg(["-i", source, "-c", "copy", "-output_ts_offset", "0.5", late]);
+  const result = await render("offset", { path: late }, 2);
+  near(result.toneFrom, 0.5, "tone start");
+  near(result.toneTo, 0.8, "tone end");
+  assert.ok(!result.codes.includes("CLIP_SOURCE_TRUNCATED"), result.codes.join());
+});
