@@ -93,8 +93,8 @@ test("a frame the encoder does not take in time is reported", { timeout: 30000 }
 });
 
 test("a slow encode that keeps working outlasts the limit", { timeout: 120000 }, async () => {
-  // x264 can be silent for over 5 s here while the whole flush takes about 30 s.
-  const [width, height, stallMs] = [960, 540, 15000];
+  // x264 can be silent for over 5 s here, while the whole flush takes 12 s or more.
+  const [width, height, stallMs] = [960, 540, 9000];
   const encoder = openVideoEncodePipe({
     outputPath: file("slow.mp4"), width, height, fps: 30, crf: 18, preset: "veryslow", stallMs,
   });

@@ -843,16 +843,17 @@ export async function renderMissingPass1GroupsInWorkers(params: {
 /** The files a multi-shot scene reads, which the output must never replace. */
 export function sceneInputs(timeline: NormalizedTimeline): string[] {
   const { audio } = timeline;
-  return [
+  const files = [
     ...timeline.shots.flatMap((shot) => [
-      ...shot.devices.flatMap((device) => (device.screenSegment ? [device.screenSegment.path] : [])),
-      ...(shot.background.type === "image" ? [shot.background.path] : []),
+      ...shot.devices.map((device) => device.screenSegment?.path),
+      shot.background.type === "image" ? shot.background.path : undefined,
     ]),
-    ...timeline.overlays.flatMap((overlay) => (overlay.imagePath ? [overlay.imagePath] : [])),
-    ...[audio?.bgm, audio?.voiceover, ...(audio?.sfx ?? [])].flatMap((track) => (track ? [track.path] : [])),
+    ...timeline.overlays.flatMap((overlay) => [overlay.imagePath, overlay.fontPath, overlay.callout?.iconPath]),
+    ...[audio?.bgm, audio?.voiceover, ...(audio?.sfx ?? [])].map((track) => track?.path),
   ];
+  // A clip may be written "file:path", which names the same file.
+  return files.flatMap((file) => (file ? [file.replace(/^file:/i, "")] : []));
 }
-
 function clipLabel(shot: ResolvedShot, device: ResolvedDeviceLayer): string {
   return `shot "${shot.id}", device "${device.id}" screen clip`;
 }

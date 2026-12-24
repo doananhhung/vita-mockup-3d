@@ -173,6 +173,17 @@ test("a version 2.0 scene replaces nothing unless asked, and never one of its in
   }
   await assert.rejects(writers.video(clip, { overwrite: true }), /is also an input/);
   assert.ok(readFileSync(clip).equals(before));
+  // Also an input: a clip written as "file:", and a callout's icon.
+  const icon = file("icon.png");
+  await writers.preview(icon, {});
+  const iconBefore = readFileSync(icon);
+  const withIcon = sceneV2([shot("only", { path: `file:${clip}` })], {
+    overlays: [{ id: "note", kind: "callout", text: "x", callout: { iconPath: icon } }],
+  });
+  for (const target of [icon, clip]) {
+    await assert.rejects(renderPreview({ scene: withIcon, outputPath: target, overwrite: true }), /is also an input/);
+  }
+  assert.ok(readFileSync(icon).equals(iconBefore));
 
   // The second render serves the cached video; a damaged entry is rendered again, not published.
   const cacheDir = file("damaged-cache");
