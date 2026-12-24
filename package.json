@@ -27,12 +27,13 @@
   ],
   "scripts": {
     "build:ts": "tsc -p tsconfig.json",
-    "build:wasm": "cargo build --release --target wasm32-unknown-unknown -p vita_mockup_wasm && wasm-bindgen --target nodejs --out-dir pkg target/wasm32-unknown-unknown/release/vita_mockup_wasm.wasm",
+    "build:wasm": "cargo build --release --target wasm32-unknown-unknown -p vita_mockup_wasm && wasm-bindgen --target nodejs --out-dir pkg target/wasm32-unknown-unknown/release/vita_mockup_wasm.wasm && node scripts/write-pkg-manifest.mjs",
     "typecheck": "tsc --noEmit",
     "test:rust": "cargo test -p vita_mockup_core",
     "test:smoke": "node test/gs1-smoke.mjs",
     "test:v1": "node test/v1-suite.mjs",
     "test:android": "node test/android.mjs",
+    "test:clip": "node --test test/pkg.test.mjs",
     "bench": "node dist/cli.js bench"
   },
   "dependencies": {
