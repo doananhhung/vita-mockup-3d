@@ -2,13 +2,14 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { PACKAGE_ROOT } from "../package-root.js";
 import type { LightingPresetId, TypographyPresetId } from "../scene/presets.js";
+import { buildStoryboard, STORYBOARDS, type StoryboardId } from "./storyboards.js";
 import type { AmbientOrbConfig, BackgroundConfigV2, SafeZonePresetId, SceneConfigV2Input } from "../scene/schema.js";
 
 type BlueprintShotInput = SceneConfigV2Input["shots"][number];
 type BlueprintOverlayInput = NonNullable<SceneConfigV2Input["overlays"]>[number];
 
 export type ThemePresetId = "apple_light" | "midnight_dark" | "warm_editorial" | "neon_dynamic" | "fintech_ice";
-export type PacingBlueprintId = "quick_3act" | "launch_multi_act" | "feature_macro_dof" | "duo_compare";
+export type PacingBlueprintId = StoryboardId | "quick_3act" | "launch_multi_act" | "feature_macro_dof" | "duo_compare";
 export type AspectRatioId = "9:16" | "4:5" | "1:1" | "16:9";
 
 export interface ThemePresetDefinition {
@@ -87,6 +88,7 @@ const THEME_CATALOG: Readonly<Record<ThemePresetId, ThemePresetDefinition>> = {
 };
 
 const BLUEPRINT_CATALOG: readonly PacingBlueprintSummary[] = [
+  ...STORYBOARDS,
   { id: "quick_3act", displayName: "Quick 3-Act Ad", targetDurationSec: 8.0, summary: "Graphic hook -> Hero 3D showcase -> Brand endcard." },
   { id: "launch_multi_act", displayName: "Apple Launch Multi-Act", targetDurationSec: 14.0, summary: "Kinetic hook -> Hero sweep -> Macro -> DOF blur -> Trio fan -> Endcard." },
   { id: "feature_macro_dof", displayName: "Feature Macro + DOF", targetDurationSec: 10.0, summary: "Hero reveal -> Diagonal macro close-up -> DOF fact card -> Endcard." },
@@ -177,6 +179,16 @@ function buildBlueprintOverlays(theme: ThemePresetDefinition, shots: BlueprintSh
   return overlays;
 }
 
+/** Gives each phone shot the next part of the recording. Shots after its end show the last picture. */
+function playThroughShots(shots: BlueprintShotInput[], clip: { path: string; durationSec: number }): void {
+  let startSec = 0;
+  for (const shot of shots) {
+    if (shot.kind === "graphic") continue;
+    shot.screenSegment = { path: clip.path, startSec: Number(Math.max(0, Math.min(startSec, clip.durationSec - 0.1)).toFixed(3)), fit: "cover", keepAudio: false };
+    startSec += shot.durationSec;
+  }
+}
+
 export function listThemePresets(): ThemePresetDefinition[] {
   return Object.values(THEME_CATALOG).map((t) => structuredClone(t));
 }
@@ -195,6 +207,9 @@ export function composeSceneBlueprint(options: {
   blueprint: PacingBlueprintId;
   aspectRatio?: AspectRatioId;
   safeZone?: SafeZonePresetId;
+  deviceId?: string;
+  /** A recording to show on every phone. It plays on from shot to shot. */
+  clip?: { path: string; durationSec: number };
 }): SceneConfigV2Input {
   if (!Object.hasOwn(THEME_CATALOG, options.theme)) {
     throw new Error(`Unknown theme "${String(options.theme)}". Valid: ${Object.keys(THEME_CATALOG).join(", ")}`);
@@ -203,10 +218,19 @@ export function composeSceneBlueprint(options: {
   const aspect: AspectRatioId = options.aspectRatio ?? "9:16";
   const resolution = ASPECT_RESOLUTIONS[aspect];
   const isVertical = resolution.height > resolution.width * 1.1;
-  const shots = buildBlueprintShots(options.blueprint, isVertical);
-  const overlays = buildBlueprintOverlays(theme, shots, isVertical);
+  const storyboard = STORYBOARDS.find((entry) => entry.id === options.blueprint);
+  let shots: BlueprintShotInput[];
+  let overlays: BlueprintOverlayInput[];
+  if (storyboard) {
+    ({ shots, overlays } = buildStoryboard(storyboard.id, { theme, ...resolution, deviceId: options.deviceId }));
+  } else {
+    shots = buildBlueprintShots(options.blueprint, isVertical);
+    overlays = buildBlueprintOverlays(theme, shots, isVertical);
+  }
+  if (options.clip) playThroughShots(shots, options.clip);
   return {
     schemaVersion: "2.0",
+    ...(options.deviceId ? { deviceId: options.deviceId } : {}),
     resolution: { ...resolution },
     fps: 30,
     safeZone: options.safeZone ?? "none",
@@ -214,7 +238,7 @@ export function composeSceneBlueprint(options: {
     typographyPreset: theme.typographyPreset,
     background: structuredClone(theme.background),
     backgroundOrbs: theme.backgroundOrbs.map((o) => ({ ...o, colorRgb: [...o.colorRgb] as [number, number, number] })),
-    edgeScrims: [{ position: "bottom", colorRgb: [...theme.scrimRgb], opacity: 0.82, heightRatio: 0.34 }],
+    ...(storyboard ? {} : { edgeScrims: [{ position: "bottom", colorRgb: [...theme.scrimRgb], opacity: 0.82, heightRatio: 0.34 }] }),
     shots,
     overlays,
   };
@@ -259,7 +283,7 @@ const GUIDE_CATALOG: readonly GuideTopicSummary[] = [
   { id: "color-and-background", title: "Phối màu & dựng nền có điểm nhấn", summary: "Tách khối máy Black Titanium, nền sáng studio, spotlight halo và ảnh hậu cảnh." },
   { id: "typography", title: "Typography chống AI slop & safe-zone", summary: "4 bộ preset chữ, căn trục giữa 9:16, phông tiếng Việt Sandbox và vùng nút che." },
   { id: "audio-and-music", title: "Âm thanh 3 rãnh & prompt nhạc", summary: "Mức dB chuẩn, tự hạ nhạc sidechaincompress và công thức prompt Generate music." },
-  { id: "recipes", title: "5 công thức dựng đồng bộ", summary: "Cấu hình khởi đầu chuẩn có điểm nhấn nền cho 5 nhóm sản phẩm phổ biến." },
+  { id: "recipes", title: "Chọn kịch bản và công thức", summary: "3 kịch bản quảng cáo hoàn chỉnh và khi nào dùng, cùng 5 công thức màu theo ngành hàng." },
 ] as const;
 
 interface RecipeEntry {

@@ -28,3 +28,20 @@ test("no template is rejected by the critique that guards a render", { timeout: 
     assert.deepEqual(errors.map((i) => `${i.code} ${i.overlayId}: ${i.measuredValue}`), [], name);
   }
 });
+
+test("compose plays the recording on from shot to shot, and holds its end", () => {
+  const scene = composeSceneBlueprint({ theme: "apple_light", blueprint: "guided_tour", clip: { path: "app.mp4", durationSec: 7 }, deviceId: "galaxy-s26-ultra" });
+  assert.equal(scene.deviceId, "galaxy-s26-ultra");
+  assert.deepEqual(scene.shots.map((shot) => shot.screenSegment?.startSec), [0, 3, 6, 6.9, undefined]);
+});
+
+test("the calm storyboard has no visible cut between its phone shots", () => {
+  const { shots } = composeSceneBlueprint({ theme: "apple_light", blueprint: "guided_tour" });
+  const phone = shots.filter((shot) => shot.motion?.keyframes);
+  assert.equal(phone.length, 4);
+  for (let i = 1; i < phone.length; i++) {
+    const { timeSec: end, easing: a, ...last } = phone[i - 1].motion.keyframes.at(-1);
+    const { timeSec: start, easing: b, ...first } = phone[i].motion.keyframes[0];
+    assert.deepEqual([first, start, end], [last, 0, phone[i - 1].durationSec], phone[i].id);
+  }
+});

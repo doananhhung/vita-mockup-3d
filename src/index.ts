@@ -195,6 +195,7 @@ export {
   type RenderVideoOptions,
   type RenderVideoResult,
 } from "./render/renderer.js";
+export { cutOut, type CutOutOptions } from "./media/cutout.js";
 export {
   composeSceneBlueprint,
   getCompactSchemaReference,

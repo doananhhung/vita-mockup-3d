@@ -7,6 +7,7 @@ import {
   compareVideos,
   composeSceneBlueprint,
   critiqueScene,
+  cutOut,
   DEFAULT_DEVICE_ID,
   diffScenes,
   getCompactSchemaReference,
@@ -100,8 +101,8 @@ const COMMANDS: Record<string, CommandSpec> = {
   devices: { usage: "devices" },
   guide: { usage: "guide [topic] [--json]", switches: ["--json"], positionals: 1 },
   compose: {
-    usage: `compose [--theme <id>] [--blueprint <id>] [--aspect 9:16|1:1|4:5|16:9] ${SAFE_ZONE_USAGE} [--out <scene.json>] [--overwrite]`,
-    values: ["--theme", "--blueprint", "--aspect", "--safe-zone", "--out"],
+    usage: `compose [--theme <id>] [--blueprint <id>] [--aspect 9:16|1:1|4:5|16:9] [--clip <recording>] [--device <id>] ${SAFE_ZONE_USAGE} [--out <scene.json>] [--overwrite]`,
+    values: ["--theme", "--blueprint", "--aspect", "--clip", "--device", "--safe-zone", "--out"],
     choices: {
       "--theme": listThemePresets().map((theme) => theme.id),
       "--blueprint": listPacingBlueprints().map((blueprint) => blueprint.id),
@@ -111,6 +112,13 @@ const COMMANDS: Record<string, CommandSpec> = {
     switches: ["--overwrite"],
   },
   inspect: { usage: "inspect <media-file>", positionals: 1 },
+  cutout: {
+    usage: "cutout <recording> --rect <x,y,width,height> --out <card.png> [--time N] [--radius N] [--overwrite]",
+    values: ["--rect", "--out", "--time", "--radius"],
+    numbers: ["--time", "--radius"],
+    switches: ["--overwrite"],
+    positionals: 1,
+  },
   "analyze-ref": {
     usage: "analyze-ref <ref.mp4> [--out <storyboard.png>] [--threshold 12] [--min-shot N] [--max-scenes 16] [--cell-width N] [--overwrite]",
     values: ["--out", "--threshold", "--min-shot", "--max-scenes", "--cell-width"],
@@ -539,11 +547,16 @@ async function handleDiffScene(rest: string[]): Promise<void> {
 
 async function handleCompose(rest: string[]): Promise<void> {
   const theme = (parseFlag(rest, "--theme") ?? "apple_light") as ThemePresetId;
-  const blueprint = (parseFlag(rest, "--blueprint") ?? "launch_multi_act") as PacingBlueprintId;
+  const blueprint = (parseFlag(rest, "--blueprint") ?? "kinetic_launch") as PacingBlueprintId;
   const aspectRatio = (parseFlag(rest, "--aspect") ?? "9:16") as AspectRatioId;
   const safeZone = parseSafeZoneFlag(rest);
   const outFile = parseFlag(rest, "--out");
-  const scene = composeSceneBlueprint({ theme, blueprint, aspectRatio, ...(safeZone ? { safeZone } : {}) });
+  const deviceId = parseFlag(rest, "--device");
+  const clipPath = parseFlag(rest, "--clip");
+  const clip = clipPath ? { path: clipPath, durationSec: (await inspectMedia(clipPath)).durationSec } : undefined;
+  const scene = composeSceneBlueprint({
+    theme, blueprint, aspectRatio, ...(safeZone ? { safeZone } : {}), ...(deviceId ? { deviceId } : {}), ...(clip ? { clip } : {}),
+  });
   if (outFile) {
     await publishOutput(outFile, rest.includes("--overwrite"), [], (tempPath) =>
       writeFile(tempPath, JSON.stringify(scene, null, 2), "utf8"),
@@ -552,6 +565,20 @@ async function handleCompose(rest: string[]): Promise<void> {
     return;
   }
   console.log(JSON.stringify(scene, null, 2));
+}
+
+async function handleCutOut(rest: string[]): Promise<void> {
+  const clipPath = rest[0];
+  const outputPath = parseFlag(rest, "--out");
+  const rect = parseFlag(rest, "--rect")?.split(",").map(Number);
+  if (!clipPath || clipPath.startsWith("--") || !outputPath || rect?.length !== 4 || rect.some((value) => !Number.isFinite(value))) {
+    throw new Error(usage("cutout"));
+  }
+  const result = await cutOut({
+    clipPath, outputPath, rect: rect as [number, number, number, number],
+    timeSec: parseFiniteNumberFlag(rest, "--time"), radiusPx: parseFiniteNumberFlag(rest, "--radius"), overwrite: rest.includes("--overwrite"),
+  });
+  console.log(JSON.stringify({ ok: true, ...result }, null, 2));
 }
 
 async function handleBench(rest: string[]): Promise<void> {
@@ -627,11 +654,13 @@ async function main(): Promise<void> {
       return handleDiffScene(rest);
     case "compose":
       return handleCompose(rest);
+    case "cutout":
+      return handleCutOut(rest);
     case "bench":
       return handleBench(rest);
     default:
       console.error(
-        "Commands: preflight | schema [scene|shot|overlay|audio] | devices | guide [topic] [--json] | compose [--theme ...] [--blueprint ...] [--aspect ...] [--out <f>] | inspect <file> | analyze-ref <ref.mp4> [--out <png>] | compare <a.mp4> <b.mp4> --out <png> [--times ...] [--diff-mask] | probe --scene <f> --out <png> [--time N | --shot id] | diff-scene <v1.json> <v2.json> | validate <scene.json> [--critique] | critique <scene.json> | preview --scene <f> --out <png> | contact-sheet --scene <f> --out <png> | render --scene <f> --out <mp4> [--draft] [--skip-critique] | bench [--v2]",
+        "Commands: preflight | schema [scene|shot|overlay|audio] | devices | guide [topic] [--json] | compose [--theme ...] [--blueprint ...] [--aspect ...] [--clip <f>] [--device <id>] [--out <f>] | inspect <file> | cutout <file> --rect x,y,w,h --out <png> | analyze-ref <ref.mp4> [--out <png>] | compare <a.mp4> <b.mp4> --out <png> [--times ...] [--diff-mask] | probe --scene <f> --out <png> [--time N | --shot id] | diff-scene <v1.json> <v2.json> | validate <scene.json> [--critique] | critique <scene.json> | preview --scene <f> --out <png> | contact-sheet --scene <f> --out <png> | render --scene <f> --out <mp4> [--draft] [--skip-critique] | bench [--v2]",
       );
       process.exitCode = 1;
   }

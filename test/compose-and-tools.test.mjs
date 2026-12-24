@@ -116,7 +116,7 @@ async function testThemeBlueprintMatrix() {
   const themes = listThemePresets();
   const blueprints = listPacingBlueprints();
   assert.equal(themes.length, 5);
-  assert.equal(blueprints.length, 4);
+  assert.equal(blueprints.length, 7);
   for (const t of themes) {
     for (const bp of blueprints) {
       for (const aspectRatio of ["9:16", "16:9", "1:1", "4:5"]) {
