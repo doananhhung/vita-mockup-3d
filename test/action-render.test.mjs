@@ -90,6 +90,22 @@ for (const deviceId of ["iphone-15-pro-max", "android-pixel-8"]) {
   }
 }
 
+test("an action works on a still image, and on the scene's own screenClip", { timeout: 120000 }, async () => {
+  const picture = file("still.jpg");
+  ffmpeg(["-i", recording, "-frames:v", "1", picture]);
+  const base = scene("iphone-15-pro-max", 360, 640);
+  const [{ screenSegment, ...shot }] = base.shots;
+  for (const [name, input] of [
+    ["still", { ...base, shots: [{ ...shot, screenSegment: { path: picture } }] }],
+    ["root", { ...base, screenClip: screenSegment, shots: [shot] }],
+  ]) {
+    const outputPath = file(`${name}.png`);
+    await renderPreview({ scene: input, outputPath, frameIndex: 25, transparent: false });
+    const [[left, , right]] = boxes(outputPath, 360, 640);
+    assert.ok(right - left > 250, `${name}: the action is only ${right - left} px wide`);
+  }
+});
+
 test("the camera is still from 0.25 s before the action to its end", { timeout: 120000 }, async () => {
   const outputPath = file("held.mp4");
   await renderVideo({ scene: scene("iphone-15-pro-max", 360, 640), outputPath, cacheDir: file("cache") });

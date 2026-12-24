@@ -27,7 +27,8 @@ import {
   checkBinaryVersion,
   decodeBackgroundImageRgb24,
   encodeRgbaToPng,
-  inspectMedia,
+  probeClip,
+  resolveMediaSource,
   openVideoEncodePipe,
   remuxStep2Video,
   validateBackgroundImage,
@@ -884,9 +885,9 @@ export async function applyActions(
     const segment = device.screenSegment!;
     const meta = assets.get(device.deviceId)!.meta;
     const screen = meta.screens[0]!;
-    const info = await inspectMedia(segment.path);
-    // A still image has no length.
-    const endSec = segment.endSec ?? (info.durationSec > 0 ? info.durationSec : undefined);
+    // The probe the frames are mapped with, so both agree on the length. A still image has none.
+    const { info, timeline: clip } = await probeClip(await resolveMediaSource(segment.path));
+    const endSec = segment.endSec ?? (clip.still ? undefined : clip.endSec);
     const solved = solveActionShot({
       shotId: shot.id,
       frame: timeline.resolution,
