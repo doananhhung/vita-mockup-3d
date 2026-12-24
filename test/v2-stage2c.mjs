@@ -60,7 +60,9 @@ async function verifyGuidesAndRecipes() {
     const report = await critiqueScene({ scene: templateB, safeZone: "tiktok" });
     assert.equal(report.ok, true, `Recipe "${recipe.id}" failed critique: ${JSON.stringify(report.issues)}`);
     assert.equal(report.errorCount, 0);
-    assert.equal(report.warningCount, 0, `Recipe "${recipe.id}" had unexpected warnings: ${JSON.stringify(report.issues)}`);
+    // "warm_lifestyle" asks for Playfair Display, which is not installed everywhere.
+    const unexpected = report.issues.filter((i) => i.code !== "FONT_NOT_INSTALLED" || i.measuredValue !== "Playfair Display");
+    assert.equal(unexpected.length, 0, `Recipe "${recipe.id}" had unexpected warnings: ${JSON.stringify(unexpected)}`);
     recipeResults.push({ id: recipe.id, warnings: report.warningCount, elapsedMs: report.elapsedMs });
   }
   const pitchBlackRim = await critiqueScene({

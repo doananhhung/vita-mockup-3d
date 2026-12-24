@@ -1,7 +1,9 @@
+import { createHash } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { evaluateScalarKeyframes } from "./blur.js";
+import { BUNDLED_FONT_FAMILY, BUNDLED_FONT_FILES, readFontCharacters } from "./fonts.js";
 import { computeReferenceScale } from "./presets.js";
 import type {
   CounterConfig,
@@ -73,7 +75,7 @@ interface CanvasInstanceLike {
 
 interface GlobalFontsLike {
   families: Array<{ family: string }>;
-  registerFromPath(fontPath: string, alias?: string): unknown;
+  registerFromPath(fontPath: string, alias?: string, descriptors?: { weight: string }): unknown;
 }
 
 interface CanvasModuleLike {
@@ -167,11 +169,21 @@ function tryRequireFromPaths(dirs: string[]): CanvasModuleLike | null {
   return null;
 }
 
+/** Without its weight given, each file would replace the one before it for all weights. */
+function registerBundledFonts(mod: CanvasModuleLike): void {
+  for (const file of BUNDLED_FONT_FILES) {
+    if (!mod.GlobalFonts.registerFromPath(file.path, BUNDLED_FONT_FAMILY, { weight: file.weight })) {
+      throw new Error(`The bundled font "${file.path}" is missing or damaged. Install vita-mockup-3d again.`);
+    }
+  }
+}
+
 async function loadCanvasModule(): Promise<CanvasModuleLike | null> {
   if (cachedCanvasMod !== undefined) return cachedCanvasMod;
   try {
     const imported: unknown = await import("@napi-rs/canvas");
     if (isCanvasModule(imported)) {
+      registerBundledFonts(imported);
       cachedCanvasMod = imported;
       return imported;
     }
@@ -181,6 +193,7 @@ async function loadCanvasModule(): Promise<CanvasModuleLike | null> {
   const envPaths = (process.env.NODE_PATH ?? "").split(path.delimiter).filter(Boolean);
   const searchDirs = [...envPaths, "/usr/local/lib/node_modules", process.cwd()];
   const found = tryRequireFromPaths(searchDirs);
+  if (found) registerBundledFonts(found);
   cachedCanvasMod = found;
   return found;
 }
@@ -223,8 +236,13 @@ async function assertReadableNonEmptyFile(filePath: string, label: string): Prom
   }
 }
 
-function registerOverlayFont(mod: CanvasModuleLike, fontPath: string, fontFamily: string, overlayId: string): void {
-  const registered = mod.GlobalFonts.registerFromPath(fontPath, fontFamily);
+/** A name of its own for each font file, so that it cannot replace another font of the same family. */
+function fontFileAlias(fontPath: string): string {
+  return `font-file-${createHash("sha256").update(path.resolve(fontPath)).digest("hex").slice(0, 16)}`;
+}
+
+function registerOverlayFont(mod: CanvasModuleLike, fontPath: string, overlayId: string): void {
+  const registered = mod.GlobalFonts.registerFromPath(path.resolve(fontPath), fontFileAlias(fontPath));
   if (registered === null || registered === undefined) {
     throw new Error(`Overlay font (${overlayId}) could not be registered from "${fontPath}"`);
   }
@@ -236,7 +254,7 @@ export async function validateOverlayAssets(overlays: ResolvedOverlay[]): Promis
   for (const item of overlays) {
     if (item.fontPath) {
       await assertReadableNonEmptyFile(item.fontPath, `Overlay font (${item.id})`);
-      registerOverlayFont(mod, item.fontPath, item.fontFamily, item.id);
+      registerOverlayFont(mod, item.fontPath, item.id);
     }
     if ((item.kind === "logo" || item.kind === "callout") && item.imagePath) {
       await assertReadableNonEmptyFile(item.imagePath, `Overlay image (${item.id})`);
@@ -247,6 +265,68 @@ export async function validateOverlayAssets(overlays: ResolvedOverlay[]): Promis
       await mod.loadImage(item.callout.iconPath);
     }
   }
+}
+
+export interface OverlayFontProblem {
+  overlayId: string;
+  /** The requested font: a family name or a file name. */
+  font: string;
+  /** Characters the font cannot draw; absent when the font itself is not installed. */
+  missingCharacters?: string;
+}
+
+function drawnCharacters(overlay: ResolvedOverlay): string[] {
+  const { callout } = overlay;
+  const counters = [overlay.counter, overlay.donut?.centerCounter].filter((c) => c !== undefined);
+  const text = [
+    parseInlineRichText(overlay.text ?? "").map((span) => span.text).join(""),
+    callout?.badgeText?.toUpperCase(), callout?.metaRightText, callout?.subtitle,
+    ...counters.flatMap((c) => [formatCounterValue(c, 0), formatCounterValue(c, 1), c.unit, c.caption]),
+  ].join("");
+  const cased = overlay.uppercase ? text + text.toUpperCase() : text;
+  // Spaces, joiners and variation selectors draw nothing by themselves.
+  return [...new Set(cased.normalize("NFC"))].filter((ch) => !/[\s\u200b-\u200d\ufe00-\ufe0f]/u.test(ch));
+}
+
+/** Draws one character large enough to tell two fonts apart. */
+function drawnGlyph(ctx: CanvasContext2DLike, character: string, families: string): Buffer {
+  ctx.clearRect(0, 0, 64, 64);
+  ctx.font = `400 40px ${families}`;
+  ctx.fillText(character, 8, 46);
+  return Buffer.from(ctx.getImageData(0, 0, 64, 64).data);
+}
+
+/**
+ * Finds requested fonts that are not installed and characters that the used font cannot draw. Such
+ * text is still drawn, in the bundled font or in one that the system picks. `fontPath` files must exist.
+ */
+export async function findOverlayFontProblems(overlays: ResolvedOverlay[]): Promise<OverlayFontProblem[]> {
+  if (overlays.length === 0) return [];
+  const mod = await requireCanvasModule();
+  const installed = new Set(mod.GlobalFonts.families.map((entry) => entry.family.toLowerCase()));
+  const ctx = mod.createCanvas(64, 64).getContext("2d");
+  const charactersByFile = new Map<string, Set<number> | null>();
+  const fileLacks = (filePath: string, character: string): boolean => {
+    if (!charactersByFile.has(filePath)) charactersByFile.set(filePath, readFontCharacters(filePath));
+    return charactersByFile.get(filePath)?.has(character.codePointAt(0)!) === false;
+  };
+  const problems: OverlayFontProblem[] = [];
+  for (const overlay of overlays) {
+    const characters = drawnCharacters(overlay);
+    if (characters.length === 0) continue;
+    const isBundled = !overlay.fontPath && overlay.fontFamily.toLowerCase() === BUNDLED_FONT_FAMILY.toLowerCase();
+    const isInstalled = Boolean(overlay.fontPath) || installed.has(overlay.fontFamily.toLowerCase());
+    const requested = overlay.fontPath ? path.basename(overlay.fontPath) : overlay.fontFamily;
+    if (!isInstalled) problems.push({ overlayId: overlay.id, font: requested });
+    const missing = characters.filter((character) => {
+      if (overlay.fontPath) return fileLacks(overlay.fontPath, character);
+      if (isBundled || !isInstalled) return fileLacks(BUNDLED_FONT_FILES[0].path, character);
+      // The file of an installed font is not known. If it lacks the character, the next font draws it.
+      return drawnGlyph(ctx, character, `"${overlay.fontFamily}", "${BUNDLED_FONT_FAMILY}"`).equals(drawnGlyph(ctx, character, `"${BUNDLED_FONT_FAMILY}"`));
+    });
+    if (missing.length > 0) problems.push({ overlayId: overlay.id, font: isInstalled ? requested : BUNDLED_FONT_FAMILY, missingCharacters: missing.join("") });
+  }
+  return problems;
 }
 
 function makeRect(x: number, y: number, width: number, height: number, label?: string): PixelRect {
@@ -592,17 +672,12 @@ function wrapTextLines(ctx: CanvasContext2DLike, text: string, maxWidthPx: numbe
   return lines;
 }
 
-const SERIF_PATTERN = /playfair|georgia|cambria|serif|garamond|merriweather|lora|baskerville/i;
-
 function buildFontCss(
   overlay: ResolvedOverlay,
   scale: number,
 ): { fontCss: string; fontSizePx: number; letterSpacingCss: string } {
   const fontSizePx = Math.max(10, Math.round(overlay.fontSizePx * scale));
-  const fallback = SERIF_PATTERN.test(overlay.fontFamily)
-    ? `"Playfair Display", "Noto Serif", "Cambria", "Times New Roman", serif`
-    : `"Be Vietnam Pro", "Inter", "Segoe UI Variable", "Segoe UI", "Noto Sans", "Roboto", "Helvetica Neue", Arial, sans-serif`;
-  const stack = `"${overlay.fontFamily}", ${fallback}`;
+  const stack = `"${overlay.fontPath ? fontFileAlias(overlay.fontPath) : overlay.fontFamily}", "${BUNDLED_FONT_FAMILY}", sans-serif`;
   const trackingPx = overlay.letterSpacingEm * fontSizePx;
   return {
     fontCss: `${overlay.fontWeight} ${fontSizePx}px ${stack}`,
@@ -1478,7 +1553,7 @@ async function loadOverlayImages(
 ): Promise<Map<string, CanvasImageLike>> {
   const images = new Map<string, CanvasImageLike>();
   for (const item of overlays) {
-    if (item.fontPath) registerOverlayFont(mod, item.fontPath, item.fontFamily, item.id);
+    if (item.fontPath) registerOverlayFont(mod, item.fontPath, item.id);
     if ((item.kind === "logo" || item.kind === "callout") && item.imagePath) {
       const loaded = await tryLoadImage(mod, item.imagePath, strict);
       if (loaded) images.set(item.id, loaded);

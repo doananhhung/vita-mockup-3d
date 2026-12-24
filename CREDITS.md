@@ -25,3 +25,7 @@ All three models below are licensed under [CC BY 4.0](https://creativecommons.or
 - [Samsung S26 Ultra](https://sketchfab.com/3d-models/samsung-s26-ultra-7ff228963ea446f39f46a5541f71e352) by Sagar Modi (@modis1761), with credit to Samsung. Adjusted camera glass for the CPU renderer.
 - [Galaxy-s23-ultra-green](https://sketchfab.com/3d-models/galaxy-s23-ultra-green-53b8afbb68b84b35b17001013adaf9de) by Cllli (ossssn in the downloaded GLB metadata).
 - [iPhone 18 Pro Max](https://sketchfab.com/3d-models/iphone-18-pro-max-00c7189b1cb84cc79dc4d919400f3f03) by Ranguel. Reoriented the phone, separated the OLED, removed the front overlay and wallpaper, simplified texture maps and adjusted camera and aluminum materials.
+
+## Fonts
+
+`assets/fonts/` contains four weights of [Be Vietnam Pro](https://github.com/bettergui/BeVietnamPro), Copyright 2021 The Be Vietnam Pro Project Authors, unchanged, from [Google Fonts](https://github.com/google/fonts/tree/beb9d301cb48781efa4443109be639bd0615ab8c/ofl/bevietnampro). They are licensed under the SIL Open Font License 1.1, see [OFL.txt](./assets/fonts/OFL.txt).

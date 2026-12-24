@@ -5,8 +5,8 @@
 | Preset | Phong cách & Font mặc định | Nút CTA & Căn lề mặc định |
 | :--- | :--- | :--- |
 | `editorial_clean` | Sans hiện đại (`Be Vietnam Pro`), display `78px` weight `600`, tracking `-0.028em`, leading `1.08` | Nút vuông phẳng (`square`); tự căn giữa trên khung 9:16, căn trái trên khung ngang |
-| `minimal_keynote` | Display tinh gọn (`Be Vietnam Pro` + `Inter`), `82px` weight `600`, tracking `-0.03em` | Nút viên thuốc phẳng (`pill`); luôn căn giữa |
-| `editorial_serif` | Serif báo chí (`Playfair Display` / `Cambria`, `84px` weight `500`) + Sans thân | Nút vuông phẳng; tự căn giữa trên khung 9:16, căn trái trên khung ngang |
+| `minimal_keynote` | Display tinh gọn (`Be Vietnam Pro`), `82px` weight `600`, tracking `-0.03em` | Nút viên thuốc phẳng (`pill`); luôn căn giữa |
+| `editorial_serif` | Serif báo chí (`Playfair Display` nếu máy có cài, không thì `Be Vietnam Pro`, `84px` weight `500`) + Sans thân | Nút vuông phẳng; tự căn giữa trên khung 9:16, căn trái trên khung ngang |
 | `bold_campaign` | Display lớn mạnh (`88px` weight `700`, tracking `-0.032em`, leading `1.04`) | Nút viên thuốc phẳng; tự căn giữa trên khung 9:16, căn trái trên khung ngang |
 
 ## Tính Năng Kinetic & Nguyên Tử 2D (`v2.1` & `v2.2`)
@@ -39,5 +39,6 @@
 
 - **Bố cục cân đối toàn khung (`safeZone: "none"`, mặc định):** Chừa lề trên `8%`, lề dưới `9%`, lề hai bên `8%`.
 - **Quảng cáo mạng xã hội có nút che:** Khai báo `"safeZone": "tiktok"` (hoặc `"reels"`, `"shorts"`) để `top_safe`/`bottom_safe` tự né vùng caption và cột nút.
+- **Phông mặc định `Be Vietnam Pro` đi kèm gói** (400, 600, 700, 800), không cần cài. Phông khác: đặt `fontPath`. `critique` cảnh báo khi phông không có trên máy hoặc thiếu ký tự.
 - **Phông tiếng Việt có sẵn trong Vita Dream Sandbox:** `Be Vietnam Pro`, `Inter`, `Playfair Display`, `Noto Sans`, `Noto Serif`, `Roboto`. Tránh `Georgia` vì thiếu dấu tiếng Việt tổ hợp (`ầ`).
 - **Tương phản WCAG 2.1:** Tối thiểu `4.5:1` cho chữ thường, dòng phụ, chữ trong thẻ `callout` và nút CTA; tối thiểu `3.0:1` cho `headline` cỡ lớn (`>= 48px`).

@@ -30,6 +30,7 @@ import {
   validateSceneAny,
   type AnySceneConfig,
   type AspectRatioId,
+  type CritiqueIssue,
   type PacingBlueprintId,
   type SafeZonePresetId,
   type SchemaSectionId,
@@ -253,8 +254,10 @@ async function handleRender(rest: string[]): Promise<void> {
   }
   const scene = await readAndValidateScene(sceneFile);
   const isDraft = rest.includes("--draft");
+  let critiqueWarnings: CritiqueIssue[] = [];
   if (!isDraft && !rest.includes("--skip-critique")) {
     const critique = await critiqueScene({ scene });
+    critiqueWarnings = critique.issues;
     if (!critique.ok) {
       console.log(
         JSON.stringify(
@@ -284,6 +287,7 @@ async function handleRender(rest: string[]): Promise<void> {
     JSON.stringify(
       {
         ...renderResult,
+        ...(critiqueWarnings.length > 0 ? { critiqueWarnings } : {}),
         nextStep: "Verify final frames with `probe` or side-by-side `compare <a.mp4> <b.mp4> --out cmp.png --diff-mask` before finalizing.",
       },
       null,

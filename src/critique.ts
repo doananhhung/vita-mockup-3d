@@ -4,6 +4,7 @@ import path from "node:path";
 import { resolveRuntimeConfig, type RuntimeConfig } from "./config.js";
 import {
   createOverlayMeasurer,
+  findOverlayFontProblems,
   getSafeZoneRects,
   readImageRgba,
   type MeasuredOverlayPlacement,
@@ -34,7 +35,9 @@ export type CritiqueIssueCode =
   | "SMALL_PROJECTED_SCREEN"
   | "HEADLINE_TOO_LONG"
   | "TEXT_READING_SPEED_HIGH"
-  | "TIGHT_VIETNAMESE_LINE_HEIGHT";
+  | "TIGHT_VIETNAMESE_LINE_HEIGHT"
+  | "FONT_NOT_INSTALLED"
+  | "FONT_LACKS_CHARACTERS";
 
 export interface CritiqueIssue {
   code: CritiqueIssueCode;
@@ -273,6 +276,24 @@ function checkStaticOverlayCopy(overlays: ResolvedOverlay[], issues: CritiqueIss
         measuredValue: `${wps.toFixed(1)} words/s (${words.length}w in ${spanSec.toFixed(2)}s)`, threshold: "<= 4.0 words/s",
         message: `Overlay "${item.id}" displays too briefly for its word count.`,
         suggestedFix: `Trim text in "${item.id}" or extend its duration to at least ${(words.length / 3.5).toFixed(1)}s.`,
+      });
+    }
+  }
+}
+
+async function checkOverlayFonts(overlays: ResolvedOverlay[], issues: CritiqueIssue[]): Promise<void> {
+  for (const { overlayId, font, missingCharacters } of await findOverlayFontProblems(overlays)) {
+    if (missingCharacters === undefined) {
+      issues.push({
+        code: "FONT_NOT_INSTALLED", severity: "warning", overlayId, measuredValue: font, threshold: "installed, or given as fontPath",
+        message: `The font "${font}" of overlay "${overlayId}" is not installed; its text is drawn in Be Vietnam Pro.`,
+        suggestedFix: `Set fontPath to the font file, or remove fontFamily to use Be Vietnam Pro.`,
+      });
+    } else {
+      issues.push({
+        code: "FONT_LACKS_CHARACTERS", severity: "warning", overlayId, measuredValue: missingCharacters, threshold: "all characters in the font",
+        message: `The font "${font}" cannot draw "${missingCharacters}" in overlay "${overlayId}"; another font is used for that, or an empty box.`,
+        suggestedFix: `Use a font that has these characters, or change the text of "${overlayId}".`,
       });
     }
   }
@@ -657,6 +678,7 @@ export async function critiqueScene(options: CritiqueSceneOptions): Promise<Crit
   const devicesMeta = await listDevices().catch(() => []);
   const bodyLumByDeviceId = new Map<string, number>(devicesMeta.map((m) => [m.deviceId, m.bodyLuminance]));
   checkStaticOverlayCopy(timeline.overlays, issues, seen);
+  await checkOverlayFonts(timeline.overlays, issues);
   for (const shot of timeline.shots) checkDeviceBackgroundSeparation(shot, aspectRatio, bodyLumByDeviceId, issues, seen);
   for (const checkpoint of checkpoints) {
     const shot = timeline.shots[checkpoint.shotIndex]!;

@@ -76,7 +76,7 @@ export const TYPOGRAPHY_PRESETS: Readonly<Record<TypographyPresetId, TypographyP
     id: "minimal_keynote",
     displayName: "Minimal Keynote (Centered Display)",
     displayFontFamily: "Be Vietnam Pro",
-    bodyFontFamily: "Inter",
+    bodyFontFamily: "Be Vietnam Pro",
     defaultAlign: "center",
     ctaShape: "pill",
     ctaFillRgb: [250, 250, 252],
