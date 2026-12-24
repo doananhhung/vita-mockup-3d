@@ -13,7 +13,7 @@ CPU-only 3D device mockup video renderer built in Rust (compiled to WebAssembly 
 
 A video keeps the current body and screen mipmaps in WASM. Unchanged poses with identical decoded RGB reuse the final frame. Partial changes update a contiguous band of texture rows and its mip levels. The compositor still samples the full projected screen when content changes. Hidden screens continue to advance on the decoder timeline. Render results report `pass2ReusedFrames` and `screenRowsUploaded`. See [Windows comparison](./BENCHMARK_V120.md).
 
-The download example below uses the published v1.1.0. For the local candidate, install `npm install ./vita-mockup-3d-1.2.0.tgz`.
+The download example below installs v1.2.0.
 
 ## Requirements
 
@@ -32,7 +32,7 @@ npm install vita-mockup-3d
 In restricted sandboxes where `npm install https://...tgz` is blocked with `EALLOWREMOTE` (such as Vita Dream Sandbox), download the release tarball first and install from the local file:
 
 ```bash
-curl -fsSL -o vita-mockup-3d.tgz https://github.com/doananhhung/vita-mockup-3d/releases/download/v1.1.0/vita-mockup-3d-1.1.0.tgz
+curl -fsSL -o vita-mockup-3d.tgz https://github.com/doananhhung/vita-mockup-3d/releases/download/v1.2.0/vita-mockup-3d-1.2.0.tgz
 npm install ./vita-mockup-3d.tgz
 rm -f ./vita-mockup-3d.tgz
 ```
