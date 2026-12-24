@@ -592,7 +592,7 @@ function phoneArea(checkpoint: ProjectedCheckpoint, resolution: { width: number;
   if (!checkpoint.deviceLayerId) return { x: 0, y: 0, width: 0, height: 0 };
   if (!checkpoint.screenVisible) return { x: 0, y: 0, ...resolution };
   const { x, y, width, height } = checkpoint.screenBbox;
-  const bezel = Math.round(Math.min(width, height) * 0.08);
+  const bezel = Math.round(Math.min(width, height) * 0.04);
   return { x: x - bezel, y: y - bezel, width: width + bezel * 2, height: height + bezel * 2 };
 }
 
