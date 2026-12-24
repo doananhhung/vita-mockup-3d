@@ -41,15 +41,13 @@ Standard install:
 npm install vita-mockup-3d
 ```
 
-Restricted sandboxes (`EALLOWREMOTE`):
+Restricted sandboxes (`EALLOWREMOTE`): install a package file that you were given, or one downloaded from the project's GitHub releases page.
 
 ```bash
-curl -fsSL -o vita-mockup-3d.tgz https://github.com/doananhhung/vita-mockup-3d/releases/download/v2.3.1/vita-mockup-3d-2.3.1.tgz
-npm install --no-audit --no-fund ./vita-mockup-3d.tgz
-rm -f ./vita-mockup-3d.tgz
+npm install --no-audit --no-fund ./vita-mockup-3d-*.tgz
 ```
 
-The published 2.3.1 package has only the iPhone 15 Pro Max and does not include `--overwrite`, the version 1.0 rules for exact clips and checked output, or BT.709 colour. Build from source for those.
+This text describes the package it comes with. Older releases, 2.3.1 included, have fewer devices and do not know `action`, `fit` or `--overwrite`.
 
 ## CLI Quick Start
 

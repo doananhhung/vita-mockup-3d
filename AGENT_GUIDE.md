@@ -4,17 +4,15 @@ Follow this playbook when building 3D device mockup commercials in a CPU-only sa
 
 ## 0. Fast Command Cheat Sheet (Zero Trial-and-Error)
 
-1. **Install locally (`EALLOWREMOTE` safe):**
+1. **Install the package file:** if you were given a `vita-mockup-3d-*.tgz`, install that file and do not download another one, because a release with a similar number may lack features described here. Without a file, take the newest one from the project's GitHub releases page.
    ```bash
-   curl -fsSL -o vita-mockup-3d.tgz https://github.com/doananhhung/vita-mockup-3d/releases/download/v2.3.1/vita-mockup-3d-2.3.1.tgz
-   npm install --no-audit --no-fund ./vita-mockup-3d.tgz
-   rm -f ./vita-mockup-3d.tgz
+   npm install --no-audit --no-fund ./vita-mockup-3d-*.tgz
    ```
 2. **Never grep `dist/schema.d.ts`:** Run `npx vita-mockup-3d schema` (or `schema overlay` / `schema shot`) for the complete compact JSON field reference (`< 80` lines).
 3. **Never write ad-hoc `ffmpeg`/`PIL` frame-check scripts:** Use `npx vita-mockup-3d probe --scene scene.v1.json --time 2.5 --out probe.png` (1 Full HD frame with `0.1-0.9` grid + `overlayId`/`screen` boxes in `< 1s`), `contact-sheet`, `analyze-ref <ref.mp4>`, `diff-scene`, and `compare <a.mp4> <b.mp4> --out cmp.png --diff-mask`.
 4. **Auto-Critique Guard:** `npx vita-mockup-3d render` automatically runs `critiqueScene` first and aborts on `errorCount > 0` (`--skip-critique` to override). Keep `lineHeight >= 1.16` for uppercase multi-line Vietnamese headlines.
 
-The published 2.3.1 package has only the iPhone 15 Pro Max and does not include `--overwrite`, the version 1.0 rules for exact clips and checked output, or BT.709 colour. Build from source for those.
+This text describes the package it comes with. Older releases, 2.3.1 included, have fewer devices and do not know `action`, `fit` or `--overwrite`.
 
 Caches default to `<cwd>/.cache/vita-mockup-3d` (override with `VITA_CACHE_DIR`) under a single shared LRU cap (`VITA_MAX_CACHE_DISK_BYTES`), keeping `node_modules/vita-mockup-3d` small. `@napi-rs/canvas` is declared as an optional peer dependency and loaded dynamically from `NODE_PATH` in Sandbox.
 
