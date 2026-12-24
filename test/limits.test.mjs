@@ -90,13 +90,14 @@ test("a frame the encoder does not take in time is reported", { timeout: 30000 }
 });
 
 test("a slow encode that keeps working outlasts the limit", { timeout: 120000 }, async () => {
-  const [width, height, stallMs] = [640, 360, 6000];
+  // x264 can be silent for over 5 s here while the whole flush takes about 30 s.
+  const [width, height, stallMs] = [960, 540, 15000];
   const encoder = openVideoEncodePipe({
     outputPath: file("slow.mp4"), width, height, fps: 30, crf: 18, preset: "veryslow", stallMs,
   });
   // Noise is the slowest thing to encode; most of it is still in the look-ahead queue after the last write.
   const frame = new Uint8Array(width * height * 3);
-  for (let i = 0; i < 90; i++) await encoder.writeFrame(randomFillSync(frame));
+  for (let i = 0; i < 60; i++) await encoder.writeFrame(randomFillSync(frame));
   const flushStart = performance.now();
   await encoder.finish();
   const flushMs = performance.now() - flushStart;
