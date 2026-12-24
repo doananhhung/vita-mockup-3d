@@ -33,7 +33,7 @@ A good ad has many short shots, a new camera angle in each, and motion in every 
    | `--blueprint` | Feeling | Use it for |
    | :--- | :--- | :--- |
    | `kinetic_launch` (19 s) | Fast, on the beat, many angles | Most apps: habits, social, shopping, delivery, notes |
-   | `fold_reveal` (14 s) | A foldable phone opens on a wide layout | Apps with a tablet or dashboard layout. Needs a landscape recording (about 1.42:1) for the open display |
+   | `fold_reveal` (14.5 s) | A foldable phone opens on a wide layout | Apps with a tablet or dashboard layout. Needs a landscape recording (about 1.42:1) for the open display |
    | `guided_tour` (16 s) | One calm camera move without cuts | Finance, health, work: trust before energy |
 
    ```bash
@@ -52,14 +52,21 @@ A good ad has many short shots, a new camera angle in each, and motion in every 
      ```
      Show it with an overlay of kind `logo`: `imagePath`, `anchor`, `maxHeightPx` (up to 600), `elevationShadow`, `allowScreenOverlap` and two or three `keyframes` that pop it in with `ease_out_back`. Two or three cards, 0.25 s apart.
    - *Shots:* drop or reorder shots that have nothing to show. A number card needs a real number; use `counter` for it.
-4. **Sound.** Generate instrumental music at 120 bpm with a lift at the `reveal` or `open` shot, so the cuts fall on the beat; for other tempos stretch the shots to match. Add a short sound for each camera swing, tap and card (`audio.sfx`).
+   - *Text times:* `startSec` and `endSec` of an overlay are seconds of the whole video. After you remove, move or resize a shot, move these times of every overlay in the later shots by the same amount, and delete the overlays of a removed shot. Overlays with only a `shotId` follow by themselves.
+4. **Sound.** Generate instrumental music at 120 bpm with a lift at the `reveal` or `open` shot, so the cuts fall on the beat; for other tempos stretch the shots to match, and the text times with them. Add a short sound for each camera swing, tap and card (`audio.sfx`).
 5. **Check like a viewer.** Render a `contact-sheet` with `--cols 6 --rows 4`. Fix what you see: an empty first frame, two neighbouring frames that look the same, a title touching the phone, cut-off text, the wrong moment of the recording. Then `validate --critique`, render, and look at frames of the finished video.
 
 Shots with `kind: "device"` take their camera from `motion.keyframes`. Useful distances: `cameraPosition` z 0.17 to 0.20 is a close-up, 0.24 the camera side, 0.38 to 0.40 a whole phone. Yaw 170 to 190 shows the back; go through 344 to 360 to spin on to the front.
 
 ### Foldable phone
 
-`iphone-duo` opens and shuts with `foldKeyframes` (`0` open, `1` shut). `screenSegment` plays on the inner display and `coverScreenSegment` on the outer one. Give the inner display a landscape recording; a portrait one is cropped to a third of its height. Without a landscape recording, use another phone.
+`iphone-duo` opens and shuts with `foldKeyframes` (`0` open, `1` shut). `screenSegment` plays on the inner display and `coverScreenSegment` on the outer one. It needs two recordings of the same app: a landscape one for the inner display (`open` and `sweep` in `fold_reveal`) and a portrait one for the outer display and the `phone` shot. `compose` puts each in its place:
+
+```bash
+npx vita-mockup-3d compose --blueprint fold_reveal --clip phone.mp4 --wide-clip tablet.mp4 --out scene.v1.json
+```
+
+A portrait recording on the inner display is cropped to a third of its height. Without a landscape recording, use another storyboard.
 
 ## 2. Standard 3-Step Workflow
 

@@ -8,7 +8,7 @@ import {
 const scenes = [
   ...listRecipeTemplates().map(({ id }) => [id, getRecipeTemplate(id)]),
   ...listPacingBlueprints().flatMap(({ id }) =>
-    ["9:16", "16:9"].map((aspectRatio) => [`${id} ${aspectRatio}`, composeSceneBlueprint({ theme: "apple_light", blueprint: id, aspectRatio })])),
+    ["9:16", "4:5", "1:1", "16:9"].map((aspectRatio) => [`${id} ${aspectRatio}`, composeSceneBlueprint({ theme: "apple_light", blueprint: id, aspectRatio })])),
 ];
 
 test("all template copy is a placeholder in square brackets, without numbers", async () => {
@@ -43,5 +43,34 @@ test("the calm storyboard has no visible cut between its phone shots", () => {
     const { timeSec: end, easing: a, ...last } = phone[i - 1].motion.keyframes.at(-1);
     const { timeSec: start, easing: b, ...first } = phone[i].motion.keyframes[0];
     assert.deepEqual([first, start, end], [last, 0, phone[i - 1].durationSec], phone[i].id);
+  }
+});
+
+test("a foldable phone gets the landscape recording inside and the portrait one outside", () => {
+  const scene = composeSceneBlueprint({
+    theme: "apple_light", blueprint: "fold_reveal", clip: { path: "phone.mp4", durationSec: 9 }, wideClip: { path: "wide.mp4", durationSec: 9 },
+  });
+  const [open, sweep, phone] = scene.shots;
+  const shown = (segment) => [segment.path, segment.startSec];
+  assert.deepEqual([open, sweep].map(({ devices: [duo] }) => [shown(duo.screenSegment), shown(duo.coverScreenSegment)]),
+    [[["wide.mp4", 0], ["phone.mp4", 0]], [["wide.mp4", 4], ["phone.mp4", 0]]]);
+  assert.deepEqual(shown(phone.screenSegment), ["phone.mp4", 0]);
+});
+
+test("every storyboard lasts as long as the list of blueprints says", () => {
+  for (const { id, targetDurationSec } of listPacingBlueprints().slice(0, 3)) {
+    const { shots } = composeSceneBlueprint({ theme: "apple_light", blueprint: id });
+    assert.equal(shots.reduce((sum, shot) => sum + shot.durationSec, 0), targetDurationSec, id);
+  }
+});
+
+test("every timed text of a storyboard lies inside its own shot", () => {
+  for (const { id } of listPacingBlueprints().slice(0, 3)) {
+    const { shots, overlays } = composeSceneBlueprint({ theme: "apple_light", blueprint: id });
+    for (const overlay of overlays.filter((o) => o.startSec !== undefined)) {
+      const index = shots.findIndex((shot) => shot.id === overlay.shotId);
+      const start = shots.slice(0, index).reduce((sum, shot) => sum + shot.durationSec, 0);
+      assert.ok(overlay.startSec >= start && overlay.endSec <= start + shots[index].durationSec, `${id}: ${overlay.id}`);
+    }
   }
 });

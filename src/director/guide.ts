@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { PACKAGE_ROOT } from "../package-root.js";
 import type { LightingPresetId, TypographyPresetId } from "../scene/presets.js";
-import { buildStoryboard, STORYBOARDS, type StoryboardId } from "./storyboards.js";
+import { buildStoryboard, FOLDABLE_DEVICE_ID, STORYBOARDS, type StoryboardId } from "./storyboards.js";
 import type { AmbientOrbConfig, BackgroundConfigV2, SafeZonePresetId, SceneConfigV2Input } from "../scene/schema.js";
 
 type BlueprintShotInput = SceneConfigV2Input["shots"][number];
@@ -179,12 +179,30 @@ function buildBlueprintOverlays(theme: ThemePresetDefinition, shots: BlueprintSh
   return overlays;
 }
 
+interface RecordingInput {
+  path: string;
+  durationSec: number;
+}
+
 /** Gives each phone shot the next part of the recording. Shots after its end show the last picture. */
-function playThroughShots(shots: BlueprintShotInput[], clip: { path: string; durationSec: number }): void {
+function playThroughShots(shots: BlueprintShotInput[], clip: RecordingInput, wideClip: RecordingInput | undefined): void {
+  const part = (recording: RecordingInput, startSec: number) => ({
+    path: recording.path, startSec: Number(Math.max(0, Math.min(startSec, recording.durationSec - 0.1)).toFixed(3)), fit: "cover" as const, keepAudio: false,
+  });
   let startSec = 0;
+  let wideStartSec = 0;
   for (const shot of shots) {
     if (shot.kind === "graphic") continue;
-    shot.screenSegment = { path: clip.path, startSec: Number(Math.max(0, Math.min(startSec, clip.durationSec - 0.1)).toFixed(3)), fit: "cover", keepAudio: false };
+    const foldable = shot.devices?.filter((device) => device.deviceId === FOLDABLE_DEVICE_ID) ?? [];
+    if (wideClip && foldable.length > 0) {
+      for (const device of foldable) {
+        device.screenSegment = part(wideClip, wideStartSec);
+        device.coverScreenSegment = part(clip, 0);
+      }
+      wideStartSec += shot.durationSec;
+      continue;
+    }
+    shot.screenSegment = part(clip, startSec);
     startSec += shot.durationSec;
   }
 }
@@ -209,7 +227,9 @@ export function composeSceneBlueprint(options: {
   safeZone?: SafeZonePresetId;
   deviceId?: string;
   /** A recording to show on every phone. It plays on from shot to shot. */
-  clip?: { path: string; durationSec: number };
+  clip?: RecordingInput;
+  /** A landscape recording of the same app, for the inner display of a foldable phone. */
+  wideClip?: RecordingInput;
 }): SceneConfigV2Input {
   if (!Object.hasOwn(THEME_CATALOG, options.theme)) {
     throw new Error(`Unknown theme "${String(options.theme)}". Valid: ${Object.keys(THEME_CATALOG).join(", ")}`);
@@ -227,7 +247,7 @@ export function composeSceneBlueprint(options: {
     shots = buildBlueprintShots(options.blueprint, isVertical);
     overlays = buildBlueprintOverlays(theme, shots, isVertical);
   }
-  if (options.clip) playThroughShots(shots, options.clip);
+  if (options.clip) playThroughShots(shots, options.clip, options.wideClip);
   return {
     schemaVersion: "2.0",
     ...(options.deviceId ? { deviceId: options.deviceId } : {}),

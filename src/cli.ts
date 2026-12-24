@@ -101,8 +101,8 @@ const COMMANDS: Record<string, CommandSpec> = {
   devices: { usage: "devices" },
   guide: { usage: "guide [topic] [--json]", switches: ["--json"], positionals: 1 },
   compose: {
-    usage: `compose [--theme <id>] [--blueprint <id>] [--aspect 9:16|1:1|4:5|16:9] [--clip <recording>] [--device <id>] ${SAFE_ZONE_USAGE} [--out <scene.json>] [--overwrite]`,
-    values: ["--theme", "--blueprint", "--aspect", "--clip", "--device", "--safe-zone", "--out"],
+    usage: `compose [--theme <id>] [--blueprint <id>] [--aspect 9:16|1:1|4:5|16:9] [--clip <recording>] [--wide-clip <landscape recording>] [--device <id>] ${SAFE_ZONE_USAGE} [--out <scene.json>] [--overwrite]`,
+    values: ["--theme", "--blueprint", "--aspect", "--clip", "--wide-clip", "--device", "--safe-zone", "--out"],
     choices: {
       "--theme": listThemePresets().map((theme) => theme.id),
       "--blueprint": listPacingBlueprints().map((blueprint) => blueprint.id),
@@ -553,9 +553,13 @@ async function handleCompose(rest: string[]): Promise<void> {
   const outFile = parseFlag(rest, "--out");
   const deviceId = parseFlag(rest, "--device");
   const clipPath = parseFlag(rest, "--clip");
-  const clip = clipPath ? { path: clipPath, durationSec: (await inspectMedia(clipPath)).durationSec } : undefined;
+  const wideClipPath = parseFlag(rest, "--wide-clip");
+  if (wideClipPath && !clipPath) throw new Error("--wide-clip needs --clip too, for the outer display and the other phones.");
+  const recording = async (file: string) => ({ path: file, durationSec: (await inspectMedia(file)).durationSec });
+  const clip = clipPath ? await recording(clipPath) : undefined;
+  const wideClip = wideClipPath ? await recording(wideClipPath) : undefined;
   const scene = composeSceneBlueprint({
-    theme, blueprint, aspectRatio, ...(safeZone ? { safeZone } : {}), ...(deviceId ? { deviceId } : {}), ...(clip ? { clip } : {}),
+    theme, blueprint, aspectRatio, ...(safeZone ? { safeZone } : {}), ...(deviceId ? { deviceId } : {}), ...(clip ? { clip } : {}), ...(wideClip ? { wideClip } : {}),
   });
   if (outFile) {
     await publishOutput(outFile, rest.includes("--overwrite"), [], (tempPath) =>
@@ -660,7 +664,7 @@ async function main(): Promise<void> {
       return handleBench(rest);
     default:
       console.error(
-        "Commands: preflight | schema [scene|shot|overlay|audio] | devices | guide [topic] [--json] | compose [--theme ...] [--blueprint ...] [--aspect ...] [--clip <f>] [--device <id>] [--out <f>] | inspect <file> | cutout <file> --rect x,y,w,h --out <png> | analyze-ref <ref.mp4> [--out <png>] | compare <a.mp4> <b.mp4> --out <png> [--times ...] [--diff-mask] | probe --scene <f> --out <png> [--time N | --shot id] | diff-scene <v1.json> <v2.json> | validate <scene.json> [--critique] | critique <scene.json> | preview --scene <f> --out <png> | contact-sheet --scene <f> --out <png> | render --scene <f> --out <mp4> [--draft] [--skip-critique] | bench [--v2]",
+        "Commands: preflight | schema [scene|shot|overlay|audio] | devices | guide [topic] [--json] | compose [--theme ...] [--blueprint ...] [--aspect ...] [--clip <f>] [--wide-clip <f>] [--device <id>] [--out <f>] | inspect <file> | cutout <file> --rect x,y,w,h --out <png> | analyze-ref <ref.mp4> [--out <png>] | compare <a.mp4> <b.mp4> --out <png> [--times ...] [--diff-mask] | probe --scene <f> --out <png> [--time N | --shot id] | diff-scene <v1.json> <v2.json> | validate <scene.json> [--critique] | critique <scene.json> | preview --scene <f> --out <png> | contact-sheet --scene <f> --out <png> | render --scene <f> --out <mp4> [--draft] [--skip-critique] | bench [--v2]",
       );
       process.exitCode = 1;
   }

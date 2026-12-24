@@ -19,7 +19,7 @@ export const STORYBOARDS: readonly { id: StoryboardId; displayName: string; targ
     summary: "Fast words on the beat -> phone spins from its back to its screen -> tilted close-up that pulls back -> feature cards over a blurred phone -> two colour flips -> three phones -> endcard. For most apps.",
   },
   {
-    id: "fold_reveal", displayName: "Foldable Reveal", targetDurationSec: 14,
+    id: "fold_reveal", displayName: "Foldable Reveal", targetDurationSec: 14.5,
     summary: "A shut foldable phone opens onto the wide layout -> sweep across the open display -> the same app on a phone -> endcard. For apps with a tablet or dashboard layout. Needs iphone-duo.",
   },
   {
@@ -27,6 +27,8 @@ export const STORYBOARDS: readonly { id: StoryboardId; displayName: string; targ
     summary: "One phone, one camera move without cuts: arrives, leans left, leans right, dives into a detail, returns. Calm; for finance, health and work apps.",
   },
 ];
+
+export const FOLDABLE_DEVICE_ID = "iphone-duo";
 
 interface Look {
   theme: ThemePresetDefinition;
@@ -55,7 +57,8 @@ function camera(...keyframes: ReturnType<typeof view>[]): NonNullable<Shot["moti
 /** Where a camera at `distance` looks so that the phone leaves room for the title. */
 function besideTitle(look: Look, distance: number): [number, number] {
   const height = 2 * distance * Math.tan((FOV_DEG * Math.PI) / 360);
-  return look.portrait ? [0, height * 0.14] : [-height * look.aspect * 0.2, 0];
+  // Two lines of text take a larger share of a 4:5 picture than of a 9:16 one.
+  return look.portrait ? [0, height * (look.aspect > 0.9 ? 0.25 : look.aspect > 0.7 ? 0.2 : 0.14)] : [-height * look.aspect * 0.2, 0];
 }
 
 const NO_SHADOW = { mode: "none" as const, opacity: 0 };
@@ -94,9 +97,9 @@ function endcard(look: Look): { shot: Shot; overlays: Overlay[] } {
   return {
     shot: { id: "endcard", kind: "graphic", durationSec: 3 },
     overlays: [
-      title(look, "endcard", "[Tên ứng dụng]", { slot: undefined, anchor: { xRatio: 0.5, yRatio: 0.42 }, align: "center", fontSizePx: 150, enterAnimation: "char_blur_in" }),
+      title(look, "endcard", "[Tên ứng dụng]", { slot: undefined, anchor: { xRatio: 0.5, yRatio: look.portrait ? 0.42 : 0.38 }, align: "center", fontSizePx: 150, enterAnimation: "char_blur_in" }),
       {
-        id: "endcard-cta", kind: "cta_pill", shotId: "endcard", text: "[Lời kêu gọi]", anchor: { xRatio: 0.5, yRatio: 0.62 },
+        id: "endcard-cta", kind: "cta_pill", shotId: "endcard", text: "[Lời kêu gọi]", anchor: { xRatio: 0.5, yRatio: look.portrait ? 0.62 : 0.7 },
         fontSizePx: 56, fontWeight: 700, buttonShape: "pill", accentRgb: [...theme.ctaFillRgb], colorRgb: [...theme.ctaTextRgb], elevationShadow: true, enterAnimation: "spring_pop", enterDurationSec: 0.6,
       },
     ],
@@ -106,11 +109,13 @@ function endcard(look: Look): { shot: Shot; overlays: Overlay[] } {
 function kineticLaunch(look: Look): { shots: Shot[]; overlays: Overlay[] } {
   const { theme } = look;
   const at = (distance: number) => besideTitle(look, distance);
+  const short = look.portrait && look.aspect > 0.7;
+  const square = !look.portrait && look.aspect < 1.3;
   const [flipBack, flipInk] = [theme.ctaFillRgb, theme.ctaTextRgb];
   const end = endcard(look);
   const side = (id: string, sign: 1 | -1) => ({
     id, zIndex: 0,
-    viewport: look.portrait ? { centerX: 0.5 - sign * 0.24, centerY: 0.65, heightRatio: 0.56 } : { centerX: 0.7 - sign * 0.14, centerY: 0.54, heightRatio: 0.72 },
+    viewport: look.portrait ? { centerX: 0.5 - sign * 0.24, centerY: short ? 0.74 : 0.65, heightRatio: short ? 0.5 : 0.56 } : { centerX: square ? 0.75 - sign * 0.14 : 0.7 - sign * 0.14, centerY: 0.54, heightRatio: square ? 0.48 : 0.72 },
     motion: camera(
       view(0, [4, sign * 40, sign * 16], 0.4, [0, 0], "linear", [-sign * 0.12, -0.05, 0]),
       view(0.6, [3, sign * 20, sign * 8], 0.4, [0, 0], "ease_out_back"),
@@ -157,7 +162,7 @@ function kineticLaunch(look: Look): { shots: Shot[]; overlays: Overlay[] } {
       {
         id: "trio", durationSec: 2.5, shadow: NO_SHADOW, devices: [side("left", 1), side("right", -1), {
           id: "center", zIndex: 1,
-          viewport: look.portrait ? { centerX: 0.5, centerY: 0.64, heightRatio: 0.64 } : { centerX: 0.7, centerY: 0.52, heightRatio: 0.82 },
+          viewport: look.portrait ? { centerX: 0.5, centerY: short ? 0.73 : 0.64, heightRatio: short ? 0.57 : 0.64 } : { centerX: square ? 0.75 : 0.7, centerY: 0.52, heightRatio: square ? 0.56 : 0.82 },
           motion: camera(
             view(0, [14, 0, 0], 0.4, [0, 0], "linear", [0, -0.2, 0]),
             view(0.5, [3, 0, 0], 0.4, [0, 0], "ease_out_back"),
@@ -174,10 +179,10 @@ function kineticLaunch(look: Look): { shots: Shot[]; overlays: Overlay[] } {
       title(look, "reveal", "[Lợi ích\n*chính*]", { startSec: 3.9, endSec: 5 }),
       caption(look, "detail", "[Thao tác trong clip]"),
       title(look, "whole", "[Kết quả\n*nhìn thấy*]"),
-      title(look, "cards", "[Tính năng\n*thứ hai*]"),
+      title(look, "cards", "[Tính năng\n*thứ hai*]", square ? { startSec: 8.5, endSec: 9.9 } : {}),
       {
         id: "card-main", kind: "callout", shotId: "cards", text: "[Thông tin thật]", startSec: 10, endSec: 11.5,
-        anchor: look.portrait ? { xRatio: 0.5, yRatio: 0.62 } : { xRatio: 0.7, yRatio: 0.5 }, fontSizePx: 44, elevationShadow: true, allowScreenOverlap: true,
+        anchor: look.portrait ? { xRatio: 0.5, yRatio: 0.62 } : { xRatio: square ? 0.5 : 0.7, yRatio: 0.5 }, fontSizePx: 44, ...(look.portrait || square ? {} : { maxWidthRatio: 0.44 }), elevationShadow: true, allowScreenOverlap: true,
         enterAnimation: "none", exitAnimation: "none", keyframes: [
           { timeSec: 0, offsetYPx: 120, scale: 0.55, rotationDeg: -6, opacity: 0 },
           { timeSec: 0.22, opacity: 1 },
@@ -191,18 +196,20 @@ function kineticLaunch(look: Look): { shots: Shot[]; overlays: Overlay[] } {
   };
 }
 
-function foldReveal(look: Look): { shots: Shot[]; overlays: Overlay[] } {
-  const wide = look.portrait ? Math.min(0.62, 0.3 / look.aspect) : 0.3;
+function foldReveal(format: Look): { shots: Shot[]; overlays: Overlay[] } {
+  // The open phone is wide, so a square picture also has the title above it.
+  const look = { ...format, portrait: format.aspect < 1.3 };
+  const wide = look.portrait ? Math.min(0.62, (look.aspect > 0.9 ? 0.37 : 0.3) / look.aspect) : 0.3;
   const at = (distance: number) => besideTitle(look, distance);
-  const middle: [number, number] = look.portrait ? [0, wide * 0.05] : at(0.44);
+  const middle: [number, number] = look.portrait ? [0, wide * (look.aspect > 0.9 ? 0.1 : 0.05)] : at(0.44);
   const far = look.portrait ? wide : 0.44;
-  const end = endcard(look);
+  const end = endcard(format);
   return {
     shots: [
       {
         id: "open", durationSec: 4, shadow: NO_SHADOW,
         devices: [{
-          id: "duo", deviceId: "iphone-duo", shadow: NO_SHADOW,
+          id: "duo", deviceId: FOLDABLE_DEVICE_ID, shadow: NO_SHADOW,
           foldKeyframes: [{ timeSec: 0.75, value: 1 }, { timeSec: 2, value: 0, easing: "ease_in_out_sine" }],
           motion: camera(
             view(0, [16, 38, -10], 0.21, [0.01, 0.012], "linear"),
@@ -215,7 +222,7 @@ function foldReveal(look: Look): { shots: Shot[]; overlays: Overlay[] } {
       {
         id: "sweep", durationSec: 3, shadow: NO_SHADOW,
         devices: [{
-          id: "duo", deviceId: "iphone-duo", shadow: NO_SHADOW,
+          id: "duo", deviceId: FOLDABLE_DEVICE_ID, shadow: NO_SHADOW,
           motion: camera(
             view(0, [-14, 24, 8], 0.17, [-0.038, 0.012], "linear"),
             view(3, [-10, -12, -3], 0.17, [0.038, 0], "ease_in_out_sine"),

@@ -5,7 +5,7 @@
 | `compose --blueprint` | Hợp với | Diễn biến |
 | :--- | :--- | :--- |
 | `kinetic_launch` (19 giây) | Đa số ứng dụng | 3 từ nhanh theo nhịp, 1 câu nêu nỗi khó chịu, máy xoay từ lưng ra trước, cận cảnh thao tác, kéo lùi, thẻ giao diện nổi, 2 thẻ đổi màu, 3 máy, thẻ kết |
-| `fold_reveal` (14 giây) | Ứng dụng có giao diện rộng hoặc bảng điều khiển | Máy gập mở ra, lướt ngang màn trong, cùng ứng dụng trên điện thoại, thẻ kết |
+| `fold_reveal` (14,5 giây) | Ứng dụng có giao diện rộng hoặc bảng điều khiển | Máy gập mở ra, lướt ngang màn trong, cùng ứng dụng trên điện thoại, thẻ kết |
 | `guided_tour` (16 giây) | Tài chính, sức khỏe, công việc | Một điện thoại, máy quay đi liền mạch qua 2 tính năng rồi vào cận cảnh |
 
 Sau đó đổi màu, chữ, đoạn clip và góc cận theo đúng ứng dụng. Các bước nằm ở mục "Make an ad" trong `AGENT_GUIDE.md`.
