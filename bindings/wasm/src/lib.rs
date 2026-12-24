@@ -46,7 +46,7 @@ struct FramePoseDto {
     shadow_scale: Option<f32>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Pass1MetaDto {
     frame_width: u32,
@@ -271,63 +271,87 @@ pub fn composite_pass2_frame(
     screen_height: u32,
     params_json: &str,
 ) -> Result<Vec<u8>, JsValue> {
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct MetaIn {
-        frame_width: u32,
-        frame_height: u32,
-        bbox_x: u32,
-        bbox_y: u32,
-        bbox_w: u32,
-        bbox_h: u32,
-        screens: Vec<ScreenProjection>,
+    let mut session = VideoCompositor::new(params_json)?;
+    session.set_body(meta_json, body_rgba.to_vec(), screen_alpha.to_vec(), glass_spec.to_vec())?;
+    if let Some(rgb) = screen_rgb.filter(|r| !r.is_empty() && screen_width > 0 && screen_height > 0) {
+        session.update_screen(&rgb, screen_width, screen_height, 0)?;
+    }
+    session.render()
+}
+
+/// One instance per video. The JS caller owns the timeline and sends only changed inputs.
+#[wasm_bindgen]
+pub struct VideoCompositor {
+    params: Pass2ParamsDto,
+    body: Option<Pass1Frame>,
+    screen: Option<Texture>,
+}
+
+#[wasm_bindgen]
+impl VideoCompositor {
+    #[wasm_bindgen(constructor)]
+    pub fn new(params_json: &str) -> Result<VideoCompositor, JsValue> {
+        let params = serde_json::from_str(params_json)
+            .map_err(|e| JsValue::from_str(&format!("Invalid Pass 2 params JSON: {e}")))?;
+        Ok(Self { params, body: None, screen: None })
     }
 
-    let meta: MetaIn = serde_json::from_str(meta_json)
-        .map_err(|e| JsValue::from_str(&format!("Invalid Pass 1 meta JSON: {e}")))?;
-    let params: Pass2ParamsDto = serde_json::from_str(params_json)
-        .map_err(|e| JsValue::from_str(&format!("Invalid Pass 2 params JSON: {e}")))?;
+    pub fn set_body(&mut self, meta_json: &str, body_rgba: Vec<u8>, screen_alpha: Vec<u8>, glass_spec: Vec<u8>) -> Result<(), JsValue> {
+        let meta: Pass1MetaDto = serde_json::from_str(meta_json)
+            .map_err(|e| JsValue::from_str(&format!("Invalid Pass 1 meta JSON: {e}")))?;
+        self.body = None;
+        self.body = Some(Pass1Frame {
+            frame_width: meta.frame_width,
+            frame_height: meta.frame_height,
+            bbox: vita_mockup_core::Bbox {
+                x: meta.bbox_x,
+                y: meta.bbox_y,
+                w: meta.bbox_w,
+                h: meta.bbox_h,
+            },
+            body_rgba,
+            screen_alpha,
+            glass_spec,
+            screens: meta.screens,
+        });
+        Ok(())
+    }
 
-    let pass1 = Pass1Frame {
-        frame_width: meta.frame_width,
-        frame_height: meta.frame_height,
-        bbox: vita_mockup_core::Bbox {
-            x: meta.bbox_x,
-            y: meta.bbox_y,
-            w: meta.bbox_w,
-            h: meta.bbox_h,
-        },
-        body_rgba: body_rgba.to_vec(),
-        screen_alpha: screen_alpha.to_vec(),
-        glass_spec: glass_spec.to_vec(),
-        screens: meta.screens,
-    };
-
-    let screen_tex = match screen_rgb {
-        Some(rgb) if !rgb.is_empty() && screen_width > 0 && screen_height > 0 => {
-            Some(Texture::from_rgb8_with_max_levels(
-                screen_width,
-                screen_height,
-                &rgb,
-                true,
-                5,
-            ))
+    pub fn update_screen(&mut self, rgb: &[u8], width: u32, height: u32, row: u32) -> Result<(), JsValue> {
+        if width == 0 || height == 0 || width > 16384 || height > 16384 {
+            return Err("Invalid texture dimensions".into());
         }
-        _ => None,
-    };
+        let stride = width as usize * 3;
+        if rgb.len() % stride != 0 || row >= height || rgb.len() / stride > (height-row) as usize {
+            return Err("Invalid texture rows".into());
+        }
+        if let Some(tex) = &mut self.screen {
+            if (tex.width, tex.height) == (width, height) {
+                tex.update_rgb_rows(row, rgb);
+                return Ok(());
+            }
+        }
+        if row != 0 || rgb.len() != stride * height as usize {
+            return Err("Missing initial texture".into());
+        }
+        self.screen = Some(Texture::from_rgb8_with_max_levels(width, height, rgb, true, 5));
+        Ok(())
+    }
 
-    let cfg = Pass2Config {
-        aniso_max_taps: params.aniso_max_taps,
-        glass_reflection_intensity: params.glass_reflection_intensity,
-    };
-
-    Ok(composite_pass2(
-        &pass1,
-        screen_tex.as_ref(),
-        &params.background,
-        &cfg,
-        params.rgba_output,
-    ))
+    pub fn render(&self) -> Result<Vec<u8>, JsValue> {
+        let params = &self.params;
+        let cfg = Pass2Config {
+            aniso_max_taps: params.aniso_max_taps,
+            glass_reflection_intensity: params.glass_reflection_intensity,
+        };
+        Ok(composite_pass2(
+            self.body.as_ref().ok_or("Missing frame")?,
+            self.screen.as_ref(),
+            &params.background,
+            &cfg,
+            params.rgba_output,
+        ))
+    }
 }
 
 /// Adds a 2-triangle baked soft elliptical floating shadow plane (near-zero CPU cost, zero flicker).

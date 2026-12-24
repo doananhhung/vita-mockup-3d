@@ -4,10 +4,12 @@ Follow this workflow when generating 3D device mockup videos or transparent stil
 
 ## 0. Sandbox Installation (`EALLOWREMOTE` Note)
 
+The published 1.2.0 tarball does not yet include screen-clip `fit` and source ranges, `--overwrite`, strict scene keys or BT.709 output; build from source for those.
+
 If `npm install https://...tgz` fails with `EALLOWREMOTE`, download the release tarball locally first and install from disk:
 
 ```bash
-curl -fsSL -o vita-mockup-3d.tgz https://github.com/doananhhung/vita-mockup-3d/releases/download/v1.1.0/vita-mockup-3d-1.1.0.tgz
+curl -fsSL -o vita-mockup-3d.tgz https://github.com/doananhhung/vita-mockup-3d/releases/download/v1.2.0/vita-mockup-3d-1.2.0.tgz
 npm install ./vita-mockup-3d.tgz
 rm -f ./vita-mockup-3d.tgz
 ```

@@ -1,7 +1,8 @@
 // Child process for failure tests. Reads a job file, renders, prints one JSON line, and must then
 // exit on its own. `failAtRead` throws inside the composite loop; `killAtRead` kills the FFmpeg
 // children there instead, as if the encoder had died. `breakOutput` makes the encoder write something
-// else than asked while still succeeding, and `breakDecode` makes the screen decoder fail.
+// else than asked while still succeeding, and `breakDecode` makes the screen decoder fail. `shortBody`
+// hands Pass 2 a truncated body buffer, which makes the Wasm compositor trap.
 import childProcess from "node:child_process";
 import { readFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
@@ -50,7 +51,16 @@ class InjectingCache extends Pass1Cache {
   }
 }
 
+class ShortBodyCache extends Pass1Cache {
+  async get(key, index) {
+    const hit = await super.get(key, index);
+    if (hit) hit.frame.bodyRgba = hit.frame.bodyRgba.subarray(0, 400);
+    return hit;
+  }
+}
+
 const options = { ...job.options };
+if (job.shortBody) options.cache = new ShortBodyCache(options.cacheDir, 1 << 26, 1 << 26);
 if (job.failAtRead || job.killAtRead) options.cache = new InjectingCache(options.cacheDir, 1 << 26, 1 << 26);
 const start = performance.now();
 const report = { ok: true };
@@ -59,7 +69,7 @@ try {
   report.result = await (renders[job.kind] ?? renderVideo)(options);
 } catch (err) {
   report.ok = false;
-  report.message = err.message;
+  report.message = err?.message ?? String(err); // Wasm can throw a bare string
 }
 report.msAfterFailure = performance.now() - (failedAt ?? start);
 report.ffmpegChildren = ffmpegChildren();

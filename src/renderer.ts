@@ -50,7 +50,15 @@ interface WasmMockupSessionHandle {
   free(): void;
 }
 
+interface VideoCompositor {
+  set_body(meta: string, rgba: Uint8Array, alpha: Uint8Array, spec: Uint8Array): void;
+  update_screen(rgb: Uint8Array, width: number, height: number, row: number): void;
+  render(): Uint8Array;
+  free(): void;
+}
+
 interface WasmModuleBindings {
+  VideoCompositor: new (params: string) => VideoCompositor;
   MockupSession: new (glbBytes: Uint8Array, hdrBytes?: Uint8Array) => WasmMockupSessionHandle;
   composite_pass2_frame(
     metaJson: string,
@@ -73,7 +81,7 @@ function loadWasmBindings(): WasmModuleBindings {
   const require = createRequire(import.meta.url);
   const wasmEntryPath = path.join(PACKAGE_ROOT, "pkg", "vita_mockup_wasm.js");
   const mod = require(wasmEntryPath) as Partial<WasmModuleBindings>;
-  if (typeof mod.MockupSession !== "function" || typeof mod.composite_pass2_frame !== "function") {
+  if (typeof mod.VideoCompositor !== "function" || typeof mod.MockupSession !== "function" || typeof mod.composite_pass2_frame !== "function") {
     throw new Error(`WASM module at ${wasmEntryPath} is missing expected exports`);
   }
   cachedWasmBindings = mod as WasmModuleBindings;
@@ -795,6 +803,8 @@ export interface RenderVideoResult {
   workerCountUsed: number;
   pass1RenderedFrames: number;
   pass1ReusedFrames: number;
+  pass2ReusedFrames: number;
+  screenRowsUploaded: number;
   pass1CacheHitsRam: number;
   pass1CacheHitsDisk: number;
   totalWallMs: number;
@@ -857,6 +867,26 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
     }
   }
 
+  // Keep a single newly rendered pose alive through its first composite.
+  // Its compressed copy still serves subsequent videos.
+  let singleBody: CachedPass1Frame | undefined;
+  async function renderAndStore(session: WasmMockupSessionHandle, index: number, pose: string) {
+    const handle = session.render_pass1_frame(setupJson, pose);
+    let frame: CachedPass1Frame;
+    try {
+      frame = {
+        metaJson: handle.meta_json,
+        bodyRgba: handle.body_rgba(),
+        screenAlpha: handle.screen_alpha(),
+        glassSpec: handle.glass_spec(),
+      };
+    } finally {
+      handle.free();
+    }
+    await cache.put(cacheKey, index, frame);
+    return frame;
+  }
+
   let pass1RenderedFrames = 0;
   let workerCountUsed = 1;
 
@@ -877,17 +907,8 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
       const session = new wasm.MockupSession(glbBytes, hdrBytes);
       try {
         for (const task of missingTasks) {
-          const handle = session.render_pass1_frame(setupJson, task.poseJson);
-          try {
-            await cache.put(cacheKey, task.frameIndex, {
-              metaJson: handle.meta_json,
-              bodyRgba: handle.body_rgba(),
-              screenAlpha: handle.screen_alpha(),
-              glassSpec: handle.glass_spec(),
-            });
-          } finally {
-            handle.free();
-          }
+          const frame = await renderAndStore(session, task.frameIndex, task.poseJson);
+          if (firstByPose.size === 1) singleBody = frame;
           pass1RenderedFrames += 1;
         }
       } finally {
@@ -938,34 +959,66 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
   const screenDecodeH = clip?.fit.texture.height ?? 0;
   let reader: SourceFrameReader | null = null;
 
-  let body: CachedPass1Frame | undefined;
+  let pass2ReusedFrames = 0;
+  let screenRowsUploaded = 0;
+  let uploaded: Buffer | undefined;
+  let rgb24: Uint8Array | undefined;
+  let visible = false;
+  let compositor: VideoCompositor | null = null;
+  // One session renders any cache entries found broken; it parses the model once.
+  let repair: WasmMockupSessionHandle | null = null;
   try {
+    compositor = new wasm.VideoCompositor(pass2ParamsJson); // before any FFmpeg process
     encoder = openVideoEncodePipe(encodeOpts);
     if (clip) reader = clip.openReader(clip.frames.map((_, i) => i));
     for (let i = 0; i < totalFrames; i++) {
       const tRead = performance.now();
       const index = bodyIndices[i]!;
-      if (index !== bodyIndices[i - 1]) {
-        body = (await cache.get(cacheKey, index))?.frame;
-      }
-      if (!body) {
-        throw new Error(`Missing Pass 1 cache entry for key=${cacheKey} frame=${index}`);
+      const changedPose = index !== bodyIndices[i - 1];
+      if (changedPose) {
+        let body = singleBody ?? (await cache.get(cacheKey, index))?.frame;
+        singleBody = undefined;
+        if (!body) {
+          // A disk entry can be corrupt or evicted between probe and consumption.
+          repair ??= new wasm.MockupSession(glbBytes, hdrBytes);
+          const pose = JSON.stringify(computeFramePose(scene, index, totalFrames));
+          body = await renderAndStore(repair, index, pose);
+          const hit = preCachedSources.get(index);
+          preCachedSources.delete(index); // a pose can stop being a hit only once
+          if (hit === "disk") pass1CacheHitsDisk--;
+          if (hit === "ram") pass1CacheHitsRam--;
+          pass1RenderedFrames++;
+        }
+        visible = Boolean(JSON.parse(body.metaJson).screens[0]?.visible);
+        compositor.set_body(body.metaJson, body.bodyRgba, body.screenAlpha, body.glassSpec);
       }
       pass1Ms += performance.now() - tRead;
 
       const tP2 = performance.now();
+      // Decode every output frame, also behind the phone. Compare with the last upload, not the
+      // previous frame, so a change made while the screen was hidden shows when it turns back.
       const screenFrame = clip ? await reader!.frame(clip.frames[i]!.sourceIndex) : undefined;
-
-      const rgb24 = wasm.composite_pass2_frame(
-        body.metaJson,
-        body.bodyRgba,
-        body.screenAlpha,
-        body.glassSpec,
-        screenFrame,
-        screenDecodeW,
-        screenDecodeH,
-        pass2ParamsJson,
-      );
+      let changedUI = false;
+      if (visible && screenFrame && screenFrame !== uploaded) {
+        if (!uploaded || !uploaded.equals(screenFrame)) {
+          const stride = screenDecodeW * 3;
+          let start = 0, end = screenFrame.length;
+          if (uploaded) {
+            const block = 8 * stride;
+            while (start + block <= end && screenFrame.compare(uploaded, start, start + block, start, start + block) === 0) start += block;
+            while (end - block >= start && screenFrame.compare(uploaded, end - block, end, end - block, end) === 0) end -= block;
+          }
+          compositor.update_screen(screenFrame.subarray(start, end), screenDecodeW, screenDecodeH, start / stride);
+          screenRowsUploaded += (end - start) / stride;
+          changedUI = true;
+        }
+        uploaded = screenFrame;
+      }
+      if (changedPose || changedUI || !rgb24) {
+        rgb24 = compositor.render();
+      } else {
+        pass2ReusedFrames++;
+      }
 
       await encoder.writeFrame(rgb24);
       pass2AndEncodeMs += performance.now() - tP2;
@@ -988,6 +1041,12 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
     await encoder?.abort().catch(() => {});
     await reader?.close().catch(() => {});
     await output.discard();
+    // Last: after a trap the handles are still borrowed, and free() throws.
+    for (const handle of [compositor, repair]) {
+      try {
+        handle?.free();
+      } catch {}
+    }
   }
 
   const result: RenderVideoResult = {
@@ -996,6 +1055,8 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
     totalFrames,
     workerCountUsed,
     pass1RenderedFrames,
+    pass2ReusedFrames,
+    screenRowsUploaded,
     pass1ReusedFrames: totalFrames - firstByPose.size,
     pass1CacheHitsRam,
     pass1CacheHitsDisk,

@@ -450,7 +450,7 @@ export function openScreenDecodePipe(
     progressedAt = performance.now();
     chunks.push(chunk);
     bufferedBytes += chunk.length;
-    if (bufferedBytes >= frameBytes * 4) {
+    if (bufferedBytes >= frameBytes * 2) {
       proc.stdout.pause();
     }
     wake();
@@ -495,7 +495,7 @@ export function openScreenDecodePipe(
       }
     }
     bufferedBytes -= count;
-    if (bufferedBytes < frameBytes * 2 && !stdoutEnded) {
+    if (bufferedBytes < frameBytes && !stdoutEnded) {
       proc.stdout.resume();
     }
     return out;

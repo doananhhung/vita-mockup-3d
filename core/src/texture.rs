@@ -39,6 +39,27 @@ impl std::fmt::Debug for Texture {
 }
 
 impl Texture {
+    /// Replace whole RGB scanlines and refresh only affected rows of each mip.
+    /// The same downsampler is used for full builds and incremental updates.
+    pub fn update_rgb_rows(&mut self, row: u32, rgb: &[u8]) {
+        let width = self.width as usize;
+        let mut start = row as usize;
+        let mut end = start + rgb.len() / (3 * width);
+        assert!(end <= self.height as usize && rgb.len() % (3 * width) == 0);
+        let levels = Arc::make_mut(&mut self.levels);
+        for (dst, src) in levels[0].data[start * width..end * width].iter_mut().zip(rgb.chunks_exact(3)) {
+            *dst = [src[0], src[1], src[2], 255];
+        }
+        for i in 1..levels.len() {
+            let (prev, rest) = levels.split_at_mut(i);
+            let next = &mut rest[0];
+            start /= 2;
+            end = end.div_ceil(2).min(next.height as usize);
+            if start >= end { break; }
+            downsample_rows(&prev[i-1], self.srgb, start, end, &mut next.data);
+        }
+    }
+
     /// Makes a texture from tightly packed rows of straight (not premultiplied) RGBA8.
     pub fn from_rgba8(width: u32, height: u32, rgba: &[u8], srgb: bool) -> Self {
         let (width, height) = (width.max(1), height.max(1));
@@ -295,16 +316,23 @@ fn linear_to_srgb_u8_lut() -> &'static [u8; ENCODE_LUT_SIZE] {
 fn downsample(level: &Level, srgb: bool) -> Level {
     let width = (level.width / 2).max(1);
     let height = (level.height / 2).max(1);
+    let mut data = vec![[0; 4]; (width * height) as usize];
+    downsample_rows(level, srgb, 0, height as usize, &mut data);
+    Level { width, height, data }
+}
+
+fn downsample_rows(level: &Level, srgb: bool, start: usize, end: usize, data: &mut [[u8; 4]]) {
+    let width = (level.width / 2).max(1);
     let src_w = level.width as usize;
     let src_h = level.height as usize;
     let src = level.data.as_slice();
-    let mut data = Vec::with_capacity((width * height) as usize);
+
 
     if srgb {
         let dec = srgb_lut();
         let enc = linear_to_srgb_u8_lut();
         let max_idx = (ENCODE_LUT_SIZE - 1) as f32;
-        for y in 0..height as usize {
+        for y in start..end {
             let sy0 = y * 2;
             let sy1 = (sy0 + 1).min(src_h - 1);
             let row0 = sy0 * src_w;
@@ -320,16 +348,16 @@ fn downsample(level: &Level, srgb: bool) -> Level {
                 let g = (dec[p00[1] as usize] + dec[p10[1] as usize] + dec[p01[1] as usize] + dec[p11[1] as usize]) * 0.25;
                 let b = (dec[p00[2] as usize] + dec[p10[2] as usize] + dec[p01[2] as usize] + dec[p11[2] as usize]) * 0.25;
                 let a = ((u16::from(p00[3]) + u16::from(p10[3]) + u16::from(p01[3]) + u16::from(p11[3]) + 2) >> 2) as u8;
-                data.push([
+                data[y * width as usize + x] = [
                     enc[((r * max_idx) as usize).min(ENCODE_LUT_SIZE - 1)],
                     enc[((g * max_idx) as usize).min(ENCODE_LUT_SIZE - 1)],
                     enc[((b * max_idx) as usize).min(ENCODE_LUT_SIZE - 1)],
                     a,
-                ]);
+                ];
             }
         }
     } else {
-        for y in 0..height as usize {
+        for y in start..end {
             let sy0 = y * 2;
             let sy1 = (sy0 + 1).min(src_h - 1);
             let row0 = sy0 * src_w;
@@ -341,23 +369,44 @@ fn downsample(level: &Level, srgb: bool) -> Level {
                 let p10 = src[row0 + sx1];
                 let p01 = src[row1 + sx0];
                 let p11 = src[row1 + sx1];
-                data.push([
+                data[y * width as usize + x] = [
                     ((u16::from(p00[0]) + u16::from(p10[0]) + u16::from(p01[0]) + u16::from(p11[0]) + 2) >> 2) as u8,
                     ((u16::from(p00[1]) + u16::from(p10[1]) + u16::from(p01[1]) + u16::from(p11[1]) + 2) >> 2) as u8,
                     ((u16::from(p00[2]) + u16::from(p10[2]) + u16::from(p01[2]) + u16::from(p11[2]) + 2) >> 2) as u8,
                     ((u16::from(p00[3]) + u16::from(p10[3]) + u16::from(p01[3]) + u16::from(p11[3]) + 2) >> 2) as u8,
-                ]);
+                ];
             }
         }
-    }
-    Level {
-        width,
-        height,
-        data,
     }
 }
 
 pub(crate) fn srgb_lut() -> &'static [f32; 256] {
     static LUT: OnceLock<[f32; 256]> = OnceLock::new();
     LUT.get_or_init(|| std::array::from_fn(|i| srgb_to_linear(i as f32 / 255.0)))
+}
+
+#[cfg(test)]
+mod incremental_tests {
+    use super::*;
+
+    #[test]
+    fn incremental_rows_match_full_rebuild_at_every_level() {
+        for (width, height) in [(17, 33), (32, 64), (1, 17), (31, 1)] {
+            let stride = width as usize * 3;
+            let mut rgb = vec![0; stride * height as usize];
+            let mut texture = Texture::from_rgb8_with_max_levels(width, height, &rgb, true, 5);
+            for row in 0..height {
+                let start = row as usize * stride;
+                let strip = &mut rgb[start..start + stride];
+                for (i, byte) in strip.iter_mut().enumerate() {
+                    *byte = (i + 17 * row as usize) as u8;
+                }
+                texture.update_rgb_rows(row, strip);
+                let full = Texture::from_rgb8_with_max_levels(width, height, &rgb, true, 5);
+                for (a, b) in texture.levels.iter().zip(full.levels.iter()) {
+                    assert_eq!(a.data, b.data);
+                }
+            }
+        }
+    }
 }

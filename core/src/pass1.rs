@@ -7,7 +7,7 @@
 use glam::{Mat3, Mat4, Vec2, Vec3, Vec4};
 use serde::{Deserialize, Serialize};
 
-use crate::render::{post, prepare, raster, shade::ShadeContext, shadow::ShadowMap};
+use crate::render::{prepare, raster, shade::ShadeContext, shadow::ShadowMap};
 use crate::{Background, Camera, NodeId, Rgb, Scene, ToneMapping};
 
 /// Maximum linear HDR radiance represented in `glass_spec` RGB8 (`255 -> GLASS_SPEC_MAX`).
@@ -200,15 +200,7 @@ pub fn render_pass1(
             inverse_view_proj: view_proj.inverse(),
             multisample: config.msaa_samples >= 4,
         },
-        config.tile_size,
-    );
-
-    let full_body_rgba = post::encode(
-        &raster_out.body_hdr,
-        width,
-        height,
-        config.exposure,
-        config.tone_mapping,
+        config,
     );
 
     // Compute tight bounding boxes for full Pass 1 content and for SCREEN_0 specifically.
@@ -217,7 +209,7 @@ pub fn render_pass1(
     for y in 0..height {
         for x in 0..width {
             let idx = y * width + x;
-            let ba = full_body_rgba[idx * 4 + 3];
+            let ba = raster_out.body_rgba[idx][3];
             let sa = raster_out.screen_alpha[idx];
             if ba > 0 || sa > 0 {
                 min_x = min_x.min(x);
@@ -262,19 +254,12 @@ pub fn render_pass1(
     let mut body_rgba = Vec::with_capacity(bw * bh * 4);
     let mut screen_alpha = Vec::with_capacity(bw * bh);
     let mut glass_spec = Vec::with_capacity(bw * bh * 3);
-    let inv_spec_max = 255.0 / GLASS_SPEC_MAX;
-
     for y in bbox.y as usize..(bbox.y + bbox.h) as usize {
-        for x in bbox.x as usize..(bbox.x + bbox.w) as usize {
-            let idx = y * width + x;
-            let p4 = idx * 4;
-            body_rgba.extend_from_slice(&full_body_rgba[p4..p4 + 4]);
-            screen_alpha.push(raster_out.screen_alpha[idx]);
-            let sp = raster_out.glass_spec[idx];
-            glass_spec.push((sp.x * inv_spec_max).clamp(0.0, 255.0).round() as u8);
-            glass_spec.push((sp.y * inv_spec_max).clamp(0.0, 255.0).round() as u8);
-            glass_spec.push((sp.z * inv_spec_max).clamp(0.0, 255.0).round() as u8);
-        }
+        let start = y * width + bbox.x as usize;
+        let row = start..start + bw;
+        body_rgba.extend_from_slice(raster_out.body_rgba[row.clone()].as_flattened());
+        screen_alpha.extend_from_slice(&raster_out.screen_alpha[row.clone()]);
+        glass_spec.extend_from_slice(raster_out.glass_spec[row].as_flattened());
     }
 
     let mut screens = Vec::new();

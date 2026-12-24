@@ -127,19 +127,19 @@ fn bin_with_tile(
     bins
 }
 
-/// Output of Pass 1 rasterization before bounding-box cropping and sRGB encoding.
+/// Output of Pass 1 rasterization before bounding-box cropping.
 pub(crate) struct Pass1RasterOutput {
-    /// Premultiplied linear HDR of body + shadows (screen samples contribute zero).
-    pub body_hdr: Vec<Vec4>,
+    /// Premultiplied sRGB of body + shadows (screen samples contribute zero).
+    pub body_rgba: Vec<[u8; 4]>,
     /// Exact MSAA coverage of `SCREEN_0` (`0..=255`).
     pub screen_alpha: Vec<u8>,
-    /// Unscaled unit Fresnel glass specular reflection in linear RGB (zero where `screen_alpha == 0`).
-    pub glass_spec: Vec<Vec3>,
+    /// Quantized glass specular reflection (zero where `screen_alpha == 0`).
+    pub glass_spec: Vec<[u8; 3]>,
 }
 
 /// Renders Pass 1 with separated device body/shadows vs replaceable screen mask + glass specular.
-pub(crate) fn rasterize_pass1(frame: &Frame, tile_size: usize) -> Pass1RasterOutput {
-    let tile_size = tile_size.clamp(8, 128);
+pub(crate) fn rasterize_pass1(frame: &Frame, config: &crate::pass1::Pass1Config) -> Pass1RasterOutput {
+    let tile_size = config.tile_size.clamp(8, 128);
     let (w, h) = (frame.width, frame.height);
     let tiles_x = w.div_ceil(tile_size);
     let tiles = tiles_x * h.div_ceil(tile_size);
@@ -156,14 +156,17 @@ pub(crate) fn rasterize_pass1(frame: &Frame, tile_size: usize) -> Pass1RasterOut
         tile_size,
     );
 
-    let mut body_hdr = vec![Vec4::ZERO; w * h];
+    let mut body_rgba = vec![[0; 4]; w * h];
     let mut screen_alpha = vec![0u8; w * h];
-    let mut glass_spec = vec![Vec3::ZERO; w * h];
-    let body_target = SharedMut::new(&mut body_hdr);
+    let mut glass_spec = vec![[0; 3]; w * h];
+    let body_target = SharedMut::new(&mut body_rgba);
     let mask_target = SharedMut::new(&mut screen_alpha);
     let spec_target = SharedMut::new(&mut glass_spec);
 
     (0..tiles).into_par_iter().for_each(|tile| {
+        if opaque_bins[tile].is_empty() && blended_bins[tile].is_empty() {
+            return;
+        }
         let (x0, y0) = (tile % tiles_x * tile_size, tile / tiles_x * tile_size);
         let rect = Rect {
             x0,
@@ -178,18 +181,21 @@ pub(crate) fn rasterize_pass1(frame: &Frame, tile_size: usize) -> Pass1RasterOut
             rect,
             |x, y, body, sa, spec| {
                 let idx = y * w + x;
+                let rgba = super::post::encode_pixel(body, x, y, config.exposure, config.tone_mapping);
+                let scale = 255.0 / crate::pass1::GLASS_SPEC_MAX;
+                let glass = spec.to_array().map(|v| (v * scale).clamp(0.0, 255.0).round() as u8);
                 // SAFETY: tiles are disjoint so each pixel index is written by at most one thread.
                 unsafe {
-                    body_target.write(idx, body);
+                    body_target.write(idx, rgba);
                     mask_target.write(idx, sa);
-                    spec_target.write(idx, spec);
+                    spec_target.write(idx, glass);
                 }
             },
         );
     });
 
     Pass1RasterOutput {
-        body_hdr,
+        body_rgba,
         screen_alpha,
         glass_spec,
     }
