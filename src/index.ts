@@ -3,6 +3,7 @@ export {
   DEFAULT_DEVICE_ID,
   deviceMetaSchema,
   sceneConfigSchema,
+  SceneValidationError,
   validateScene,
   type DeviceMeta,
   type MotionKeyframe,

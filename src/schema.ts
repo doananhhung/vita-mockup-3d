@@ -1,4 +1,20 @@
 import { z } from "zod";
+import { describeUnknownName } from "./suggest.js";
+
+/** `z.object` that rejects unknown keys and suggests the closest valid one. */
+function strictObject<T extends z.ZodRawShape>(shape: T) {
+  const keys = Object.keys(shape);
+  return z
+    .object(shape, {
+      errorMap: (issue, context) => ({
+        message:
+          issue.code === z.ZodIssueCode.unrecognized_keys
+            ? issue.keys.map((key) => describeUnknownName("key", key, keys)).join(" ")
+            : context.defaultError,
+      }),
+    })
+    .strict();
+}
 
 export const rgbTupleSchema = z.tuple([
   z.number().int().min(0).max(255),
@@ -15,9 +31,9 @@ export const vec3Schema = z.tuple([
 export const aspectPresetSchema = z.enum(["9:16", "1:1", "4:5", "16:9"]);
 
 export const backgroundSchema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("transparent") }),
-  z.object({ type: z.literal("solid"), rgb: rgbTupleSchema }),
-  z.object({
+  strictObject({ type: z.literal("transparent") }),
+  strictObject({ type: z.literal("solid"), rgb: rgbTupleSchema }),
+  strictObject({
     type: z.literal("linear_gradient"),
     topRgb: rgbTupleSchema,
     bottomRgb: rgbTupleSchema,
@@ -40,7 +56,7 @@ export const easingSchema = z.enum([
   "ease_in_out_sine",
 ]);
 
-export const motionKeyframeSchema = z.object({
+export const motionKeyframeSchema = strictObject({
   /** Timestamp in seconds from the start of the video. */
   timeSec: z.number().min(0),
   /** Easing applied along the segment arriving at this keyframe. */
@@ -58,20 +74,18 @@ export type MotionKeyframe = z.infer<typeof motionKeyframeSchema>;
 
 export const DEFAULT_DEVICE_ID = "iphone-15-pro-max";
 
-export const sceneConfigSchema = z.object({
+export const sceneConfigSchema = strictObject({
   schemaVersion: z.literal("1.0").default("1.0"),
   deviceId: z.string().min(1).default(DEFAULT_DEVICE_ID),
   /** Use the bundled materials of each model. */
   materialMode: z.literal("realistic").default("realistic"),
-  resolution: z
-    .object({
-      width: z.number().int().min(64).max(3840),
-      height: z.number().int().min(64).max(3840),
-    })
-    .default({ width: 1080, height: 1920 }),
+  resolution: strictObject({
+    width: z.number().int().min(64).max(3840),
+    height: z.number().int().min(64).max(3840),
+  }).default({ width: 1080, height: 1920 }),
   fps: z.number().int().min(1).max(60).default(30),
   durationSec: z.number().positive().max(60),
-  motion: z.object({
+  motion: strictObject({
     archetype: motionArchetypeSchema.default("hero_reveal"),
     easing: easingSchema.default("ease_in_out_cubic"),
     yawStartDeg: z.number().finite().default(-22),
@@ -84,45 +98,39 @@ export const sceneConfigSchema = z.object({
     /** Multi-beat timeline keyframes (used when `archetype === "keyframes"` or >= 2 points provided). */
     keyframes: z.array(motionKeyframeSchema).optional(),
   }),
-  lighting: z
-    .object({
-      envPreset: z.string().min(1).default("studio"),
-      envIntensity: z.number().min(0).max(5).default(1.0),
-      envRotationDeg: z.number().finite().default(0),
-      exposure: z.number().min(0.1).max(4).default(1.0),
-      toneMapping: z.enum(["aces", "neutral", "linear"]).default("aces"),
-      /** Finite-distance soft spotlight pool intensity (default: 0.32 for `studio`, 0.10 for `studio_bright`). */
-      spotIntensity: z.number().min(0).max(5).optional(),
-    })
-    .default({
-      envPreset: "studio",
-      envIntensity: 1.0,
-      envRotationDeg: 0,
-      exposure: 1.0,
-      toneMapping: "aces",
-    }),
-  shadow: z
-    .object({
-      mode: z.enum(["floating", "floor", "none"]).default("floating"),
-      opacity: z.number().min(0).max(1).default(0.52),
-      offsetY: z.number().finite().optional(),
-    })
-    .default({
-      mode: "floating",
-      opacity: 0.52,
-    }),
+  lighting: strictObject({
+    envPreset: z.string().min(1).default("studio"),
+    envIntensity: z.number().min(0).max(5).default(1.0),
+    envRotationDeg: z.number().finite().default(0),
+    exposure: z.number().min(0.1).max(4).default(1.0),
+    toneMapping: z.enum(["aces", "neutral", "linear"]).default("aces"),
+    /** Finite-distance soft spotlight pool intensity (default: 0.32 for `studio`, 0.10 for `studio_bright`). */
+    spotIntensity: z.number().min(0).max(5).optional(),
+  }).default({
+    envPreset: "studio",
+    envIntensity: 1.0,
+    envRotationDeg: 0,
+    exposure: 1.0,
+    toneMapping: "aces",
+  }),
+  shadow: strictObject({
+    mode: z.enum(["floating", "floor", "none"]).default("floating"),
+    opacity: z.number().min(0).max(1).default(0.52),
+    offsetY: z.number().finite().optional(),
+  }).default({
+    mode: "floating",
+    opacity: 0.52,
+  }),
   glassReflectionIntensity: z.number().min(0).max(1).optional(),
   background: backgroundSchema.default({
     type: "linear_gradient",
     topRgb: [244, 246, 250],
     bottomRgb: [222, 228, 238],
   }),
-  screenClip: z
-    .object({
-      path: z.string().min(1),
-      keepAudio: z.boolean().default(true),
-    })
-    .optional(),
+  screenClip: strictObject({
+    path: z.string().min(1),
+    keepAudio: z.boolean().default(true),
+  }).optional(),
 });
 
 export type SceneConfig = z.infer<typeof sceneConfigSchema>;
@@ -156,6 +164,34 @@ export const deviceMetaSchema = z.object({
 
 export type DeviceMeta = z.infer<typeof deviceMetaSchema>;
 
+/** A `ZodError` whose message names each field in plain words. */
+export class SceneValidationError extends z.ZodError {
+  override get message(): string {
+    const lines = this.issues.map((issue) => `  ${formatPath(issue.path)}: ${issue.message}`);
+    return `Invalid scene:\n${lines.join("\n")}`;
+  }
+}
+
+function formatPath(segments: Array<string | number>): string {
+  const path = segments.reduce<string>(
+    (text, segment) =>
+      typeof segment === "number" ? `${text}[${segment}]` : text ? `${text}.${segment}` : segment,
+    "",
+  );
+  return path || "scene";
+}
+
 export function validateScene(input: unknown): SceneConfig {
-  return sceneConfigSchema.parse(input);
+  const result = sceneConfigSchema.safeParse(input);
+  if (result.success) return result.data;
+  const issues = result.error.issues.map((issue) => {
+    let value: unknown = input;
+    for (const segment of issue.path) value = (value as Record<string | number, unknown> | undefined)?.[segment];
+    // Range errors do not say what was given; add it.
+    const ranged = issue.code === z.ZodIssueCode.too_small || issue.code === z.ZodIssueCode.too_big;
+    return ranged && typeof value !== "object"
+      ? { ...issue, message: `${issue.message} (got ${JSON.stringify(value)})` }
+      : issue;
+  });
+  throw new SceneValidationError(issues);
 }
