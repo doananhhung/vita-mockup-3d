@@ -106,6 +106,14 @@ export async function resolveMediaSource(name: string, field = "screenClip.path"
   throw new Error(`${field}: "${name}" ${found ? "is a folder; give a file" : "does not exist"}.`);
 }
 
+async function firstFrameRotation(input: string): Promise<number | undefined> {
+  const out = await ffprobe([
+    "-select_streams", "v:0", "-read_intervals", "%+#1", "-show_entries", "frame_side_data=rotation", input,
+  ]);
+  const frames = z.array(ffprobeStreamSchema.pick({ side_data_list: true })).parse((out as { frames?: unknown }).frames ?? []);
+  return frames[0]?.side_data_list?.find((data) => data.rotation !== undefined)?.rotation;
+}
+
 async function probeStreams({ name: filePath, input }: MediaSource) {
   const parsed = ffprobeOutputSchema.parse(await ffprobe(["-show_streams", "-show_format", input]));
   const video = parsed.streams.find((s) => s.codec_type === "video");
@@ -121,8 +129,11 @@ async function probeStreams({ name: filePath, input }: MediaSource) {
 
   const [sarNum, sarDen] = (video.sample_aspect_ratio ?? "").split(":").map(Number);
   const sampleAspectRatio = sarNum && sarDen ? sarNum / sarDen : 1;
+  // A photo's EXIF orientation is on the decoded frame, not on the stream; FFmpeg applies it.
+  const imageFile = /(^|,)(image2|\w+_pipe)(,|$)/.test(parsed.format?.format_name ?? "");
   const rotation =
     video.side_data_list?.find((data) => data.rotation !== undefined)?.rotation ??
+    (imageFile ? await firstFrameRotation(input) : undefined) ??
     Number(video.tags?.rotate ?? 0);
   const rotationDeg = ((Math.round(rotation) % 360) + 360) % 360;
   const sideways = rotationDeg === 90 || rotationDeg === 270;
@@ -147,7 +158,7 @@ async function probeStreams({ name: filePath, input }: MediaSource) {
   if (audio?.codec_name) {
     info.audioCodec = audio.codec_name;
   }
-  return { info, video, audio, format: parsed.format };
+  return { info, video, audio, format: parsed.format, imageFile };
 }
 
 /**
@@ -248,7 +259,7 @@ async function readFrameStamps({ name, input }: MediaSource): Promise<FrameStamp
 /** Everything the renderer needs to know about a screen recording. */
 export async function probeClip(source: MediaSource): Promise<ClipProbe> {
   const filePath = source.name;
-  const { info, video, audio, format } = await probeStreams(source);
+  const { info, video, audio, format, imageFile } = await probeStreams(source);
   if (info.rotationDeg % 90 !== 0) {
     throw new Error(
       `screenClip.path: "${filePath}" has a display rotation of ${info.rotationDeg} degrees; re-encode it at 0, 90, 180 or 270.`,
@@ -281,7 +292,6 @@ export async function probeClip(source: MediaSource): Promise<ClipProbe> {
   // RGB and palette files have no matrix to choose.
   const untagged = !video.color_space || video.color_space === "unknown";
   const rgb = /^(rgb|bgr|gbr|argb|abgr|0rgb|0bgr|pal8|mono|x2)/.test(info.pixelFormat);
-  const imageFile = /(^|,)(image2|\w+_pipe)(,|$)/.test(format?.format_name ?? "");
   const assumeBt709 = !still && !imageFile && untagged && !rgb && Math.max(info.width, info.height) >= 1280;
 
   return {

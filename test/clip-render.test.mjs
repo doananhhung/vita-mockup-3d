@@ -1,10 +1,10 @@
 // Pixel checks of the clip mapping on real renders: geometry, timing, and agreement between
 // video, preview and contact sheet.
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { renderContactSheet, renderPreview, renderVideo } from "../dist/index.js";
+import { inspectMedia, renderContactSheet, renderPreview, renderVideo } from "../dist/index.js";
 import { decodeFrames, ffmpeg, freshDir, frontalScene, makeClip, pixel } from "./helpers.mjs";
 
 const dir = freshDir("clip-render");
@@ -180,4 +180,24 @@ test("video, preview and contact sheet show the same source frame at the same ti
     const y = Math.floor(i / 3) * sheet.cellHeight + sheet.cellHeight / 2;
     assert.equal(Math.round((pixel(image, sheet.width, x, y)[1] - 16) / 8), expected[frameIndex], `sheet cell ${i}`);
   });
+});
+
+test("a photo's EXIF rotation is applied before it is fitted", async () => {
+  const plain = file("sideways.jpg");
+  // Stored 520x240 with "rotate 90 degrees" in EXIF, as a phone camera writes a portrait photo.
+  ffmpeg(["-f", "lavfi", "-i", "color=c=0x202020:s=520x240", "-vf", "drawbox=x=200:y=60:w=120:h=120:c=lime:t=fill",
+    "-frames:v", "1", "-q:v", "2", plain]);
+  const jpeg = readFileSync(plain);
+  const tiff = Buffer.from([0x49, 0x49, 42, 0, 8, 0, 0, 0, 1, 0, 0x12, 0x01, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0]);
+  const body = Buffer.concat([Buffer.from("Exif\0\0"), tiff]);
+  const app1 = Buffer.from([0xff, 0xe1, 0, body.length + 2]);
+  const photo = file("portrait.jpg");
+  writeFileSync(photo, Buffer.concat([jpeg.subarray(0, 2), app1, body, jpeg.subarray(2)]));
+
+  const info = await inspectMedia(photo);
+  assert.deepEqual([info.displayWidth, info.displayHeight], [240, 520]);
+  const { frames } = await render({ path: photo });
+  const square = bbox(frames[0], green);
+  assert.ok(square.width > 40, `square is ${square.width} px wide`);
+  near(square.width / square.height, 1, 0.05);
 });
