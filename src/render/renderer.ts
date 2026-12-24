@@ -21,6 +21,16 @@ import {
   Step2Cache,
   type CachedPass1Frame,
 } from "./cache.js";
+import {
+  compositePass2,
+  computeEffectiveDeviceBlurPx,
+  computeEffectiveDeviceOpacity,
+  createShotFrameComposer,
+  shotNeedsLayeredComposite,
+  type Pass2Bindings,
+  type ShotFrameSetup,
+} from "./compose-frame.js";
+import { Pass2Pool, type ComposedFrame } from "./pass2-pool.js";
 import type { RenderWarning } from "../media/clip.js";
 import { resolveRuntimeConfig, type RuntimeConfig } from "../config.js";
 import {
@@ -98,33 +108,9 @@ export interface VideoCompositor {
   free(): void;
 }
 
-export interface WasmModuleBindings {
+export interface WasmModuleBindings extends Pass2Bindings {
   VideoCompositor: new (params: string) => VideoCompositor;
   MockupSession: new (glbBytes: Uint8Array, hdrBytes?: Uint8Array, foldRigJson?: string) => WasmMockupSessionHandle;
-  composite_pass2_frame(
-    metaJson: string,
-    bodyRgba: Uint8Array,
-    screenAlpha: Uint8Array,
-    glassSpec: Uint8Array,
-    screenRgb: Uint8Array | undefined,
-    screenWidth: number,
-    screenHeight: number,
-    paramsJson: string,
-  ): Uint8Array;
-  composite_pass2_frame_v2?(
-    metaJson: string,
-    bodyRgba: Uint8Array,
-    screenAlpha: Uint8Array,
-    glassSpec: Uint8Array,
-    screenRgb: Uint8Array | undefined,
-    screenWidth: number,
-    screenHeight: number,
-    bgRgb: Uint8Array | undefined,
-    paramsJson: string,
-    coverRgb?: Uint8Array,
-    coverWidth?: number,
-    coverHeight?: number,
-  ): Uint8Array;
 }
 
 /** The hinge of a foldable phone for `MockupSession`, or `undefined` for other phones. */
@@ -144,44 +130,6 @@ export function loadWasmBindings(): WasmModuleBindings {
   }
   cachedWasmBindings = mod as WasmModuleBindings;
   return cachedWasmBindings;
-}
-
-function compositePass2(
-  wasm: WasmModuleBindings,
-  frame: CachedPass1Frame,
-  { main, cover }: DeviceScreens,
-  bgRgb: Uint8Array | undefined,
-  paramsJson: string,
-): Uint8Array {
-  if (typeof wasm.composite_pass2_frame_v2 === "function") {
-    return wasm.composite_pass2_frame_v2(
-      frame.metaJson,
-      frame.bodyRgba,
-      frame.screenAlpha,
-      frame.glassSpec,
-      main?.buffer,
-      main?.width ?? 0,
-      main?.height ?? 0,
-      bgRgb,
-      paramsJson,
-      cover?.buffer,
-      cover?.width,
-      cover?.height,
-    );
-  }
-  if (bgRgb) {
-    throw new Error("WASM module missing composite_pass2_frame_v2 required for image backgrounds");
-  }
-  return wasm.composite_pass2_frame(
-    frame.metaJson,
-    frame.bodyRgba,
-    frame.screenAlpha,
-    frame.glassSpec,
-    main?.buffer,
-    main?.width ?? 0,
-    main?.height ?? 0,
-    paramsJson,
-  );
 }
 
 function detectWasmSimdSupport(): boolean {
@@ -304,37 +252,6 @@ function applyEasing(t: number, easing: SceneConfig["motion"]["easing"]): number
       return 1 + c3 * Math.pow(u - 1, 3) + c1 * Math.pow(u - 1, 2);
     }
   }
-}
-
-function computeEffectiveDeviceBlurPx(
-  device: ResolvedDeviceLayer,
-  localFrame: number,
-  fps: number,
-  frameWidth: number,
-  frameHeight: number,
-): number {
-  if (device.blurKeyframes.length === 0) return 0;
-  const raw = evaluateScalarKeyframes(device.blurKeyframes, localFrame / Math.max(1, fps), 0);
-  return Math.max(0, raw) * computeReferenceScale(frameWidth, frameHeight);
-}
-
-function computeEffectiveDeviceOpacity(
-  device: ResolvedDeviceLayer,
-  localFrame: number,
-  fps: number,
-): number {
-  if (device.opacityKeyframes.length === 0) return 1;
-  const raw = evaluateScalarKeyframes(device.opacityKeyframes, localFrame / Math.max(1, fps), 1);
-  return Math.max(0, Math.min(1, raw));
-}
-
-function shotNeedsLayeredComposite(shot: ResolvedShot): boolean {
-  if (shot.devices.length > 1 || shot.backgroundOrbs.length > 0) return true;
-  return shot.devices.some((dev) => dev.blurKeyframes.length > 0 || dev.opacityKeyframes.length > 0);
-}
-
-function shotOrbsHaveDrift(shot: ResolvedShot): boolean {
-  return shot.backgroundOrbs.some((o) => Math.abs(o.driftX) > 1e-5 || Math.abs(o.driftY) > 1e-5);
 }
 
 function lerp(a: number, b: number, t: number): number {
@@ -1818,129 +1735,77 @@ interface EncodeShotStep2Params {
   runtime: RuntimeConfig;
   encoder: VideoEncoderPipe;
   inlineStep3?: InlineStep3Compositor;
+  pool?: Pass2Pool;
 }
 
-async function encodeGraphicShotFrames(
-  params: EncodeShotStep2Params,
-  bgRgb?: Buffer,
-): Promise<{ readMs: number; compositeMs: number }> {
-  const { width, height } = params.timeline.resolution;
-  const t0 = performance.now();
-  const hasDrift = shotOrbsHaveDrift(params.shot);
-  const staticRgb = hasDrift ? null : renderBackgroundFrameRgb24(params.shot.background, width, height, params.shot.backgroundOrbs, 0, bgRgb);
-  for (let lf = 0; lf < params.shot.frameCount; lf++) {
-    const frameRgb = staticRgb ?? renderBackgroundFrameRgb24(params.shot.background, width, height, params.shot.backgroundOrbs, lf / params.timeline.fps, bgRgb);
-    if (params.inlineStep3) await params.inlineStep3.pushShotFrame(params.shot.shotIndex, lf, frameRgb);
-    else await params.encoder.writeFrame(frameRgb);
-  }
-  return { readMs: 0, compositeMs: performance.now() - t0 };
-}
-
-interface DeviceStreamState {
-  device: ResolvedDeviceLayer;
-  step1Key: string;
-  screen: ScreenFrames | undefined;
-  pass2ParamsJson: string;
-}
-
-function buildDeviceStreamStates(
-  params: EncodeShotStep2Params,
-  layered: boolean,
-): DeviceStreamState[] {
-  return params.shot.devices.map((device, idx) => {
-    const clip = params.clips.get(device);
-    const glassRef = device.glassReflectionIntensity ?? params.shot.glassReflectionIntensity ?? params.runtime.glassReflectionIntensity;
-    const pass2ParamsJson = JSON.stringify({
-      anisoMaxTaps: params.runtime.anisoMaxTaps,
-      glassReflectionIntensity: glassRef,
-      background: layered ? { type: "transparent" } : toRustBackground(params.shot.background),
-      rgbaOutput: layered,
-    });
-    return {
-      device,
+function shotFrameSetup(params: EncodeShotStep2Params, bgRgb: Buffer | undefined): ShotFrameSetup {
+  const { shot, runtime } = params;
+  const layered = shot.devices.length === 0 || shotNeedsLayeredComposite(shot);
+  return {
+    shot,
+    fps: params.timeline.fps,
+    ...params.timeline.resolution,
+    layered,
+    devices: shot.devices.map((device, idx) => ({
       step1Key: params.deviceStep1Keys[idx]!,
-      screen: clip ? openScreenFrames(clip, Array.from({ length: params.shot.frameCount }, (_, i) => i)) : undefined,
-      pass2ParamsJson,
-    };
+      pass2ParamsJson: JSON.stringify({
+        anisoMaxTaps: runtime.anisoMaxTaps,
+        glassReflectionIntensity: device.glassReflectionIntensity ?? shot.glassReflectionIntensity ?? runtime.glassReflectionIntensity,
+        background: layered ? { type: "transparent" } : toRustBackground(shot.background),
+        rgbaOutput: layered,
+      }),
+    })),
+    ...(bgRgb ? { bgRgb } : {}),
+  };
+}
+
+/**
+ * The frames of a shot in order. With a pool, some frames ahead are drawn at the same time; without
+ * one, each is drawn when it is asked for.
+ */
+async function* composeShotFrames(params: EncodeShotStep2Params, setup: ShotFrameSetup): AsyncGenerator<ComposedFrame> {
+  const { shot, pool } = params;
+  const screens = shot.devices.map((device) => {
+    const clip = params.clips.get(device);
+    return clip ? openScreenFrames(clip, Array.from({ length: shot.frameCount }, (_, i) => i)) : undefined;
   });
-}
-
-async function compositeLayeredShotFrame(params: {
-  wasm: WasmModuleBindings;
-  cache: Pass1Cache;
-  shot: ResolvedShot;
-  states: DeviceStreamState[];
-  localFrame: number;
-  fps: number;
-  width: number;
-  height: number;
-  staticBg: Uint8Array | null;
-  bgRgb?: Buffer;
-}): Promise<{ frameRgb: Uint8Array; readMs: number }> {
-  const frameRgb = params.staticBg
-    ? Uint8Array.from(params.staticBg)
-    : renderBackgroundFrameRgb24(params.shot.background, params.width, params.height, params.shot.backgroundOrbs, params.localFrame / params.fps, params.bgRgb);
-  let readMs = 0;
-  for (const st of params.states) {
-    const tRead = performance.now();
-    const loaded = await params.cache.get(st.step1Key, params.localFrame);
-    if (!loaded) throw new Error(`Missing Step 1 cache entry for key=${st.step1Key} frame=${params.localFrame}`);
-    readMs += performance.now() - tRead;
-    const screens = (await st.screen?.at(params.localFrame)) ?? {};
-    const opacity = computeEffectiveDeviceOpacity(st.device, params.localFrame, params.fps);
-    if (opacity <= 1e-4) continue;
-    let devRgba = compositePass2(params.wasm, loaded.frame, screens, undefined, st.pass2ParamsJson);
-    const blurPx = computeEffectiveDeviceBlurPx(st.device, params.localFrame, params.fps, params.width, params.height);
-    if (blurPx > 0.4) devRgba = applyOpticalBlurRgba(devRgba, params.width, params.height, blurPx);
-    blendRgbaWithOpacityOverRgb24(frameRgb, devRgba, opacity);
+  const screensAt = (localFrame: number) => Promise.all(screens.map(async (frames) => (await frames?.at(localFrame)) ?? {}));
+  try {
+    if (!pool) {
+      const compose = createShotFrameComposer(params.wasm, params.cache, setup);
+      for (let lf = 0; lf < shot.frameCount; lf++) yield await compose(lf, await screensAt(lf));
+      return;
+    }
+    for (const { step1Key } of setup.devices) await params.cache.restoreToDisk(step1Key, shot.frameCount);
+    pool.startShot(setup);
+    const ahead: Array<Promise<ComposedFrame>> = [];
+    for (let lf = 0; lf < shot.frameCount; lf++) {
+      const frame = pool.draw(lf, await screensAt(lf));
+      frame.catch(() => {}); // Reported when its turn comes; until then it must not count as unhandled.
+      ahead.push(frame);
+      if (ahead.length > 2 * pool.size) yield await ahead.shift()!;
+    }
+    for (const frame of ahead) yield await frame;
+  } finally {
+    await Promise.all(screens.map((frames) => frames?.close()));
   }
-  return { frameRgb, readMs };
-}
-
-async function compositeSingleFastShotFrame(
-  wasm: WasmModuleBindings,
-  cache: Pass1Cache,
-  state: DeviceStreamState,
-  localFrame: number,
-  bgRgb?: Buffer,
-): Promise<{ frameRgb: Uint8Array; readMs: number }> {
-  const tRead = performance.now();
-  const loaded = await cache.get(state.step1Key, localFrame);
-  if (!loaded) throw new Error(`Missing Step 1 cache entry for key=${state.step1Key} frame=${localFrame}`);
-  const readMs = performance.now() - tRead;
-  const screens = (await state.screen?.at(localFrame)) ?? {};
-  const frameRgb = compositePass2(wasm, loaded.frame, screens, bgRgb, state.pass2ParamsJson);
-  return { frameRgb, readMs };
 }
 
 async function encodeShotStep2Frames(params: EncodeShotStep2Params): Promise<{ readMs: number; compositeMs: number }> {
-  const { width, height } = params.timeline.resolution;
-  const bgRgb = params.shot.background.type === "image"
-    ? await decodeBackgroundImageRgb24({ imagePath: params.shot.background.path, width, height, blur: params.shot.background.blur })
+  const start = performance.now();
+  const { background } = params.shot;
+  const bgRgb = background.type === "image"
+    ? await decodeBackgroundImageRgb24({ imagePath: background.path, ...params.timeline.resolution, blur: background.blur })
     : undefined;
-  if (params.shot.kind === "graphic" || params.shot.devices.length === 0) return encodeGraphicShotFrames(params, bgRgb);
-  const layered = shotNeedsLayeredComposite(params.shot);
-  const states = buildDeviceStreamStates(params, layered);
-  const staticBg = layered && !shotOrbsHaveDrift(params.shot)
-    ? renderBackgroundFrameRgb24(params.shot.background, width, height, params.shot.backgroundOrbs, 0, bgRgb)
-    : null;
   let readMs = 0;
-  let compositeMs = 0;
-  try {
-    for (let lf = 0; lf < params.shot.frameCount; lf++) {
-      const tP2 = performance.now();
-      const frameOut = layered
-        ? await compositeLayeredShotFrame({ wasm: params.wasm, cache: params.cache, shot: params.shot, states, localFrame: lf, fps: params.timeline.fps, width, height, staticBg, ...(bgRgb ? { bgRgb } : {}) })
-        : await compositeSingleFastShotFrame(params.wasm, params.cache, states[0]!, lf, bgRgb);
-      readMs += frameOut.readMs;
-      if (params.inlineStep3) await params.inlineStep3.pushShotFrame(params.shot.shotIndex, lf, frameOut.frameRgb);
-      else await params.encoder.writeFrame(frameOut.frameRgb);
-      compositeMs += performance.now() - tP2;
-    }
-  } finally {
-    for (const st of states) await st.screen?.close();
+  let localFrame = 0;
+  for await (const frame of composeShotFrames(params, shotFrameSetup(params, bgRgb))) {
+    readMs += frame.readMs;
+    if (params.inlineStep3) await params.inlineStep3.pushShotFrame(params.shot.shotIndex, localFrame, frame.frameRgb);
+    else await params.encoder.writeFrame(frame.frameRgb);
+    localFrame += 1;
   }
-  return { readMs, compositeMs };
+  return { readMs, compositeMs: performance.now() - start };
 }
 
 interface Step2PipelineParams {
@@ -2026,10 +1891,13 @@ async function runStep2EncodePipeline(
   let pass2AndEncodeMs = 0;
   let step3Ms = 0;
   let step3Applied = useInlineStep3;
+  // Workers read the 3D frames from disk. Below about a second of video, starting them costs more than it saves.
+  const workers = params.cache.keepsOnDisk ? Math.min(params.runtime.workerCount, Math.floor(params.timeline.outputTotalFrames / 15)) : 0;
+  const pool = workers > 1 ? new Pass2Pool(params.cache.directory, workers) : undefined;
   try {
     const inlineStep3 = useInlineStep3 ? await createInlineStep3Compositor({ timeline: params.timeline, encoder }) : undefined;
     for (let sIdx = 0; sIdx < params.timeline.shots.length; sIdx++) {
-      const shotTiming = await encodeShotStep2Frames({ wasm: params.wasm, timeline: params.timeline, shot: params.timeline.shots[sIdx]!, deviceStep1Keys: params.shotDeviceStep1Keys[sIdx]!, cache: params.cache, clips: params.clips, modelAssetsById: params.modelAssetsById, runtime: params.runtime, encoder, ...(inlineStep3 ? { inlineStep3 } : {}) });
+      const shotTiming = await encodeShotStep2Frames({ wasm: params.wasm, timeline: params.timeline, shot: params.timeline.shots[sIdx]!, deviceStep1Keys: params.shotDeviceStep1Keys[sIdx]!, cache: params.cache, clips: params.clips, modelAssetsById: params.modelAssetsById, runtime: params.runtime, encoder, ...(inlineStep3 ? { inlineStep3 } : {}), ...(pool ? { pool } : {}) });
       extraPass1ReadMs += shotTiming.readMs;
       pass2AndEncodeMs += shotTiming.compositeMs;
     }
@@ -2044,6 +1912,8 @@ async function runStep2EncodePipeline(
     await encoder.abort();
     if (tempStep2Path) await rm(tempStep2Path, { force: true });
     throw err;
+  } finally {
+    await pool?.close();
   }
   return { extraPass1ReadMs, pass2AndEncodeMs, step3Ms, step3Applied };
 }

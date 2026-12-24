@@ -174,7 +174,7 @@ export async function prepareDeviceClip(
 }
 
 export interface ScreenPicture {
-  buffer: Buffer;
+  buffer: Uint8Array;
   width: number;
   height: number;
 }

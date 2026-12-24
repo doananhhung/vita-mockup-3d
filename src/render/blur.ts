@@ -437,7 +437,7 @@ function writeImageBgRgb24(
   out: Uint8Array,
   width: number,
   height: number,
-  src: Buffer,
+  src: Uint8Array,
   dim: number,
   vignette: number,
 ): void {
@@ -471,7 +471,7 @@ function composeBackground(
   height: number,
   orbs: readonly AmbientOrbConfig[],
   timeSec: number,
-  decodedImageRgb?: Buffer,
+  decodedImageRgb?: Uint8Array,
 ): Uint8Array {
   assertValidGraphicDimensions(width, height);
   if (!Number.isFinite(timeSec)) throw new Error(`Invalid background time (${String(timeSec)})`);
@@ -504,7 +504,7 @@ export function renderGraphicBackgroundRgb24(
   bg: BackgroundConfigV2,
   width: number,
   height: number,
-  decodedImageRgb?: Buffer,
+  decodedImageRgb?: Uint8Array,
 ): Uint8Array {
   return composeBackground(bg, width, height, [], 0, decodedImageRgb);
 }
@@ -516,7 +516,7 @@ export function renderGraphicBackgroundRgba(
   bg: BackgroundConfigV2,
   width: number,
   height: number,
-  decodedImageRgb?: Buffer,
+  decodedImageRgb?: Uint8Array,
 ): Uint8Array {
   assertValidGraphicDimensions(width, height);
   if (bg.type === "transparent") return new Uint8Array(width * height * 4);
@@ -600,7 +600,7 @@ export function renderBackgroundFrameRgb24(
   height: number,
   orbs: readonly AmbientOrbConfig[],
   timeSec: number,
-  decodedImageRgb?: Buffer,
+  decodedImageRgb?: Uint8Array,
 ): Uint8Array {
   return composeBackground(bg, width, height, orbs, timeSec, decodedImageRgb);
 }
@@ -614,7 +614,7 @@ export function renderBackgroundFrameRgba(
   height: number,
   orbs: readonly AmbientOrbConfig[],
   timeSec: number,
-  decodedImageRgb?: Buffer,
+  decodedImageRgb?: Uint8Array,
 ): Uint8Array {
   assertValidGraphicDimensions(width, height);
   if (bg.type === "transparent") return new Uint8Array(width * height * 4);

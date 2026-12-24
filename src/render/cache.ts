@@ -411,6 +411,11 @@ export class Pass1Cache {
     return this.diskDir;
   }
 
+  /** Whether other threads can read the frames stored here. */
+  get keepsOnDisk(): boolean {
+    return this.maxDiskBytes > 0;
+  }
+
   private framePath(cacheKey: string, frameIndex: number): string {
     return path.join(this.diskDir, cacheKey, `f${String(frameIndex).padStart(5, "0")}.vp1c`);
   }
@@ -464,7 +469,18 @@ export class Pass1Cache {
   async put(cacheKey: string, frameIndex: number, frame: CachedPass1Frame): Promise<void> {
     const encoded = serializeCompressedFrame(frame);
     this.putRamEncoded(this.memKey(cacheKey, frameIndex), encoded);
-    if (this.maxDiskBytes <= 0) return;
+    if (this.maxDiskBytes > 0) await this.writeToDisk(cacheKey, frameIndex, encoded);
+  }
+
+  /** Stores frames again that are only in memory, for example after the disk budget removed them. */
+  async restoreToDisk(cacheKey: string, frameCount: number): Promise<void> {
+    for (let frame = 0; frame < frameCount; frame++) {
+      const encoded = this.ram.get(this.memKey(cacheKey, frame));
+      if (encoded && !(await stat(this.framePath(cacheKey, frame)).catch(() => null))) await this.writeToDisk(cacheKey, frame, encoded);
+    }
+  }
+
+  private async writeToDisk(cacheKey: string, frameIndex: number, encoded: Buffer): Promise<void> {
     const dir = path.join(this.diskDir, cacheKey);
     await mkdir(dir, { recursive: true });
     // Written under another name first, so no render ever reads a half-written frame.

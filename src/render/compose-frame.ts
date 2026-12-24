@@ -1,0 +1,154 @@
+/** Pass 2 of one frame: phones, their screens and the background. Shared by the main thread and the workers. */
+import type { CachedPass1Frame, Pass1Cache } from "./cache.js";
+import type { DeviceScreens } from "../media/screen.js";
+import type { ResolvedDeviceLayer, ResolvedShot } from "../scene/schema.js";
+import { computeReferenceScale } from "../scene/presets.js";
+import { applyOpticalBlurRgba, blendRgbaWithOpacityOverRgb24, evaluateScalarKeyframes, renderBackgroundFrameRgb24 } from "./blur.js";
+
+/** The part of the WebAssembly module that Pass 2 needs. */
+export interface Pass2Bindings {
+  composite_pass2_frame(
+    metaJson: string,
+    bodyRgba: Uint8Array,
+    screenAlpha: Uint8Array,
+    glassSpec: Uint8Array,
+    screenRgb: Uint8Array | undefined,
+    screenWidth: number,
+    screenHeight: number,
+    paramsJson: string,
+  ): Uint8Array;
+  composite_pass2_frame_v2?(
+    metaJson: string,
+    bodyRgba: Uint8Array,
+    screenAlpha: Uint8Array,
+    glassSpec: Uint8Array,
+    screenRgb: Uint8Array | undefined,
+    screenWidth: number,
+    screenHeight: number,
+    bgRgb: Uint8Array | undefined,
+    paramsJson: string,
+    coverRgb?: Uint8Array,
+    coverWidth?: number,
+    coverHeight?: number,
+  ): Uint8Array;
+}
+
+export function compositePass2(
+  wasm: Pass2Bindings,
+  frame: CachedPass1Frame,
+  { main, cover }: DeviceScreens,
+  bgRgb: Uint8Array | undefined,
+  paramsJson: string,
+): Uint8Array {
+  if (typeof wasm.composite_pass2_frame_v2 === "function") {
+    return wasm.composite_pass2_frame_v2(
+      frame.metaJson,
+      frame.bodyRgba,
+      frame.screenAlpha,
+      frame.glassSpec,
+      main?.buffer,
+      main?.width ?? 0,
+      main?.height ?? 0,
+      bgRgb,
+      paramsJson,
+      cover?.buffer,
+      cover?.width,
+      cover?.height,
+    );
+  }
+  if (bgRgb) {
+    throw new Error("WASM module missing composite_pass2_frame_v2 required for image backgrounds");
+  }
+  return wasm.composite_pass2_frame(
+    frame.metaJson,
+    frame.bodyRgba,
+    frame.screenAlpha,
+    frame.glassSpec,
+    main?.buffer,
+    main?.width ?? 0,
+    main?.height ?? 0,
+    paramsJson,
+  );
+}
+
+export function computeEffectiveDeviceBlurPx(
+  device: ResolvedDeviceLayer,
+  localFrame: number,
+  fps: number,
+  frameWidth: number,
+  frameHeight: number,
+): number {
+  if (device.blurKeyframes.length === 0) return 0;
+  const raw = evaluateScalarKeyframes(device.blurKeyframes, localFrame / Math.max(1, fps), 0);
+  return Math.max(0, raw) * computeReferenceScale(frameWidth, frameHeight);
+}
+
+export function computeEffectiveDeviceOpacity(
+  device: ResolvedDeviceLayer,
+  localFrame: number,
+  fps: number,
+): number {
+  if (device.opacityKeyframes.length === 0) return 1;
+  const raw = evaluateScalarKeyframes(device.opacityKeyframes, localFrame / Math.max(1, fps), 1);
+  return Math.max(0, Math.min(1, raw));
+}
+
+export function shotNeedsLayeredComposite(shot: ResolvedShot): boolean {
+  if (shot.devices.length > 1 || shot.backgroundOrbs.length > 0) return true;
+  return shot.devices.some((dev) => dev.blurKeyframes.length > 0 || dev.opacityKeyframes.length > 0);
+}
+
+export function shotOrbsHaveDrift(shot: ResolvedShot): boolean {
+  return shot.backgroundOrbs.some((o) => Math.abs(o.driftX) > 1e-5 || Math.abs(o.driftY) > 1e-5);
+}
+
+/** What stays the same for every frame of a shot. Plain data, so it can be sent to a worker. */
+export interface ShotFrameSetup {
+  shot: ResolvedShot;
+  fps: number;
+  width: number;
+  height: number;
+  /** Phones are drawn one by one over the background, with their own blur and opacity. */
+  layered: boolean;
+  devices: Array<{ step1Key: string; pass2ParamsJson: string }>;
+  bgRgb?: Uint8Array;
+}
+
+/** Draws the frames of one shot, in any order. */
+export function createShotFrameComposer(wasm: Pass2Bindings, cache: Pass1Cache, setup: ShotFrameSetup) {
+  const { shot, fps, width, height, bgRgb } = setup;
+  const background = (localFrame: number) =>
+    renderBackgroundFrameRgb24(shot.background, width, height, shot.backgroundOrbs, localFrame / fps, bgRgb);
+  let still: Uint8Array | undefined;
+  /** A background without motion is drawn once. */
+  const backgroundCopy = (localFrame: number) => {
+    if (shotOrbsHaveDrift(shot)) return background(localFrame);
+    still ??= background(0);
+    return Uint8Array.from(still);
+  };
+  return async (localFrame: number, screens: readonly DeviceScreens[]): Promise<{ frameRgb: Uint8Array; readMs: number }> => {
+    let readMs = 0;
+    const pass1 = async (index: number): Promise<CachedPass1Frame> => {
+      const start = performance.now();
+      const key = setup.devices[index]!.step1Key;
+      const loaded = await cache.get(key, localFrame);
+      if (!loaded) throw new Error(`Missing Step 1 cache entry for key=${key} frame=${localFrame}`);
+      readMs += performance.now() - start;
+      return loaded.frame;
+    };
+    if (!setup.layered) {
+      const frameRgb = compositePass2(wasm, await pass1(0), screens[0] ?? {}, bgRgb, setup.devices[0]!.pass2ParamsJson);
+      return { frameRgb, readMs };
+    }
+    const frameRgb = backgroundCopy(localFrame);
+    for (const [index, device] of shot.devices.entries()) {
+      const opacity = computeEffectiveDeviceOpacity(device, localFrame, fps);
+      if (opacity <= 1e-4) continue;
+      let rgba = compositePass2(wasm, await pass1(index), screens[index] ?? {}, undefined, setup.devices[index]!.pass2ParamsJson);
+      const blurPx = computeEffectiveDeviceBlurPx(device, localFrame, fps, width, height);
+      if (blurPx > 0.4) rgba = applyOpticalBlurRgba(rgba, width, height, blurPx);
+      blendRgbaWithOpacityOverRgb24(frameRgb, rgba, opacity);
+    }
+    return { frameRgb, readMs };
+  };
+}
