@@ -1,5 +1,7 @@
 # v1.2.0 vs v1.1.0 on Windows x64
 
+A historical record of the 1.2.0 release, measured before it was merged with the BT.709 colour correction. Pixels now differ from 1.1.0 on purpose, so these figures cannot be reproduced on this branch.
+
 These are local CPU measurements, not power measurements or ARM64 forecasts. Each row reports independent medians across three fresh Node processes per version. Lower is better. Raw samples are in [test/windows-v120.jsonl](test/windows-v120.jsonl) with fields [run, scenario, version index (0 for v1.1.0), CPU seconds, peak MiB, elapsed seconds].
 
 | Scenario | CPU s 1.1 → 1.2 | Peak RSS MiB 1.1 → 1.2 | Wall s 1.1 → 1.2 |
@@ -15,10 +17,12 @@ All 288 decoded frame pairs matched SHA-256. A separate 1080×1920 preview at 24
 
 ## Repeating the comparison
 
-Build the candidate with wasm-bindgen 0.2.100, RUSTFLAGS="-C target-feature=+simd128", npm run build:wasm and npm run build:ts. On Windows with pywin32 and psutil installed, unpack the baseline to .cache/release110/package. In a new directory .cache/run put still.png and motion.mp4. Use the same files for both versions. The project node_modules must be accessible to the baseline.
+The baseline is the last commit before the merge, `d3beac6`, which has the same colour handling as the current code, so decoded frames must be equal. Extract it with `git archive d3beac6` into `.cache/baseline`, then run `npm ci`, `npm run build:wasm` and `npm run build:ts` there, with `CARGO_TARGET_DIR` unset: Cargo would otherwise reuse the other build. Build the current code the same way. On Windows with pywin32 and psutil installed, put `still.png` and `motion.mp4` in a new directory `.cache/run` and run
 
 ```sh
-python test/compare-windows.py .cache/release110/package . .cache/run 3
+python test/compare-windows.py .cache/baseline . .cache/run 3
 ```
+
+Use a fresh work directory each time. The benchmark checks cold/warm status and decoded hashes, and exits on differences.
 
 Use a fresh work directory each time. The benchmark checks cold/warm status and decoded hashes, and exits on differences.
