@@ -219,54 +219,6 @@ impl Texture {
         self.sample_grad_with(uv, dx, dy, max_anisotropy.max(1.0), true)
     }
 
-    /// Fast RGB-only anisotropic sampler for opaque Pass 2 screen textures (avoids alpha decode
-    /// and rounds anisotropy ratio to nearest integer like GPU hardware samplers).
-    #[inline]
-    pub fn sample_rgb_clamped(
-        &self,
-        uv: Vec2,
-        dx: Vec2,
-        dy: Vec2,
-        max_anisotropy: f32,
-        lut: &[f32; 256],
-    ) -> glam::Vec3 {
-        let levels = self.levels.as_slice();
-        let texels = Vec2::new(self.width as f32, self.height as f32);
-        let (x, y) = ((dx * texels).length(), (dy * texels).length());
-        let (major, minor, axis) = if x >= y { (x, y, dx) } else { (y, x, dy) };
-        let count = (major / minor.max(1e-6))
-            .round()
-            .clamp(1.0, max_anisotropy.max(1.0));
-        let lod = (major / count).max(1e-6).log2();
-        let max_lod = (levels.len() - 1) as f32;
-        let lod = if lod.is_finite() { lod.clamp(0.0, max_lod) } else { 0.0 };
-        let l0 = lod.floor() as usize;
-        let frac = lod - l0 as f32;
-        let has_l1 = frac >= 1e-3 && l0 + 1 < levels.len();
-        if count <= 1.0 || !count.is_finite() {
-            let a = bilinear_rgb_clamped(&levels[l0], uv, lut);
-            return if has_l1 {
-                a.lerp(bilinear_rgb_clamped(&levels[l0 + 1], uv, lut), frac)
-            } else {
-                a
-            };
-        }
-        let n = count as usize;
-        let inv_n = 1.0 / count;
-        let mut sum = glam::Vec3::ZERO;
-        for i in 0..n {
-            let t = (i as f32 + 0.5) * inv_n - 0.5;
-            let p = uv + axis * t;
-            let a = bilinear_rgb_clamped(&levels[l0], p, lut);
-            sum += if has_l1 {
-                a.lerp(bilinear_rgb_clamped(&levels[l0 + 1], p, lut), frac)
-            } else {
-                a
-            };
-        }
-        sum * inv_n
-    }
-
     fn sample_grad_with(
         &self,
         uv: Vec2,
@@ -280,7 +232,7 @@ impl Texture {
         let (x, y) = ((dx * texels).length(), (dy * texels).length());
         let (major, minor, axis) = if x >= y { (x, y, dx) } else { (y, x, dy) };
         let count = (major / minor.max(1e-6))
-            .round()
+            .ceil()
             .clamp(1.0, max_anisotropy);
         let max_lod = (levels.len() - 1) as f32;
         let raw_lod = (major / count).max(1e-6).log2();
@@ -401,33 +353,6 @@ fn linear_to_srgb_u8_lut() -> &'static [u8; ENCODE_LUT_SIZE] {
     })
 }
 
-#[inline]
-fn bilinear_rgb_clamped(level: &Level, uv: Vec2, lut: &[f32; 256]) -> glam::Vec3 {
-    let w = level.width as i32;
-    let h = level.height as i32;
-    let x = (uv.x * level.width as f32 - 0.5).clamp(0.0, (w - 1).max(0) as f32);
-    let y = (uv.y * level.height as f32 - 0.5).clamp(0.0, (h - 1).max(0) as f32);
-    let x0 = x.floor();
-    let y0 = y.floor();
-    let fx = x - x0;
-    let fy = y - y0;
-    let xi = (x0 as i32).clamp(0, w - 1) as usize;
-    let yi = (y0 as i32).clamp(0, h - 1) as usize;
-    let xi1 = (xi + 1).min((w - 1).max(0) as usize);
-    let yi1 = (yi + 1).min((h - 1).max(0) as usize);
-    let stride = level.width as usize;
-    let data = level.data.as_slice();
-    let p00 = data[yi * stride + xi];
-    let p10 = data[yi * stride + xi1];
-    let p01 = data[yi1 * stride + xi];
-    let p11 = data[yi1 * stride + xi1];
-    let c00 = glam::Vec3::new(lut[p00[0] as usize], lut[p00[1] as usize], lut[p00[2] as usize]);
-    let c10 = glam::Vec3::new(lut[p10[0] as usize], lut[p10[1] as usize], lut[p10[2] as usize]);
-    let c01 = glam::Vec3::new(lut[p01[0] as usize], lut[p01[1] as usize], lut[p01[2] as usize]);
-    let c11 = glam::Vec3::new(lut[p11[0] as usize], lut[p11[1] as usize], lut[p11[2] as usize]);
-    c00.lerp(c10, fx).lerp(c01.lerp(c11, fx), fy)
-}
-
 fn downsample(level: &Level, srgb: bool) -> Level {
     let width = (level.width / 2).max(1);
     let height = (level.height / 2).max(1);
@@ -502,6 +427,17 @@ pub(crate) fn srgb_lut() -> &'static [f32; 256] {
 #[cfg(test)]
 mod incremental_tests {
     use super::*;
+
+    /// A phone turned slightly to the side must not lose the sharpness of its screen.
+    #[test]
+    fn slightly_tilted_screens_stay_sharp() {
+        // Rows of black and white: only blurring across the rows changes them.
+        let rgb: Vec<u8> = (0..32).flat_map(|y| [if y % 2 == 0 { 0 } else { 255 }; 32 * 3]).collect();
+        let texture = Texture::from_rgb8(32, 32, &rgb, true);
+        let (dx, dy) = (Vec2::new(1.3 / 32.0, 0.0), Vec2::new(0.0, 1.0 / 32.0));
+        let at = |row: f32| texture.sample_grad_clamped(Vec2::new(0.5, (row + 0.5) / 32.0), dx, dy, 8.0).x;
+        assert!(at(16.0) < 0.01 && at(17.0) > 0.99, "{} {}", at(16.0), at(17.0));
+    }
 
     #[test]
     fn incremental_rows_match_full_rebuild_at_every_level() {
