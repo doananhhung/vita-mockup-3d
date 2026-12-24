@@ -1,0 +1,5 @@
+# The renderer ships as Wasm and its supported runtimes (Node >= 20) all have SIMD128.
+# Scoped to the Wasm target so native builds and `cargo test` are unaffected.
+# A `RUSTFLAGS` environment variable, if set, replaces these flags.
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "target-feature=+simd128"]
