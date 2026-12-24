@@ -141,10 +141,10 @@ test("frames cut off by an MP4 edit list are not counted", async () => {
   const trimmed = file("trimmed.mp4");
   // Stream copy keeps the earlier frames for decoding and hides them with an edit list.
   ffmpeg(["-ss", "0.5", "-i", full, "-c", "copy", trimmed]);
-  // To the last frame: counting the hidden frames would shift or overrun here.
-  const { frames, codes } = await render({ path: trimmed }, { durationSec: 1.5 });
-  assert.deepEqual(frames.map((f) => shown(f)), Array.from({ length: 15 }, (_, i) => 5 + i));
-  assert.ok(!codes.includes("CLIP_HELD_LAST_FRAME"));
+  // Past the end: counting the five hidden frames would make the clip seem long enough.
+  const { frames, codes } = await render({ path: trimmed }, { durationSec: 2 });
+  assert.deepEqual(frames.map((f) => shown(f)), Array.from({ length: 20 }, (_, i) => Math.min(5 + i, 19)));
+  assert.ok(codes.includes("CLIP_HELD_LAST_FRAME"));
 });
 
 test("a still image fills the whole video without a hold warning", async () => {
@@ -214,4 +214,28 @@ test("a long range starting inside the clip shows the right frame at every outpu
       assert.ok(Math.abs(value - colour(15 + i)[c]) <= 9, `output frame ${i}: ${got} is not ${colour(15 + i)}`),
     );
   });
+});
+
+// FFmpeg restarts its frame count when the picture size changes, so frames are picked by time.
+test("frames stay in step when the picture size changes during a recording", async () => {
+  const colour = (k) => [(k % 10) * 25, Math.floor(k / 10) * 25, 128];
+  const part = (name, width, height, from) => {
+    const source = makeClip(file(`${name}.mp4`), { width, height, frames: 50, paint: (k) => colour(from + k) });
+    ffmpeg(["-i", source, "-c:v", "libvpx-vp9", "-lossless", "1", file(`${name}.webm`)]);
+    return `file '${name}.webm'`;
+  };
+  writeFileSync(file("parts.txt"), [part("upright", 120, 260, 0), part("turned", 260, 120, 50)].join("\n"));
+  const clip = file("resized.webm");
+  ffmpeg(["-f", "concat", "-i", file("parts.txt"), "-c", "copy", clip]);
+
+  // Few source frames are picked one by one, more than 64 as one range.
+  for (const [sourceStartSec, durationSec] of [[3.5, 3], [1, 7.5]]) {
+    const { frames } = await render({ path: clip, sourceStartSec, fit: "cover" }, { durationSec });
+    assert.equal(frames.length, durationSec * 10);
+    frames.forEach((frame, i) => {
+      const wanted = colour(sourceStartSec * 10 + i);
+      const got = pixel(frame, 360, 180, 320);
+      got.forEach((value, c) => assert.ok(Math.abs(value - wanted[c]) <= 9, `output frame ${i}: ${got} is not ${wanted}`));
+    });
+  }
 });

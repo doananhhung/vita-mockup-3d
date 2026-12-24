@@ -255,6 +255,11 @@ export interface ClipProbe {
   /** Set for an HD video without a colour matrix tag, which is then read as BT.709. */
   assumeBt709: boolean;
   timeline: ClipTimeline;
+  /**
+   * Each frame's timestamp on the input's clock in microseconds, to select frames by. `null` when
+   * they do not strictly ascend, and frames can then only be selected by their number.
+   */
+  framePts: number[] | null;
   /** Time of the first video frame on the input's own clock, which audio is cut on. */
   videoStartTime: number;
   audio: { sampleRate: number; channels: number } | null;
@@ -264,6 +269,8 @@ interface FrameStamp {
   /** Seconds on the input's own clock. */
   time: number;
   duration: number;
+  /** `time` in whole microseconds, exactly as a filter sees it after `settb=AVTB`. */
+  pts: number;
 }
 
 /**
@@ -355,7 +362,8 @@ async function readFrameStamps({ name, input }: MediaSource): Promise<FrameStamp
     .map((line) => {
       // stream, dts, pts, duration, size, checksum
       const fields = line.split(",");
-      return { time: Number(fields[2]) * tick, duration: Number(fields[3]) * tick };
+      const pts = Number(fields[2]);
+      return { time: pts * tick, duration: Number(fields[3]) * tick, pts: Math.round(pts * tick * 1e6) };
     });
 }
 
@@ -402,8 +410,12 @@ export async function probeClip(source: MediaSource): Promise<ClipProbe> {
   const assumeBt709 =
     !still && !imageFile && untagged && !rgb && info.videoCodec !== "vp8" && Math.max(info.width, info.height) >= 1280;
 
+  const framePts = stamps.map((s) => s.pts);
+  const ascending = framePts.every((pts, i) => Number.isFinite(pts) && (i === 0 || pts > framePts[i - 1]!));
+
   return {
     info,
+    framePts: ascending ? framePts : null,
     assumeBt709,
     timeline: { frameTimesSec, endSec, mediaEndSec, still },
     videoStartTime: firstTime,
@@ -443,6 +455,8 @@ export function openScreenDecodePipe(
   filters: string[],
   targetWidth: number,
   targetHeight: number,
+  /** Keep the input's timestamps, so that filters can select by them. */
+  copyTimestamps = false,
 ): DecodedFrameStream {
   const frameBytes = targetWidth * targetHeight * 3;
   const proc = spawn(
@@ -450,6 +464,7 @@ export function openScreenDecodePipe(
     [
       "-v",
       "error",
+      ...(copyTimestamps ? ["-copyts"] : []),
       "-i",
       clipPath,
       "-map",
@@ -604,14 +619,18 @@ export function openSourceFrameReader(
   filters: string[],
   width: number,
   height: number,
+  framePts: number[] | null = null,
 ): SourceFrameReader {
   const first = indices[0]!;
   const last = indices[indices.length - 1]!;
   const exact = indices.length <= 64;
+  // By time where possible: FFmpeg counts frames from 0 again when the picture size changes.
+  const [variable, at] = framePts ? ["pts", (n: number) => framePts[n]!] : ["n", (n: number) => n];
   const select = exact
-    ? indices.map((n) => `eq(n,${n})`).join("+")
-    : `between(n,${first},${last})`;
-  const pipe = openScreenDecodePipe(clipPath, [`select='${select}'`, ...filters], width, height);
+    ? indices.map((n) => `eq(${variable},${at(n)})`).join("+")
+    : `between(${variable},${at(first)},${at(last)})`;
+  const chain = [...(framePts ? ["settb=AVTB"] : []), `select='${select}'`, ...filters];
+  const pipe = openScreenDecodePipe(clipPath, chain, width, height, framePts !== null);
   let read = 0;
   let index = -1;
   let current: Buffer | null = null;

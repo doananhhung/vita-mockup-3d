@@ -84,7 +84,7 @@ FFmpeg or ffprobe that stops making progress is stopped and the render fails: af
 | Field | Default | Meaning |
 | :--- | :--- | :--- |
 | `path` | required | Video or still image: a file path (`file:` is accepted) or a URL FFmpeg can read. |
-| `fit` | `"contain"` | `contain` shows the whole clip and pads; `cover` fills the screen and crops centrally. Bars of up to 2 px per side are cropped instead. The clip is never stretched. Rotation (video metadata or a photo's EXIF) and non-square pixels are applied first. |
+| `fit` | `"contain"` | `contain` shows the whole clip and pads; `cover` fills the screen and crops centrally. Bars of up to 2 px per side are cropped instead. The clip is never stretched, with one exception: a recording whose picture size changes part way (a resized window, a rotated screen) is fitted by its first size, so later pictures are stretched to that shape. Rotation (video metadata or a photo's EXIF) and non-square pixels are applied first. |
 | `padRgb` | `[0, 0, 0]` | Padding colour for `contain`. |
 | `sourceStartSec` | `0` | First source time used. |
 | `sourceEndSec` | end of clip | Source time at which the range ends (exclusive). Sound that runs on past the last video frame counts as part of the clip; the last frame is held under it. |

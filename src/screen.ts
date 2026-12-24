@@ -66,6 +66,7 @@ export async function prepareScreenClip(
         screenFilters(fit, clip.padRgb, probe.assumeBt709 ? "bt709" : undefined),
         texture.width,
         texture.height,
+        probe.framePts,
       );
     },
   };

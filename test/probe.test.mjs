@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { renderVideo } from "../dist/index.js";
-import { probeClip, resolveMediaSource } from "../dist/media.js";
+import { openSourceFrameReader, probeClip, resolveMediaSource } from "../dist/media.js";
 import { ffmpeg, freshDir, frontalScene } from "./helpers.mjs";
 
 const dir = freshDir("probe");
@@ -19,6 +19,22 @@ async function assertListsEveryDecodedFrame(name) {
   assert.equal(timeline.frameTimesSec.length, decodedFrames(name), name);
   timeline.frameTimesSec.forEach((time, i, all) => assert.ok(i === 0 || time >= all[i - 1], `${name} times ascend`));
   return timeline;
+}
+
+/** The reader picks frames by the listed times; here they must be the frames a plain decode gives. */
+async function assertReaderGivesTheSameFrames(name) {
+  const { framePts } = await probe(name);
+  assert.ok(framePts, `${name}: stamps ascend`);
+  const decoded = ffmpeg(["-i", file(name), "-map", "0:v:0", "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]);
+  const size = 160 * 320 * 3;
+  const reader = openSourceFrameReader((await resolveMediaSource(file(name))).input, [2, 3, framePts.length - 1], [], 160, 320, framePts);
+  try {
+    for (const i of [2, 3, framePts.length - 1]) {
+      assert.ok((await reader.frame(i)).equals(decoded.subarray(i * size, (i + 1) * size)), `${name}: frame ${i}`);
+    }
+  } finally {
+    await reader.close();
+  }
 }
 
 async function render(name, screenClip = {}) {
@@ -58,6 +74,7 @@ test("files without packet timestamps are read: raw H.264, AVI and MPEG-PS with 
   for (const name of ["raw.h264", "b.avi", "b.mpg"]) {
     await assertListsEveryDecodedFrame(name);
     await render(name);
+    await assertReaderGivesTheSameFrames(name);
   }
 });
 
