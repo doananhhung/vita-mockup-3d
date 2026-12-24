@@ -134,10 +134,14 @@ export class Pass1Cache {
     return `${cacheKey}:${frameIndex}`;
   }
 
-  /** RAM entries are encoded locally or validated on disk read. Avoid inflating them twice. */
+  /** Only check presence here. Validate and inflate once at consumption time. */
   async probe(cacheKey: string, frameIndex: number): Promise<"ram" | "disk" | null> {
     if (this.ram.has(this.memKey(cacheKey, frameIndex))) return "ram";
-    return (await this.get(cacheKey, frameIndex))?.source ?? null;
+    try {
+      return (await stat(this.framePath(cacheKey, frameIndex))).isFile() ? "disk" : null;
+    } catch {
+      return null;
+    }
   }
 
   async get(

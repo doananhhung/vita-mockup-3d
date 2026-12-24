@@ -45,7 +45,15 @@ interface WasmMockupSessionHandle {
   free(): void;
 }
 
+interface VideoCompositor {
+  set_body(meta: string, rgba: Uint8Array, alpha: Uint8Array, spec: Uint8Array): void;
+  update_screen(rgb: Uint8Array, width: number, height: number, row: number): void;
+  render(): Uint8Array;
+  free(): void;
+}
+
 interface WasmModuleBindings {
+  VideoCompositor: new (params: string) => VideoCompositor;
   MockupSession: new (glbBytes: Uint8Array, hdrBytes?: Uint8Array) => WasmMockupSessionHandle;
   composite_pass2_frame(
     metaJson: string,
@@ -68,7 +76,7 @@ function loadWasmBindings(): WasmModuleBindings {
   const require = createRequire(import.meta.url);
   const wasmEntryPath = path.join(PACKAGE_ROOT, "pkg", "vita_mockup_wasm.js");
   const mod = require(wasmEntryPath) as Partial<WasmModuleBindings>;
-  if (typeof mod.MockupSession !== "function" || typeof mod.composite_pass2_frame !== "function") {
+  if (typeof mod.VideoCompositor !== "function" || typeof mod.MockupSession !== "function" || typeof mod.composite_pass2_frame !== "function") {
     throw new Error(`WASM module at ${wasmEntryPath} is missing expected exports`);
   }
   cachedWasmBindings = mod as WasmModuleBindings;
@@ -766,6 +774,8 @@ export interface RenderVideoResult {
   workerCountUsed: number;
   pass1RenderedFrames: number;
   pass1ReusedFrames: number;
+  pass2ReusedFrames: number;
+  screenRowsUploaded: number;
   pass1CacheHitsRam: number;
   pass1CacheHitsDisk: number;
   totalWallMs: number;
@@ -824,6 +834,26 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
     }
   }
 
+  // Keep a single newly rendered pose alive through its first composite.
+  // Its compressed copy still serves subsequent videos.
+  let singleBody: CachedPass1Frame | undefined;
+  async function renderAndStore(session: WasmMockupSessionHandle, index: number, pose: string) {
+    const handle = session.render_pass1_frame(setupJson, pose);
+    let frame: CachedPass1Frame;
+    try {
+      frame = {
+        metaJson: handle.meta_json,
+        bodyRgba: handle.body_rgba(),
+        screenAlpha: handle.screen_alpha(),
+        glassSpec: handle.glass_spec(),
+      };
+    } finally {
+      handle.free();
+    }
+    await cache.put(cacheKey, index, frame);
+    return frame;
+  }
+
   let pass1RenderedFrames = 0;
   let workerCountUsed = 1;
 
@@ -844,17 +874,8 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
       const session = new wasm.MockupSession(glbBytes, hdrBytes);
       try {
         for (const task of missingTasks) {
-          const handle = session.render_pass1_frame(setupJson, task.poseJson);
-          try {
-            await cache.put(cacheKey, task.frameIndex, {
-              metaJson: handle.meta_json,
-              bodyRgba: handle.body_rgba(),
-              screenAlpha: handle.screen_alpha(),
-              glassSpec: handle.glass_spec(),
-            });
-          } finally {
-            handle.free();
-          }
+          const frame = await renderAndStore(session, task.frameIndex, task.poseJson);
+          if (firstByPose.size === 1) singleBody = frame;
           pass1RenderedFrames += 1;
         }
       } finally {
@@ -919,37 +940,65 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
   let pass2AndEncodeMs = 0;
   let lastScreenFrame: Buffer | undefined;
 
-  let body: CachedPass1Frame | undefined;
+  const compositor = new wasm.VideoCompositor(pass2ParamsJson);
+  let pass2ReusedFrames = 0;
+  let screenRowsUploaded = 0;
+  let uploaded: Buffer | undefined;
+  let rgb24: Uint8Array | undefined;
+  let visible = false;
   try {
     for (let i = 0; i < totalFrames; i++) {
       const tRead = performance.now();
       const index = bodyIndices[i]!;
-      if (index !== bodyIndices[i - 1]) {
-        body = (await cache.get(cacheKey, index))?.frame;
-      }
-      if (!body) {
-        throw new Error(`Missing Pass 1 cache entry for key=${cacheKey} frame=${index}`);
+      const changedPose = index !== bodyIndices[i - 1];
+      if (changedPose) {
+        let body = singleBody ?? (await cache.get(cacheKey, index))?.frame;
+        singleBody = undefined;
+        if (!body) {
+          // A disk entry can be corrupt or evicted between probe and consumption.
+          const repair = new wasm.MockupSession(glbBytes, hdrBytes);
+          try {
+            const pose = JSON.stringify(computeFramePose(scene, index, totalFrames));
+            body = await renderAndStore(repair, index, pose);
+          } finally {
+            repair.free();
+          }
+          const hit = preCachedSources.get(index);
+          if (hit === "disk") pass1CacheHitsDisk--;
+          if (hit === "ram") pass1CacheHitsRam--;
+          pass1RenderedFrames++;
+        }
+        visible = Boolean(JSON.parse(body.metaJson).screens[0]?.visible);
+        compositor.set_body(body.metaJson, body.bodyRgba, body.screenAlpha, body.glassSpec);
       }
       pass1Ms += performance.now() - tRead;
 
       const tP2 = performance.now();
-      if (decoder) {
-        const next = await decoder.nextFrame();
-        if (next) {
-          lastScreenFrame = next;
+      // Advance PTS even behind the phone. Compare against the last upload,
+      // not the preceding decoded frame, when the display becomes visible.
+      if (decoder) lastScreenFrame = (await decoder.nextFrame()) ?? lastScreenFrame;
+      let changedUI = false;
+      if (visible && lastScreenFrame && lastScreenFrame !== uploaded) {
+        const next = lastScreenFrame;
+        if (!uploaded || !uploaded.equals(next)) {
+          const stride = screenDecodeW * 3;
+          let start = 0, end = next.length;
+          if (uploaded) {
+            const block = 8 * stride;
+            while (start + block <= end && next.compare(uploaded, start, start + block, start, start + block) === 0) start += block;
+            while (end - block >= start && next.compare(uploaded, end - block, end, end - block, end) === 0) end -= block;
+          }
+          compositor.update_screen(next.subarray(start, end), screenDecodeW, screenDecodeH, start / stride);
+          screenRowsUploaded += (end - start) / stride;
+          changedUI = true;
         }
+        uploaded = next;
       }
-
-      const rgb24 = wasm.composite_pass2_frame(
-        body.metaJson,
-        body.bodyRgba,
-        body.screenAlpha,
-        body.glassSpec,
-        lastScreenFrame,
-        screenDecodeW,
-        screenDecodeH,
-        pass2ParamsJson,
-      );
+      if (changedPose || changedUI || !rgb24) {
+        rgb24 = compositor.render();
+      } else {
+        pass2ReusedFrames++;
+      }
 
       await encoder.writeFrame(rgb24);
       pass2AndEncodeMs += performance.now() - tP2;
@@ -958,6 +1007,7 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
     await encoder.finish();
     await cache.enforceDiskBudget(cacheKey);
   } finally {
+    compositor.free();
     if (decoder) await decoder.close();
   }
 
@@ -967,6 +1017,8 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
     totalFrames,
     workerCountUsed,
     pass1RenderedFrames,
+    pass2ReusedFrames,
+    screenRowsUploaded,
     pass1ReusedFrames: totalFrames - firstByPose.size,
     pass1CacheHitsRam,
     pass1CacheHitsDisk,

@@ -9,6 +9,12 @@ CPU-only 3D device mockup video renderer built in Rust (compiled to WebAssembly 
 1. **Pass 1 (3D Body & Projection, Cached):** Rasterizes the device body, 2.5D curved glass bevel, shadows, exact 4x RGSS MSAA screen coverage mask, unscaled clear-glass Fresnel reflections, and exact planar 3x3 screen homography. Outputs are cropped to a tight bounding box and stored deflate-compressed (`VP1C` v2) in RAM LRU and disk cache under a 7-factor SHA-256 key.
 2. **Pass 2 (Linear Screen Composite & Encode):** Samples the screen video frame in linear light using clamped anisotropic filtering via the analytical homography Jacobian, adds optical clear-glass reflection, bypasses ACES tone mapping on UI pixels so brand hex colors stay exact, composites over `transparent`, `solid`, or `linear_gradient` backgrounds, and pipes raw RGB24 frames directly into FFmpeg (`libx264 yuv420p +faststart` + AAC audio).
 
+## v1.2.0 rendering
+
+A video keeps the current body and screen mipmaps in WASM. Unchanged poses with identical decoded RGB reuse the final frame. Partial changes update a contiguous band of texture rows and its mip levels. The compositor still samples the full projected screen when content changes. Hidden screens continue to advance on the decoder timeline. Render results report `pass2ReusedFrames` and `screenRowsUploaded`. See [Windows comparison](./BENCHMARK_V120.md).
+
+The download example below uses the published v1.1.0. For the local candidate, install `npm install ./vita-mockup-3d-1.2.0.tgz`.
+
 ## Requirements
 
 - Node.js `>= 20.0.0` with WebAssembly SIMD support.

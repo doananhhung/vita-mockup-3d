@@ -259,38 +259,44 @@ pub(crate) fn encode(
     exposure: f32,
     tone_mapping: ToneMapping,
 ) -> Vec<u8> {
-    let lut: &[u8] = &SRGB;
     let mut out = vec![0u8; width * height * 4];
     out.par_chunks_mut(width * 4)
         .enumerate()
         .for_each(|(y, row)| {
             for (x, out) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let px = hdr[y * width + x];
-                let rgb = px.truncate().max(Vec3::ZERO) * exposure;
-                // Light without coverage (glows, additive blending) becomes partly opaque light.
-                let alpha = px.w.max(rgb.max_element().min(1.0)).clamp(0.0, 1.0);
-                if alpha <= 0.0 {
-                    continue;
-                }
-                let straight = rgb / alpha;
-                let mapped = match tone_mapping {
-                    ToneMapping::Linear => straight.clamp(Vec3::ZERO, Vec3::ONE),
-                    ToneMapping::Aces => aces(straight),
-                    ToneMapping::Neutral => neutral(straight).clamp(Vec3::ZERO, Vec3::ONE),
-                };
-                let a8 = (alpha * 255.0 + 0.5) as u8;
-                let alpha = f32::from(a8) / 255.0;
-                // An ordered dither against banding in dark gradients.
-                let dither = (bayer(x, y) - 0.5) / 255.0;
-                let channel = |c: f32| {
-                    let i = ((c * (LUT_SIZE - 1) as f32) as usize).min(LUT_SIZE - 1);
-                    let srgb = f32::from(lut[i]) / 255.0;
-                    (((srgb + dither) * alpha).clamp(0.0, 1.0) * 255.0 + 0.5) as u8
-                };
-                *out = [channel(mapped.x), channel(mapped.y), channel(mapped.z), a8];
+                *out = encode_pixel(px, x, y, exposure, tone_mapping);
             }
         });
     out
+}
+
+/// Quantize after MSAA resolve, retaining absolute coordinates for the Bayer pattern.
+#[inline]
+pub(crate) fn encode_pixel(px: Vec4, x: usize, y: usize, exposure: f32, tone_mapping: ToneMapping) -> [u8; 4] {
+    let lut: &[u8] = &SRGB;
+    let rgb = px.truncate().max(Vec3::ZERO) * exposure;
+    // Light without coverage (glows, additive blending) becomes partly opaque light.
+    let alpha = px.w.max(rgb.max_element().min(1.0)).clamp(0.0, 1.0);
+    if alpha <= 0.0 {
+        return [0; 4];
+    }
+    let straight = rgb / alpha;
+    let mapped = match tone_mapping {
+        ToneMapping::Linear => straight.clamp(Vec3::ZERO, Vec3::ONE),
+        ToneMapping::Aces => aces(straight),
+        ToneMapping::Neutral => neutral(straight).clamp(Vec3::ZERO, Vec3::ONE),
+    };
+    let a8 = (alpha * 255.0 + 0.5) as u8;
+    let alpha = f32::from(a8) / 255.0;
+    // An ordered dither against banding in dark gradients.
+    let dither = (bayer(x, y) - 0.5) / 255.0;
+    let channel = |c: f32| {
+        let i = ((c * (LUT_SIZE - 1) as f32) as usize).min(LUT_SIZE - 1);
+        let srgb = f32::from(lut[i]) / 255.0;
+        (((srgb + dither) * alpha).clamp(0.0, 1.0) * 255.0 + 0.5) as u8
+    };
+    [channel(mapped.x), channel(mapped.y), channel(mapped.z), a8]
 }
 
 /// The 4x4 Bayer threshold of a pixel, in `0..1`.
