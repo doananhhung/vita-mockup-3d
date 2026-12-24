@@ -149,3 +149,13 @@ Identical poses share one Pass 1 body render within a video. The screen still up
 - AI Agent operational playbook: [AGENT_GUIDE.md](./AGENT_GUIDE.md).
 - Package code (`src/`, `bindings/`, `core/`): MIT License ([LICENSE](./LICENSE)).
 - Bundled 3D device model (`assets/models/iphone-15-pro-max.glb`): CC BY 4.0 ([CREDITS.md](./CREDITS.md)).
+
+### Additional Sketchfab devices
+
+| Scene deviceId | Model | Suggested input |
+| --- | --- | --- |
+| galaxy-s26-ultra | Samsung Galaxy S26 Ultra | 1440 × 3120 |
+| galaxy-s23-ultra-green | Samsung Galaxy S23 Ultra Green | 1440 × 3088 |
+| iphone-18-pro-max | iPhone 18 Pro Max by Ranguel | 1320 × 2868 |
+
+These unofficial models are supplied under CC BY 4.0. See [credits and modifications](./CREDITS.md).

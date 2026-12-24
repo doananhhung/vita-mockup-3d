@@ -1,0 +1,27 @@
+{
+  "deviceId": "galaxy-s26-ultra",
+  "displayName": "Galaxy S26 Ultra",
+  "version": "1.0.0",
+  "dimensionsMeters": {
+    "width": 0.07835577328996421,
+    "height": 0.1636,
+    "depth": 0.012363537512376952
+  },
+  "triangleCount": 62754,
+  "glbSizeBytes": 5771768,
+  "dracoCompressed": false,
+  "screens": [
+    {
+      "id": 0,
+      "nodeName": "SCREEN_0",
+      "materialName": "SCREEN_0_display",
+      "widthMeters": 0.07296157008423473,
+      "heightMeters": 0.15830566345069644,
+      "aspectRatio": 0.46089046022638525,
+      "recommendedResolutionPx": [
+        1440,
+        3120
+      ]
+    }
+  ]
+}

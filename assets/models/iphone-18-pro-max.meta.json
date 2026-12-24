@@ -1,0 +1,27 @@
+{
+  "deviceId": "iphone-18-pro-max",
+  "displayName": "iPhone 18 Pro Max (Ranguel)",
+  "version": "1.0.0",
+  "dimensionsMeters": {
+    "width": 0.07920099347657607,
+    "height": 0.1634,
+    "depth": 0.013215863656202895
+  },
+  "triangleCount": 65967,
+  "glbSizeBytes": 5378516,
+  "dracoCompressed": false,
+  "screens": [
+    {
+      "id": 0,
+      "nodeName": "SCREEN_0",
+      "materialName": "SCREEN_0_display",
+      "widthMeters": 0.07290760418172416,
+      "heightMeters": 0.15830763172852902,
+      "aspectRatio": 0.4605438372468893,
+      "recommendedResolutionPx": [
+        1320,
+        2868
+      ]
+    }
+  ]
+}
