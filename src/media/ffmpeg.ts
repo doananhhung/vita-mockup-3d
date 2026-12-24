@@ -224,9 +224,11 @@ export async function verifyOutput(
 ): Promise<void> {
   let parsed: z.infer<typeof ffprobeOutputSchema>;
   const megapixels = (expected.width * expected.height) / 1e6;
+  // Older FFmpeg takes a `%d` anywhere in an image's path for a numbered sequence.
+  const oneImage = path.extname(filePath).toLowerCase() === ".png" ? ["-f", "png_pipe"] : [];
   const limitMs = Math.round(timeLimits.probeMs + expected.frames * megapixels * timeLimits.checkedMegapixelMs);
   try {
-    parsed = ffprobeOutputSchema.parse(await ffprobe(["-count_frames", "-show_streams", filePath], limitMs));
+    parsed = ffprobeOutputSchema.parse(await ffprobe(["-count_frames", "-show_streams", ...oneImage, filePath], limitMs));
   } catch (err) {
     throw new Error(`Rendered output cannot be read back: ${(err as Error).message}`);
   }
