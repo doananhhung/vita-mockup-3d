@@ -234,10 +234,16 @@ test("a cache that cannot be trimmed does not discard the finished video", async
   assert.deepEqual(f.list(), ["out.mp4"]);
 });
 
-test("a link that points nowhere still counts as an existing output", async () => {
+test("a link that points nowhere counts as an existing output before anything is rendered", async () => {
   const f = folder("dangling");
-  symlinkSync(f.path("nowhere"), f.path("out.png"), "junction");
-  await assert.rejects(renderPreview({ scene: small(), outputPath: f.path("out.png") }), /already exists/);
+  symlinkSync(f.path("nowhere"), f.path("out.mp4"), "junction");
+  class NoRendering extends Pass1Cache {
+    async probe() {
+      throw new Error("rendering started");
+    }
+  }
+  const cache = new NoRendering(cacheDir, 1 << 26, 1 << 26);
+  await assert.rejects(renderVideo(video(f.path("out.mp4"), { cache })), /already exists/);
 });
 
 // FFmpeg exits successfully in each case, so only reading the output back can catch it.
