@@ -65,7 +65,7 @@ Scene files are strict: an unknown key at any depth, or an unknown CLI option, i
 
 ## Output files
 
-`render`, `preview` and `contact-sheet` write to a temporary `.vita-*.tmp.*` file next to the destination, decode it to check size, frame count, frame rate and audio, and only then give it the requested name. An existing file is an error unless you pass `--overwrite` (API: `overwrite: true`). A failed render leaves an existing file untouched. The screen clip is never accepted as the output. Killing the process may leave the temporary file behind.
+`render`, `preview` and `contact-sheet` write to a temporary `.vita-*.tmp.*` file next to the destination, decode it to check size, frame count, frame rate and audio, and only then give it the requested name. An existing file is an error unless you pass `--overwrite` (API: `overwrite: true`). A failed render leaves an existing file untouched. The screen clip is never accepted as the output. Killing the process may leave the temporary file behind. An encoder that makes no progress for two minutes is stopped and the render fails.
 
 Video width and height must be even.
 
