@@ -37,6 +37,8 @@ npm install --no-audit --no-fund ./vita-mockup-3d.tgz
 rm -f ./vita-mockup-3d.tgz
 ```
 
+The published 2.3.0 package has only the iPhone 15 Pro Max and does not include `--overwrite`, the version 1.0 rules for exact clips and checked output, or BT.709 colour. Build from source for those.
+
 ## CLI Quick Start
 
 ```bash

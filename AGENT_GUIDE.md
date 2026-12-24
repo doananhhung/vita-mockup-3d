@@ -12,6 +12,8 @@ npm install --no-audit --no-fund ./vita-mockup-3d.tgz
 rm -f ./vita-mockup-3d.tgz
 ```
 
+The published 2.3.0 package has only the iPhone 15 Pro Max and does not include `--overwrite`, the version 1.0 rules for exact clips and checked output, or BT.709 colour. Build from source for those.
+
 Caches default to `<cwd>/.cache/vita-mockup-3d` (override with `VITA_CACHE_DIR`) under a single shared LRU cap (`VITA_MAX_CACHE_DISK_BYTES`), keeping `node_modules/vita-mockup-3d` small. `@napi-rs/canvas` is declared as an optional peer dependency and loaded dynamically from `NODE_PATH` in Sandbox.
 
 ## 1. Two Interaction Modes With Creators
