@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { compareVideos, probeSceneFrame, renderContactSheet, renderPreview, renderVideo } from "../dist/index.js";
+import { compareVideos, probeSceneFrame, renderContactSheet, renderPreview, renderVideo, validateSceneAny as validateScene } from "../dist/index.js";
 import { decodeFrames, ffmpeg, ffprobeJson, freshDir, frontalScene, makeClip, pixel } from "./helpers.mjs";
 
 const dir = freshDir("v2-ports");
@@ -191,7 +191,7 @@ test("colours are tagged BT.709 and stay true under text, cached or not", { time
   const clip = makeClip(file("brand.mp4"), { width: 120, height: 260, frames: 10, paint: () => BRAND });
   const scene = sceneV2([shot("only", { path: clip, fit: "cover", keepAudio: false })], {
     background: { type: "solid", rgb: BRAND },
-    overlays: [{ id: "title", kind: "headline", slot: "bottom_safe", text: "Vita", animation: "none", backdrop: { colorRgb: PANEL, opacity: 1 } }],
+    overlays: [{ id: "title", kind: "headline", slot: "bottom_safe", text: "Vita", enterAnimation: "none", exitAnimation: "none", backdrop: { colorRgb: PANEL, opacity: 1 } }],
   });
   const cacheDir = file("colour-cache");
   for (const [name, runtime] of [["colour-uncached", { enableStep2Cache: false }], ["colour-miss", {}], ["colour-hit", {}]]) {
@@ -213,4 +213,20 @@ test("colours are tagged BT.709 and stay true under text, cached or not", { time
     }
     assert.ok(matches(PANEL) > 700, `${name}: ${matches(PANEL)} pixels of the text panel colour`);
   }
+});
+
+test("a typing mistake anywhere in a version 2.0 scene is an error naming the closest key", () => {
+  const scene = (extra, shotExtra = {}, segment = {}) =>
+    sceneV2([shot("only", { path: "a.mp4", ...segment }, shotExtra)], extra);
+  const cases = [
+    [scene({ safezone: "tiktok" }), /Unknown key "safezone"\. Did you mean "safeZone"\?/],
+    [scene({}, { durationsec: 1 }), /shots\[0\]: Unknown key "durationsec"\. Did you mean "durationSec"\?/],
+    [scene({}, {}, { keepaudio: false }), /shots\[0\]\.screenSegment: Unknown key "keepaudio"\. Did you mean "keepAudio"\?/],
+    [scene({ overlays: [{ id: "t", kind: "headline", text: "x", fontsize: 9 }] }), /overlays\[0\]: Unknown key "fontsize"\./],
+    [scene({ audio: { bgm: { path: "m.wav", volume: -6 } } }), /audio\.bgm: Unknown key "volume"\. Did you mean "volumeDb"\?/],
+    [scene({ background: { type: "solid", rgb: [0, 0, 0], rbg: 1 } }), /background: Unknown key "rbg"\./],
+    [scene({ fit: "cover" }), /Unknown key "fit" here\. It belongs at .*shots\[\]\.screenSegment\.fit/],
+    [scene({}, { motion: { preset: "rise_in", keyframes: [{ timeSec: 0, cameraFov: 1 }] } }), /Did you mean "cameraFovDeg"\?/],
+  ];
+  for (const [input, message] of cases) assert.throws(() => validateScene(input), message);
 });

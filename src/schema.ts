@@ -11,7 +11,7 @@ import {
 } from "./presets.js";
 
 /** Every place in a scene where `key` is valid, for keys written at the wrong level. */
-function placesOfKey(key: string): string[] {
+function placesOfKey(version: 1 | 2, key: string): string[] {
   const places: string[] = [];
   const walk = (schema: z.ZodTypeAny, prefix: string): void => {
     if (schema instanceof z.ZodObject) {
@@ -23,24 +23,31 @@ function placesOfKey(key: string): string[] {
     else if (schema instanceof z.ZodDefault) walk(schema.removeDefault() as z.ZodTypeAny, prefix);
     else if (schema instanceof z.ZodEffects) walk(schema.innerType() as z.ZodTypeAny, prefix);
     else if (schema instanceof z.ZodArray) walk(schema.element as z.ZodTypeAny, `${prefix.slice(0, -1)}[].`);
+    else if (schema instanceof z.ZodDiscriminatedUnion)
+      for (const option of schema.options as z.ZodTypeAny[]) walk(option, prefix);
   };
-  walk(sceneConfigSchema, "");
-  return places;
+  walk(version === 2 ? sceneConfigV2Schema : sceneConfigSchema, "");
+  return [...new Set(places)];
 }
 
 /** `z.object` that rejects unknown keys and suggests the closest valid one. */
-function strictObject<T extends z.ZodRawShape>(shape: T) {
+function strictObject<T extends z.ZodRawShape>(shape: T, version: 1 | 2 = 1) {
   const keys = Object.keys(shape);
   return z
     .object(shape, {
       errorMap: (issue, context) => ({
         message:
           issue.code === z.ZodIssueCode.unrecognized_keys
-            ? issue.keys.map((key) => describeUnknownName("key", key, keys, placesOfKey(key))).join(" ")
+            ? issue.keys.map((key) => describeUnknownName("key", key, keys, placesOfKey(version, key))).join(" ")
             : context.defaultError,
       }),
     })
     .strict();
+}
+
+/** `strictObject` for version 2.0 scenes, whose "belongs at" hints name version 2.0 places. */
+function strictV2<T extends z.ZodRawShape>(shape: T) {
+  return strictObject(shape, 2);
 }
 
 export const rgbTupleSchema = z.tuple([
@@ -59,14 +66,14 @@ export const easingSchema = z.enum([
 ]);
 export type EasingId = z.infer<typeof easingSchema>;
 
-export const viewportPlacementSchema = z.object({
+export const viewportPlacementSchema = strictV2({
   centerX: z.number().min(-0.5).max(1.5).default(0.5),
   centerY: z.number().min(-0.5).max(1.5).default(0.5),
   heightRatio: z.number().min(0.15).max(1.5).default(0.72),
 });
 export type ViewportPlacementConfig = z.infer<typeof viewportPlacementSchema>;
 
-export const scalarKeyframeSchema = z.object({
+export const scalarKeyframeSchema = strictV2({
   timeSec: z.number().min(0).max(60),
   value: z.number().finite(),
   easing: easingSchema.default("ease_out_cubic"),
@@ -81,7 +88,7 @@ export const opacityKeyframeSchema = scalarKeyframeSchema.extend({
   value: z.number().min(0).max(1),
 });
 
-export const ambientOrbSchema = z.object({
+export const ambientOrbSchema = strictV2({
   colorRgb: rgbTupleSchema,
   opacity: z.number().min(0).max(1).default(0.18),
   centerX: z.number().min(-0.5).max(1.5),
@@ -92,14 +99,14 @@ export const ambientOrbSchema = z.object({
 });
 export type AmbientOrbConfig = z.infer<typeof ambientOrbSchema>;
 
-export const overlayGlowSchema = z.object({
+export const overlayGlowSchema = strictV2({
   colorRgb: rgbTupleSchema,
   opacity: z.number().min(0).max(1).default(0.35),
   radiusPx: z.number().positive().max(240).default(48),
 });
 export type OverlayGlowConfig = z.infer<typeof overlayGlowSchema>;
 
-export const overlayKeyframe2DSchema = z.object({
+export const overlayKeyframe2DSchema = strictV2({
   timeSec: z.number().min(0).max(60),
   easing: easingSchema.default("ease_out_cubic"),
   offsetXPx: z.number().finite().optional(),
@@ -131,7 +138,7 @@ export const typographyPresetIdSchema = z.enum([
 export const overlayButtonShapeSchema = z.enum(["pill", "square"]);
 export type OverlayButtonShape = z.infer<typeof overlayButtonShapeSchema>;
 
-export const edgeScrimSchema = z.object({
+export const edgeScrimSchema = strictV2({
   position: z.enum(["top", "bottom"]),
   colorRgb: rgbTupleSchema.default([8, 10, 16]),
   opacity: z.number().min(0).max(0.85).default(0.55),
@@ -182,12 +189,12 @@ export const shotTransitionTypeSchema = z.enum([
 ]);
 export type ShotTransitionType = z.infer<typeof shotTransitionTypeSchema>;
 
-export const shotTransitionSchema = z.object({
+export const shotTransitionSchema = strictV2({
   type: shotTransitionTypeSchema.default("cut"),
   durationSec: z.number().min(0).max(2).optional(),
 });
 
-export const counterConfigSchema = z.object({
+export const counterConfigSchema = strictV2({
   from: z.number().finite(),
   to: z.number().finite(),
   decimals: z.number().int().min(0).max(4).default(0),
@@ -218,14 +225,13 @@ export const counterConfigSchema = z.object({
 });
 export type CounterConfig = z.infer<typeof counterConfigSchema>;
 
-export const donutSliceSchema = z.object({
+export const donutSliceSchema = strictV2({
   value: z.number().finite().positive(),
   colorRgb: rgbTupleSchema,
 });
 export type DonutSliceConfig = z.infer<typeof donutSliceSchema>;
 
-export const donutChartConfigSchema = z
-  .object({
+export const donutChartConfigSchema = strictV2({
     sizePx: z.number().min(80).max(900).default(440),
     thicknessRatio: z.number().min(0.1).max(0.48).default(0.24),
     startAngleDeg: z.number().finite().default(-90),
@@ -240,7 +246,7 @@ export const donutChartConfigSchema = z
   });
 export type DonutChartConfig = z.infer<typeof donutChartConfigSchema>;
 
-export const calloutConfigSchema = z.object({
+export const calloutConfigSchema = strictV2({
   subtitle: z.string().max(120).optional(),
   badgeText: z.string().max(40).optional(),
   metaRightText: z.string().max(32).optional(),
@@ -255,13 +261,13 @@ export const calloutConfigSchema = z.object({
 });
 export type CalloutConfig = z.infer<typeof calloutConfigSchema>;
 
-export const overlayAnchorSchema = z.object({
+export const overlayAnchorSchema = strictV2({
   xRatio: z.number().min(0.05).max(0.95),
   yRatio: z.number().min(0.05).max(0.95),
 });
 export type OverlayAnchorConfig = z.infer<typeof overlayAnchorSchema>;
 
-export const sfxTrackSchema = z.object({
+export const sfxTrackSchema = strictV2({
   path: z.string().min(1),
   startSec: z.number().min(0).max(60),
   volumeDb: z.number().min(-60).max(12).default(-6),
@@ -270,15 +276,14 @@ export const sfxTrackSchema = z.object({
 });
 export type SfxTrackConfig = z.infer<typeof sfxTrackSchema>;
 
-export const overlayBackdropSchema = z.object({
+export const overlayBackdropSchema = strictV2({
   colorRgb: rgbTupleSchema.default([10, 14, 24]),
   opacity: z.number().min(0).max(1).default(0.55),
   radiusPx: z.number().min(0).max(64).default(16),
   paddingPx: z.number().min(0).max(48).default(18),
 });
 
-export const overlaySchema = z
-  .object({
+export const overlaySchema = strictV2({
     id: z.string().min(1),
     kind: overlayKindSchema,
     slot: overlaySlotSchema.default("top_safe"),
@@ -351,17 +356,15 @@ export const overlaySchema = z
 
 export type OverlayConfig = z.infer<typeof overlaySchema>;
 
-export const audioV2Schema = z.object({
-  clipAudio: z
-    .object({
+export const audioV2Schema = strictV2({
+  clipAudio: strictV2({
       enabled: z.boolean().default(true),
       volumeDb: z.number().min(-60).max(12).default(0),
       fadeInSec: z.number().min(0).max(10).default(0),
       fadeOutSec: z.number().min(0).max(10).default(0),
     })
     .optional(),
-  bgm: z
-    .object({
+  bgm: strictV2({
       path: z.string().min(1),
       startSec: z.number().min(0).max(3600).default(0),
       volumeDb: z.number().min(-60).max(12).default(-14),
@@ -370,8 +373,7 @@ export const audioV2Schema = z.object({
       loop: z.boolean().default(true),
     })
     .optional(),
-  voiceover: z
-    .object({
+  voiceover: strictV2({
       path: z.string().min(1),
       startSec: z.number().min(0).max(60).default(0),
       volumeDb: z.number().min(-60).max(12).default(0),
@@ -379,8 +381,7 @@ export const audioV2Schema = z.object({
       fadeOutSec: z.number().min(0).max(10).default(0.1),
     })
     .optional(),
-  ducking: z
-    .object({
+  ducking: strictV2({
       enabled: z.boolean().default(true),
       thresholdDb: z.number().min(-60).max(-6).default(-26),
       ratio: z.number().min(1.5).max(20).default(6),
@@ -394,8 +395,7 @@ export const audioV2Schema = z.object({
 
 export type AudioConfigV2 = z.infer<typeof audioV2Schema>;
 
-export const beatSyncSchema = z
-  .object({
+export const beatSyncSchema = strictV2({
     bpm: z.number().min(40).max(240).optional(),
     offsetSec: z.number().min(0).max(60).default(0),
     beatTimesSec: z.array(z.number().min(0).max(60)).min(1).max(256).optional(),
@@ -418,14 +418,14 @@ export const backgroundSchema = z.discriminatedUnion("type", [
 ]);
 
 export const backgroundV2Schema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("transparent") }),
-  z.object({ type: z.literal("solid"), rgb: rgbTupleSchema }),
-  z.object({
+  strictV2({ type: z.literal("transparent") }),
+  strictV2({ type: z.literal("solid"), rgb: rgbTupleSchema }),
+  strictV2({
     type: z.literal("linear_gradient"),
     topRgb: rgbTupleSchema,
     bottomRgb: rgbTupleSchema,
   }),
-  z.object({
+  strictV2({
     type: z.literal("radial_gradient"),
     innerRgb: rgbTupleSchema,
     outerRgb: rgbTupleSchema,
@@ -433,14 +433,14 @@ export const backgroundV2Schema = z.discriminatedUnion("type", [
     centerY: z.number().min(0).max(1).default(0.5),
     radius: z.number().positive().max(3).default(0.85),
   }),
-  z.object({
+  strictV2({
     type: z.literal("mesh_gradient"),
     topLeftRgb: rgbTupleSchema,
     topRightRgb: rgbTupleSchema,
     bottomLeftRgb: rgbTupleSchema,
     bottomRightRgb: rgbTupleSchema,
   }),
-  z.object({
+  strictV2({
     type: z.literal("image"),
     path: z.string().min(1),
     blur: z.number().min(0).max(60).default(0),
@@ -482,7 +482,7 @@ export const shotMotionPresetSchema = z.enum([
   "keyframes",
 ]);
 
-export const sphericalLightSchema = z.object({
+export const sphericalLightSchema = strictV2({
   role: z.enum(["key", "fill", "rim"]),
   kind: z.enum(["spot", "directional", "point"]).default("spot"),
   azimuthDeg: z.number().min(-180).max(180),
@@ -505,8 +505,7 @@ export const focusRectSchema = z
     message: "focusRect [x, y, w, h] must fit inside [0, 1] x [0, 1]",
   });
 
-export const screenSegmentSchema = z
-  .object({
+export const screenSegmentSchema = strictV2({
     path: z.string().min(1),
     startSec: z.number().min(0).default(0),
     endSec: z.number().positive().optional(),
@@ -553,6 +552,9 @@ export const motionKeyframeSchema = strictObject({
 });
 
 export type MotionKeyframe = z.infer<typeof motionKeyframeSchema>;
+
+// The same shapes as in version 1.0, with hints that name version 2.0 places.
+const motionKeyframeV2Schema = strictV2(motionKeyframeSchema.shape);
 
 export const DEFAULT_DEVICE_ID = "iphone-15-pro-max";
 
@@ -638,7 +640,9 @@ export const sceneConfigSchema = strictObject({
 export type SceneConfig = z.infer<typeof sceneConfigSchema>;
 export type SceneConfigInput = z.input<typeof sceneConfigSchema>;
 
-export const lightingV2Schema = z.object({
+const shadowV2Schema = strictV2(sceneConfigSchema.shape.shadow.removeDefault().shape);
+
+export const lightingV2Schema = strictV2({
   preset: lightingPresetIdSchema.optional(),
   envPreset: z.string().min(1).optional(),
   envIntensity: z.number().min(0).max(5).optional(),
@@ -651,7 +655,7 @@ export const lightingV2Schema = z.object({
 
 export type LightingConfigV2 = z.infer<typeof lightingV2Schema>;
 
-export const shotMotionV2Schema = z.object({
+export const shotMotionV2Schema = strictV2({
   preset: shotMotionPresetSchema.default("rise_in"),
   easing: easingSchema.default("ease_in_out_cubic"),
   yawStartDeg: z.number().finite().optional(),
@@ -661,10 +665,10 @@ export const shotMotionV2Schema = z.object({
   floatAmplitude: z.number().finite().default(0.003),
   cameraDistance: z.number().positive().default(0.42),
   cameraFovDeg: z.number().min(15).max(80).default(34),
-  keyframes: z.array(motionKeyframeSchema).optional(),
+  keyframes: z.array(motionKeyframeV2Schema).optional(),
 });
 
-export const deviceLayerSchema = z.object({
+export const deviceLayerSchema = strictV2({
   id: z.string().min(1),
   deviceId: z.string().min(1).optional(),
   zIndex: z.number().finite().default(0),
@@ -678,7 +682,7 @@ export const deviceLayerSchema = z.object({
     cameraFovDeg: 34,
   }),
   lighting: lightingV2Schema.optional(),
-  shadow: sceneConfigSchema.shape.shadow.optional(),
+  shadow: shadowV2Schema.optional(),
   glassReflectionIntensity: z.number().min(0).max(1).optional(),
   screenSegment: screenSegmentSchema.optional(),
   focusRect: focusRectSchema.optional(),
@@ -689,8 +693,7 @@ export const deviceLayerSchema = z.object({
 });
 export type DeviceLayerConfig = z.infer<typeof deviceLayerSchema>;
 
-export const shotSchema = z
-  .object({
+export const shotSchema = strictV2({
     id: z.string().min(1),
     kind: shotKindSchema.default("device"),
     durationSec: z.number().positive().max(60),
@@ -708,7 +711,7 @@ export const shotSchema = z
       cameraFovDeg: 34,
     }),
     lighting: lightingV2Schema.optional(),
-    shadow: sceneConfigSchema.shape.shadow.optional(),
+    shadow: shadowV2Schema.optional(),
     background: backgroundV2Schema.optional(),
     backgroundOrbs: z.array(ambientOrbSchema).max(6).optional(),
     glassReflectionIntensity: z.number().min(0).max(1).optional(),
@@ -734,21 +737,19 @@ export const shotSchema = z
 
 export type ShotConfig = z.infer<typeof shotSchema>;
 
-export const sceneConfigV2Schema = z
-  .object({
+export const sceneConfigV2Schema = strictV2({
     schemaVersion: z.literal("2.0"),
     deviceId: z.string().min(1).default(DEFAULT_DEVICE_ID),
     /** v2 keeps calibrated Black Titanium (`realistic`) finish only. */
     materialMode: z.literal("realistic").default("realistic"),
-    resolution: z
-      .object({
+    resolution: strictV2({
         width: z.number().int().min(64).max(3840),
         height: z.number().int().min(64).max(3840),
       })
       .default({ width: 1080, height: 1920 }),
     fps: z.number().int().min(1).max(60).default(30),
     lighting: lightingV2Schema.default({ preset: "studio_dark" }),
-    shadow: sceneConfigSchema.shape.shadow.default({ mode: "floating", opacity: 0.52 }),
+    shadow: shadowV2Schema.default({ mode: "floating", opacity: 0.52 }),
     glassReflectionIntensity: z.number().min(0).max(1).optional(),
     background: backgroundV2Schema.default({
       type: "linear_gradient",
@@ -967,7 +968,11 @@ function formatPath(segments: Array<string | number>): string {
 }
 
 export function validateScene(input: unknown): SceneConfig {
-  const result = sceneConfigSchema.safeParse(input);
+  return parseScene(sceneConfigSchema, input);
+}
+
+function parseScene<T extends z.ZodTypeAny>(schema: T, input: unknown): z.output<T> {
+  const result = schema.safeParse(input);
   if (result.success) return result.data;
   const issues = result.error.issues.map((issue) => {
     let value: unknown = input;
@@ -988,7 +993,7 @@ export function validateSceneAny(input: unknown): AnySceneConfig {
     "schemaVersion" in input &&
     (input as { schemaVersion?: unknown }).schemaVersion === "2.0"
   ) {
-    return sceneConfigV2Schema.parse(input);
+    return parseScene(sceneConfigV2Schema, input);
   }
   return validateScene(input);
 }

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { readFile, writeFile } from "node:fs/promises";
 import { publishOutput } from "./publish.js";
+import { describeUnknownName } from "./suggest.js";
 import {
   analyzeReferenceVideo,
   compareVideos,
@@ -50,7 +51,7 @@ function parseFiniteNumberFlag(args: string[], flag: string): number | undefined
   if (raw === undefined) return undefined;
   const parsed = Number(raw);
   if (!Number.isFinite(parsed)) {
-    throw new Error(`Invalid numeric value for ${flag}: "${raw}"`);
+    throw new Error(`${flag} must be a number, got "${raw}".`);
   }
   return parsed;
 }
@@ -71,6 +72,150 @@ function findPositionalArg(args: string[], valueFlags: ReadonlySet<string>): str
     if (!token.startsWith("--")) return token;
   }
   return undefined;
+}
+
+interface CommandSpec {
+  usage: string;
+  /** Options that take an argument. */
+  values?: string[];
+  /** Options of `values` whose argument must be a number. */
+  numbers?: string[];
+  /** Options of `values` with a fixed set of arguments. */
+  choices?: Record<string, readonly string[]>;
+  /** Options of `values` that may also be given bare, meaning this argument. */
+  bare?: Record<string, string>;
+  /** Options that take none. */
+  switches?: string[];
+  positionals?: number;
+}
+
+const SAFE_ZONES = safeZonePresetSchema.options;
+const SAFE_ZONE_USAGE = `[--safe-zone ${SAFE_ZONES.join("|")}]`;
+
+const COMMANDS: Record<string, CommandSpec> = {
+  preflight: { usage: "preflight [--device <id>]", values: ["--device"] },
+  devices: { usage: "devices" },
+  guide: { usage: "guide [topic] [--json]", switches: ["--json"], positionals: 1 },
+  compose: {
+    usage: `compose [--theme <id>] [--blueprint <id>] [--aspect 9:16|1:1|4:5|16:9] ${SAFE_ZONE_USAGE} [--out <scene.json>] [--overwrite]`,
+    values: ["--theme", "--blueprint", "--aspect", "--safe-zone", "--out"],
+    choices: {
+      "--theme": listThemePresets().map((theme) => theme.id),
+      "--blueprint": listPacingBlueprints().map((blueprint) => blueprint.id),
+      "--aspect": ["9:16", "1:1", "4:5", "16:9"],
+      "--safe-zone": SAFE_ZONES,
+    },
+    switches: ["--overwrite"],
+  },
+  inspect: { usage: "inspect <media-file>", positionals: 1 },
+  "analyze-ref": {
+    usage: "analyze-ref <ref.mp4> [--out <storyboard.png>] [--threshold 12] [--min-shot N] [--max-scenes 16] [--cell-width N] [--overwrite]",
+    values: ["--out", "--threshold", "--min-shot", "--max-scenes", "--cell-width"],
+    numbers: ["--threshold", "--min-shot", "--max-scenes", "--cell-width"],
+    switches: ["--overwrite"],
+    positionals: 1,
+  },
+  compare: {
+    usage: "compare <a.mp4> <b.mp4> --out <grid.png> [--times 0.25,2.2] [--samples 6] [--cell-width N] [--left-label <text>] [--right-label <text>] [--diff-mask] [--overwrite]",
+    values: ["--out", "--times", "--samples", "--cell-width", "--left-label", "--right-label"],
+    numbers: ["--samples", "--cell-width"],
+    switches: ["--diff-mask", "--overwrite"],
+    positionals: 2,
+  },
+  probe: {
+    usage: `probe --scene <scene.json> --out <probe.png> [--time 10.6 | --shot <id>] ${SAFE_ZONE_USAGE} [--no-grid] [--no-boxes] [--draft] [--overwrite]`,
+    values: ["--scene", "--out", "--time", "--shot", "--safe-zone"],
+    numbers: ["--time"],
+    choices: { "--safe-zone": SAFE_ZONES },
+    switches: ["--no-grid", "--no-boxes", "--draft", "--overwrite"],
+  },
+  "diff-scene": { usage: "diff-scene <before.json> <after.json>", positionals: 2 },
+  validate: {
+    usage: `validate <scene.json> [--critique] ${SAFE_ZONE_USAGE} [--strict]`,
+    values: ["--safe-zone"],
+    choices: { "--safe-zone": SAFE_ZONES },
+    switches: ["--critique", "--strict"],
+    positionals: 1,
+  },
+  critique: {
+    usage: `critique <scene.json> ${SAFE_ZONE_USAGE} [--strict]`,
+    values: ["--safe-zone"],
+    choices: { "--safe-zone": SAFE_ZONES },
+    switches: ["--strict"],
+    positionals: 1,
+  },
+  preview: {
+    usage: `preview --scene <scene.json> --out <preview.png> [--progress 0.5 | --frame N] [--transparent [true|false]] [--draft] ${SAFE_ZONE_USAGE} [--overwrite]`,
+    values: ["--scene", "--out", "--progress", "--frame", "--transparent", "--safe-zone"],
+    numbers: ["--progress", "--frame"],
+    choices: { "--transparent": ["true", "false"], "--safe-zone": SAFE_ZONES },
+    bare: { "--transparent": "true" },
+    switches: ["--draft", "--overwrite"],
+  },
+  "contact-sheet": {
+    usage: `contact-sheet --scene <scene.json> --out <sheet.png> [--cols 3] [--rows 3] [--cell-width 360] ${SAFE_ZONE_USAGE} [--overwrite]`,
+    values: ["--scene", "--out", "--cols", "--rows", "--cell-width", "--safe-zone"],
+    numbers: ["--cols", "--rows", "--cell-width"],
+    choices: { "--safe-zone": SAFE_ZONES },
+    switches: ["--overwrite"],
+  },
+  render: {
+    usage: "render --scene <scene.json> --out <output.mp4|.mov|.mkv> [--cache-dir <dir>] [--draft] [--overwrite]",
+    values: ["--scene", "--out", "--cache-dir"],
+    switches: ["--draft", "--overwrite"],
+  },
+  bench: {
+    usage: "bench [--v2] [--duration 2] [--fps N] [--width N] [--height N] [--clip-a <f>] [--clip-b <f>] [--out-dir <dir>] [--keep] [--aniso-ab]",
+    values: ["--duration", "--fps", "--width", "--height", "--clip-a", "--clip-b", "--out-dir"],
+    numbers: ["--duration", "--fps", "--width", "--height"],
+    switches: ["--v2", "--keep", "--aniso-ab"],
+  },
+};
+
+const usage = (command: string): string => `Usage: vita-mockup-3d ${COMMANDS[command]!.usage}`;
+
+/**
+ * Rejects unknown, repeated or incomplete options instead of ignoring them. Returns the arguments
+ * with bare options completed, which is what the command handlers read.
+ */
+function checkArgs(command: string, args: string[]): string[] {
+  const spec = COMMANDS[command]!;
+  const known = [...(spec.values ?? []), ...(spec.switches ?? [])];
+  const seen = new Set<string>();
+  const checked: string[] = [];
+  let positionals = 0;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (known.includes(arg)) {
+      if (seen.has(arg)) throw new Error(`Option ${arg} is given twice.`);
+      seen.add(arg);
+      checked.push(arg);
+      if (!spec.values?.includes(arg)) continue;
+      const next = args[i + 1];
+      const given = next !== undefined && next.trim() !== "" && !next.startsWith("--");
+      let value = given ? next : spec.bare?.[arg];
+      if (value === undefined) throw new Error(`Missing value for flag ${arg}: ${arg} needs a value.`);
+      if (given) i++;
+      const choices = spec.choices?.[arg];
+      if (choices) {
+        const match = choices.find((choice) => choice.toLowerCase() === value!.toLowerCase());
+        if (match === undefined) throw new Error(describeUnknownName(`${arg} value`, value, choices));
+        value = match;
+      }
+      if (spec.numbers?.includes(arg) && !Number.isFinite(Number(value))) {
+        throw new Error(`${arg} must be a number, got "${value}".`);
+      }
+      checked.push(value);
+    } else if (arg.startsWith("-")) {
+      throw new Error(
+        known.length ? describeUnknownName("option", arg, known) : `"${command}" takes no options; got ${arg}.`,
+      );
+    } else {
+      if (++positionals > (spec.positionals ?? 0)) throw new Error(`Unexpected argument "${arg}".`);
+      checked.push(arg);
+    }
+  }
+  return checked;
 }
 
 async function readAndValidateScene(sceneFile: string): Promise<AnySceneConfig> {
@@ -115,7 +260,7 @@ async function handleDevices(): Promise<void> {
 
 async function handleInspect(rest: string[]): Promise<void> {
   const target = rest[0];
-  if (!target) throw new Error("Usage: vita-mockup-3d inspect <media-file>");
+  if (!target) throw new Error(usage("inspect"));
   console.log(JSON.stringify(await inspectMedia(target), null, 2));
 }
 
@@ -145,7 +290,7 @@ const CRITIQUE_VALUE_FLAGS: ReadonlySet<string> = new Set(["--safe-zone"]);
 
 async function handleCritique(rest: string[]): Promise<void> {
   const target = findPositionalArg(rest, CRITIQUE_VALUE_FLAGS);
-  if (!target) throw new Error("Usage: vita-mockup-3d critique <scene.json> [--safe-zone none|tiktok|reels|shorts] [--strict]");
+  if (!target) throw new Error(usage("critique"));
   const scene = await readAndValidateScene(target);
   const safeZone = parseSafeZoneFlag(rest);
   const report = await critiqueScene({ scene, ...(safeZone ? { safeZone } : {}) });
@@ -157,7 +302,7 @@ async function handleCritique(rest: string[]): Promise<void> {
 
 async function handleValidate(rest: string[]): Promise<void> {
   const target = findPositionalArg(rest, CRITIQUE_VALUE_FLAGS);
-  if (!target) throw new Error("Usage: vita-mockup-3d validate <scene.json> [--critique] [--safe-zone none|tiktok|reels|shorts] [--strict]");
+  if (!target) throw new Error(usage("validate"));
   const valid = await readAndValidateScene(target);
   if (rest.includes("--critique")) {
     const safeZone = parseSafeZoneFlag(rest);
@@ -176,7 +321,7 @@ async function handlePreview(rest: string[]): Promise<void> {
   const outFile = parseFlag(rest, "--out");
   if (!sceneFile || !outFile) {
     throw new Error(
-      "Usage: vita-mockup-3d preview --scene <scene.json> --out <preview.png> [--progress 0.5 | --frame N] [--transparent true|false] [--draft] [--safe-zone none|tiktok|reels|shorts] [--overwrite]",
+      usage("preview"),
     );
   }
   const scene = await readAndValidateScene(sceneFile);
@@ -201,7 +346,7 @@ async function handleContactSheet(rest: string[]): Promise<void> {
   const outFile = parseFlag(rest, "--out");
   if (!sceneFile || !outFile) {
     throw new Error(
-      "Usage: vita-mockup-3d contact-sheet --scene <scene.json> --out <sheet.png> [--cols 3] [--rows 3] [--cell-width 360] [--safe-zone none|tiktok|reels|shorts] [--overwrite]",
+      usage("contact-sheet"),
     );
   }
   const scene = await readAndValidateScene(sceneFile);
@@ -225,7 +370,7 @@ async function handleRender(rest: string[]): Promise<void> {
   const sceneFile = parseFlag(rest, "--scene");
   const outFile = parseFlag(rest, "--out");
   if (!sceneFile || !outFile) {
-    throw new Error("Usage: vita-mockup-3d render --scene <scene.json> --out <output.mp4> [--cache-dir <dir>] [--draft] [--overwrite]");
+    throw new Error(usage("render"));
   }
   const scene = await readAndValidateScene(sceneFile);
   const cacheDir = parseFlag(rest, "--cache-dir");
@@ -243,7 +388,7 @@ async function handleAnalyzeRef(rest: string[]): Promise<void> {
   const valueFlags = new Set(["--out", "--threshold", "--min-shot", "--max-scenes", "--cell-width"]);
   const videoPath = findPositionalArg(rest, valueFlags);
   if (!videoPath) {
-    throw new Error("Usage: vita-mockup-3d analyze-ref <ref.mp4> [--out <storyboard.png>] [--threshold 12] [--max-scenes 16]");
+    throw new Error(usage("analyze-ref"));
   }
   const outStoryboardPath = parseFlag(rest, "--out");
   const sceneThreshold = parseFiniteNumberFlag(rest, "--threshold");
@@ -276,10 +421,13 @@ async function handleCompare(rest: string[]): Promise<void> {
   const [leftPath, rightPath] = positionals;
   const outputPath = parseFlag(rest, "--out");
   if (!leftPath || !rightPath || !outputPath) {
-    throw new Error("Usage: vita-mockup-3d compare <a.mp4> <b.mp4> --out <grid.png> [--times 0.25,2.2] [--samples 6] [--diff-mask]");
+    throw new Error(usage("compare"));
   }
   const timesRaw = parseFlag(rest, "--times");
-  const timesSec = timesRaw ? timesRaw.split(",").map((s) => Number(s.trim())).filter((n) => Number.isFinite(n)) : undefined;
+  const timesSec = timesRaw?.split(",").map((s) => Number(s.trim()));
+  if (timesSec && !timesSec.every((n) => Number.isFinite(n))) {
+    throw new Error(`--times must be numbers separated by commas, got "${timesRaw}".`);
+  }
   const sampleCount = parseFiniteNumberFlag(rest, "--samples");
   const cellWidth = parseFiniteNumberFlag(rest, "--cell-width");
   const leftLabel = parseFlag(rest, "--left-label");
@@ -301,7 +449,7 @@ async function handleProbe(rest: string[]): Promise<void> {
   const sceneFile = parseFlag(rest, "--scene");
   const outputPath = parseFlag(rest, "--out");
   if (!sceneFile || !outputPath) {
-    throw new Error("Usage: vita-mockup-3d probe --scene <s.json> --out <probe.png> [--time 10.6 | --shot <id>] [--no-grid] [--no-boxes] [--draft]");
+    throw new Error(usage("probe"));
   }
   const scene = await readAndValidateScene(sceneFile);
   const timeSec = parseFiniteNumberFlag(rest, "--time");
@@ -324,7 +472,7 @@ async function handleDiffScene(rest: string[]): Promise<void> {
   const positionals = rest.filter((t) => !t.startsWith("--"));
   const [beforeFile, afterFile] = positionals;
   if (!beforeFile || !afterFile) {
-    throw new Error("Usage: vita-mockup-3d diff-scene <v1.json> <v2.json>");
+    throw new Error(usage("diff-scene"));
   }
   const [beforeScene, afterScene] = await Promise.all([readAndValidateScene(beforeFile), readAndValidateScene(afterFile)]);
   console.log(JSON.stringify(diffScenes(beforeScene, afterScene), null, 2));
@@ -382,7 +530,13 @@ async function handleBench(rest: string[]): Promise<void> {
 }
 
 async function main(): Promise<void> {
-  const [command, ...rest] = process.argv.slice(2);
+  const [command, ...args] = process.argv.slice(2);
+  const known = command !== undefined && Object.hasOwn(COMMANDS, command);
+  if (known && args.some((arg) => arg === "--help" || arg === "-h")) {
+    console.log(usage(command));
+    return;
+  }
+  const rest = known ? checkArgs(command, args) : args;
   switch (command) {
     case "preflight":
       return handlePreflight(rest);
