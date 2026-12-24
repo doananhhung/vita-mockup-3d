@@ -7,8 +7,8 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { link } from "node:fs/promises";
 import { Pass1Cache, renderContactSheet, renderPreview, renderVideo } from "../dist/index.js";
-import { verifyOutput } from "../dist/media.js";
-import { commitFile } from "../dist/publish.js";
+import { verifyOutput } from "../dist/media/ffmpeg.js";
+import { commitFile } from "../dist/media/publish.js";
 import { ffprobeJson, freshDir, frontalScene, makeClip, renderInChild } from "./helpers.mjs";
 
 const dir = freshDir("publish");

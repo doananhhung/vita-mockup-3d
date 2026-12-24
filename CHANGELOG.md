@@ -1,0 +1,44 @@
+# Changelog
+
+## Unreleased
+
+### Added
+- `shot.action` with the motion preset `focus_zoom`: name when and where something happens in the recording, and the camera frames a readable close-up of it.
+- Be Vietnam Pro ships with the package, and a warning names text that a font cannot draw.
+- `fit` (`contain` or `cover`), `padRgb`, `playbackRate` and a clip's own sound work the same in version 1.0 and 2.0 scenes.
+- `--overwrite`. Without it, an existing output file is an error.
+- `npm test` runs every test, also on Linux ARM64 with FFmpeg 7.1 for each push.
+
+### Changed
+- Recordings are read by their timestamps, so variable frame rates, trims and late sound stay in sync.
+- Video is written as tagged BT.709, text included.
+- An output file appears only when it is complete and checked.
+- Unknown scene keys and command-line options are errors that name the closest valid one.
+- Text contrast is measured against the rendered picture behind the text.
+- Gradient and orb backgrounds are dithered, which removes visible rings.
+- Source files are grouped into `src/scene`, `src/media`, `src/render` and `src/director`; benchmark files are in `bench/` and reports in `docs/`. The public API is unchanged.
+
+### Fixed
+- Cross-fades failed on FFmpeg 7.1.
+- Bright dots inside the device screen, from holes between triangles.
+- Two renders sharing a cache could read each other's half-written frames.
+- A remux or text pass that makes no progress is stopped.
+- The command-line schema reference named fields that the schema rejects.
+
+## 2.3.1 - 2026-12-24
+- Compact `schema` command, and a critique before every `render`.
+
+## 2.3.0 - 2026-12-24
+- Version 2.0 scenes: several shots and devices, text, three audio tracks, critique, `compose` and visual comparison tools.
+
+## 1.2.0 - 2026-12-24
+- SIMD compositor, partial screen updates and frame reuse.
+
+## 1.1.0 - 2026-12-24
+- Eight devices and reuse of repeated poses.
+
+## 1.0.1 - 2026-12-23
+- Darker OLED screens at steep angles, cache folder outside `node_modules`, `bench` command and the ARM64 report.
+
+## 1.0.0 - 2026-12-23
+- First release.

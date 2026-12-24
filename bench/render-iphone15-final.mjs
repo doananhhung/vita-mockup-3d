@@ -8,10 +8,10 @@ import { inspectMedia, renderVideo } from "../dist/index.js";
 
 const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const OUT_DIR = path.join(__dirname, "out", "iphone-15-pro-max-v2");
+const OUT_DIR = path.join(__dirname, "..", ".cache", "iphone-15-pro-max-v2");
 const INPUT_CLIP = process.argv[2] ?? process.env.VITA_TEST_CLIP;
 if (!INPUT_CLIP) {
-  throw new Error("Usage: node test/render-iphone15-final.mjs <path-to-screen-clip.mp4>");
+  throw new Error("Usage: node bench/render-iphone15-final.mjs <path-to-screen-clip.mp4>");
 }
 
 async function extractFrame(mp4Path, timeSec, pngPath) {

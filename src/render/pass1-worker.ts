@@ -1,8 +1,8 @@
 import { createRequire } from "node:module";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { parentPort, workerData } from "node:worker_threads";
+import { PACKAGE_ROOT } from "../package-root.js";
 import { Pass1Cache } from "./cache.js";
 
 export interface WorkerShotGroup {
@@ -39,8 +39,6 @@ interface WasmBindings {
   MockupSession: new (glbBytes: Uint8Array, hdrBytes?: Uint8Array) => WasmSessionHandle;
 }
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PACKAGE_ROOT = path.resolve(__dirname, "..");
 
 function resolveWorkerGroups(data: WorkerInitData): WorkerShotGroup[] {
   if (data.groups && data.groups.length > 0) {

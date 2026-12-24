@@ -1,7 +1,7 @@
 import { stat } from "node:fs/promises";
 import { z } from "zod";
-import { ffprobe } from "./media.js";
-import type { AudioConfigV2, NormalizedTimeline, SfxTrackConfig } from "./schema.js";
+import { ffprobe } from "./ffmpeg.js";
+import type { AudioConfigV2, NormalizedTimeline, SfxTrackConfig } from "../scene/schema.js";
 
 
 const ffprobeAudioSchema = z.object({

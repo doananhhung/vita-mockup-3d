@@ -2,16 +2,16 @@ import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, readdir, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { Pass1Cache } from "./cache.js";
+import { Pass1Cache } from "./render/cache.js";
 import { resolveRuntimeConfig, type RuntimeConfig } from "./config.js";
-import { inspectMedia } from "./media.js";
+import { inspectMedia } from "./media/ffmpeg.js";
 import {
   preflight,
   renderPreview,
   renderVideo,
   type RenderVideoResult,
-} from "./renderer.js";
-import { DEFAULT_DEVICE_ID, type SceneConfigInput, type SceneConfigV2Input } from "./schema.js";
+} from "./render/renderer.js";
+import { DEFAULT_DEVICE_ID, type SceneConfigInput, type SceneConfigV2Input } from "./scene/schema.js";
 
 export interface RunBenchmarkOptions {
   /** Clip duration in seconds (`2` default for fast regression checks, `5` for full GS-1). */

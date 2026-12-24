@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { renderVideo } from "../dist/index.js";
-import { openSourceFrameReader, probeClip, resolveMediaSource } from "../dist/media.js";
+import { openSourceFrameReader, probeClip, resolveMediaSource } from "../dist/media/ffmpeg.js";
 import { ffmpeg, freshDir, frontalScene } from "./helpers.mjs";
 
 const dir = freshDir("probe");

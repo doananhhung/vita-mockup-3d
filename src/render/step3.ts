@@ -1,8 +1,8 @@
-import { buildAudioFilterGraph, type AudioFilterGraphResult } from "./audio.js";
-import type { RuntimeConfig } from "./config.js";
-import { BT709_FILTER, encodeStallMs, runFfmpeg, type VideoEncoderPipe } from "./media.js";
+import { buildAudioFilterGraph, type AudioFilterGraphResult } from "../media/audio.js";
+import type { RuntimeConfig } from "../config.js";
+import { BT709_FILTER, encodeStallMs, runFfmpeg, type VideoEncoderPipe } from "../media/ffmpeg.js";
 import { blendRgbaOverRgb24, createOverlaySession, type OverlaySession } from "./overlay.js";
-import type { NormalizedTimeline, ShotTransitionType } from "./schema.js";
+import type { NormalizedTimeline, ShotTransitionType } from "../scene/schema.js";
 
 function mapTransitionToFfmpegXfade(type: ShotTransitionType): string {
   switch (type) {

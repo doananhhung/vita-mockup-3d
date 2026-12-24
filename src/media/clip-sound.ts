@@ -5,8 +5,8 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { runFfmpeg } from "./media.js";
-import type { ResolvedDeviceLayer, NormalizedTimeline } from "./schema.js";
+import { runFfmpeg } from "./ffmpeg.js";
+import type { ResolvedDeviceLayer, NormalizedTimeline } from "../scene/schema.js";
 import type { LayerClip } from "./screen.js";
 
 const RATE = 48000;

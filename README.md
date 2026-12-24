@@ -4,7 +4,7 @@ CPU-only 3-step 3D device mockup commercial video renderer built in Rust (WebAss
 
 ## AI Agent Quickstart (Read First)
 
-Do not grep `dist/schema.d.ts` or write manual `ffmpeg`/`PIL` frame-inspection scripts. Use the built-in CLI loop directly (read [AGENT_GUIDE.md](./AGENT_GUIDE.md) for full details):
+Do not grep `dist/scene/schema.d.ts` or write manual `ffmpeg`/`PIL` frame-inspection scripts. Use the built-in CLI loop directly (read [AGENT_GUIDE.md](./AGENT_GUIDE.md) for full details):
 
 | Step | Command | Purpose |
 | :--- | :--- | :--- |
@@ -196,7 +196,7 @@ Use `node scripts/generate-android.mjs` to regenerate the four GLBs and metadata
 
 In version 1.0 scenes, identical poses share one Pass 1 body render within a video. The screen still updates on every frame. `pass1ReusedFrames` counts duplicates separately from cache hits.
 
-- Linux ARM64 2-vCPU benchmark report: [BENCHMARK_ARM64.md](./BENCHMARK_ARM64.md).
+- Linux ARM64 2-vCPU benchmark report: [docs/benchmark-arm64.md](./docs/benchmark-arm64.md).
 - AI Agent operational playbook: [AGENT_GUIDE.md](./AGENT_GUIDE.md).
 - Package code (`src/`, `bindings/`, `core/`): MIT License ([LICENSE](./LICENSE)).
 - Bundled 3D device model (`assets/models/iphone-15-pro-max.glb`): CC BY 4.0 ([CREDITS.md](./CREDITS.md)).
@@ -210,3 +210,25 @@ In version 1.0 scenes, identical poses share one Pass 1 body render within a vid
 | iphone-18-pro-max | iPhone 18 Pro Max by Ranguel | 1320 × 2868 |
 
 These unofficial models are supplied under CC BY 4.0. See [credits and modifications](./CREDITS.md).
+
+## Development
+
+| Folder | Contents |
+| --- | --- |
+| `src/scene` | Scene schema, defaults and presets |
+| `src/media` | Reading recordings and sound, FFmpeg, checked output |
+| `src/render` | Rendering, compositing, text, caches |
+| `src/director` | Action camera, critique, scene templates, visual comparison |
+| `core`, `bindings/wasm` | Rust renderer and its WebAssembly interface |
+| `test`, `bench`, `docs` | Tests, benchmark files, benchmark reports |
+
+Building needs Rust with the `wasm32-unknown-unknown` target and `wasm-bindgen` 0.2.100. The tests need FFmpeg.
+
+```bash
+npm ci
+npm run build
+npm test            # one suite: node --test test/clip-render.test.mjs
+npm run test:rust
+```
+
+Changes are listed in [CHANGELOG.md](./CHANGELOG.md).

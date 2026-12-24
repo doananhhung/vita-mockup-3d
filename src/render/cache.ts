@@ -2,15 +2,15 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdir, readdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { deflateSync, inflateSync } from "node:zlib";
-import type { RuntimeConfig } from "./config.js";
-import { resolveFramingOffset, resolveViewportTransform } from "./presets.js";
+import type { RuntimeConfig } from "../config.js";
+import { resolveFramingOffset, resolveViewportTransform } from "../scene/presets.js";
 import type {
   NormalizedTimeline,
   ResolvedDeviceLayer,
   ResolvedShot,
   SceneConfig,
   ScreenSegmentConfig,
-} from "./schema.js";
+} from "../scene/schema.js";
 
 export interface CachedPass1Frame {
   metaJson: string;

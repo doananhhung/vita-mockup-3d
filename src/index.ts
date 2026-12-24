@@ -21,7 +21,7 @@ export {
   type TypographyPresetDefinition,
   type TypographyPresetId,
   type TypographyRoleDefaults,
-} from "./presets.js";
+} from "./scene/presets.js";
 export {
   anySceneConfigSchema,
   applyBeatSyncToShotFrames,
@@ -83,7 +83,7 @@ export {
   type ShotKind,
   type ShotTransitionType,
   type ViewportPlacementConfig,
-} from "./schema.js";
+} from "./scene/schema.js";
 export {
   fitClip,
   mapOutputFrame,
@@ -100,7 +100,7 @@ export {
   type RenderWarningCode,
   type ScreenFit,
   type Size,
-} from "./clip.js";
+} from "./media/clip.js";
 export {
   applyAmbientOrbsRgb24,
   applyBoxBlurRgb24,
@@ -113,7 +113,7 @@ export {
   renderBackgroundFrameRgba,
   renderGraphicBackgroundRgb24,
   renderGraphicBackgroundRgba,
-} from "./blur.js";
+} from "./render/blur.js";
 export {
   blendRgbaOverRgb24,
   blendRgbaOverRgba,
@@ -136,14 +136,14 @@ export {
   type PixelRect,
   type RichTextSpan,
   type SafeZoneLayout,
-} from "./overlay.js";
+} from "./render/overlay.js";
 export {
   buildAudioFilterGraph,
   inspectAudioStream,
   validateSceneAudioInputs,
   type AudioFilterGraphResult,
   type AudioStreamInfo,
-} from "./audio.js";
+} from "./media/audio.js";
 export {
   buildShotTransitionFilter,
   createInlineStep3Compositor,
@@ -152,7 +152,7 @@ export {
   type InlineStep3Compositor,
   type Step3FromFileParams,
   type Step3RunResult,
-} from "./step3.js";
+} from "./render/step3.js";
 export {
   buildScreenDecodeArgs,
   decodeBackgroundImageRgb24,
@@ -162,7 +162,7 @@ export {
   type DecodedFrameStream,
   type MediaInfo,
   type ScreenDecodeSegmentOptions,
-} from "./media.js";
+} from "./media/ffmpeg.js";
 export {
   computeDeviceStep1CacheKey,
   computePass1CacheKey,
@@ -173,7 +173,7 @@ export {
   Step2Cache,
   type CachedPass1Frame,
   type FileFingerprint,
-} from "./cache.js";
+} from "./render/cache.js";
 export {
   computeDeviceFramePose,
   computeFramePose,
@@ -194,7 +194,7 @@ export {
   type RenderPreviewResult,
   type RenderVideoOptions,
   type RenderVideoResult,
-} from "./renderer.js";
+} from "./render/renderer.js";
 export {
   composeSceneBlueprint,
   getCompactSchemaReference,
@@ -214,7 +214,7 @@ export {
   type SchemaSectionId,
   type ThemePresetDefinition,
   type ThemePresetId,
-} from "./guide.js";
+} from "./director/guide.js";
 export {
   analyzeReferenceVideo,
   compareVideos,
@@ -234,7 +234,7 @@ export {
   type SceneDiffOverlayEntry,
   type SceneDiffReport,
   type SceneDiffShotEntry,
-} from "./visual.js";
+} from "./director/visual.js";
 export {
   computeWcagContrastRatio,
   critiqueScene,
@@ -243,7 +243,7 @@ export {
   type CritiqueIssueCode,
   type CritiqueReport,
   type CritiqueSceneOptions,
-} from "./critique.js";
+} from "./director/critique.js";
 export {
   runBenchmark,
   runBenchmarkV2,

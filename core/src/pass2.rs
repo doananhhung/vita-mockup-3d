@@ -142,7 +142,7 @@ fn fill_solid(out: &mut [u8], rgb: [u8; 3], rgba_output: bool) {
 }
 
 // Soft gradients rounded straight to bytes show as rings after encoding. The same 8x8 ordered dither as
-// `src/blur.ts`; whole numbers come through unchanged.
+// `src/render/blur.ts`; whole numbers come through unchanged.
 const DITHER_8X8: [u8; 64] = [
     0, 32, 8, 40, 2, 34, 10, 42, 48, 16, 56, 24, 50, 18, 58, 26, 12, 44, 4, 36, 14, 46, 6, 38, 60, 28, 52, 20, 62, 30, 54, 22,
     3, 35, 11, 43, 1, 33, 9, 41, 51, 19, 59, 27, 49, 17, 57, 25, 15, 47, 7, 39, 13, 45, 5, 37, 63, 31, 55, 23, 61, 29, 53, 21,

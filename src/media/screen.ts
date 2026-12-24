@@ -10,7 +10,7 @@ import {
   type ClipRangeOptions,
   type ScreenFit,
 } from "./clip.js";
-import type { RuntimeConfig } from "./config.js";
+import type { RuntimeConfig } from "../config.js";
 import {
   openSourceFrameReader,
   probeClip,
@@ -18,8 +18,8 @@ import {
   type ClipProbe,
   type MediaSource,
   type SourceFrameReader,
-} from "./media.js";
-import type { DeviceMeta, ResolvedScreenSegment, SceneConfig } from "./schema.js";
+} from "./ffmpeg.js";
+import type { DeviceMeta, ResolvedScreenSegment, SceneConfig } from "../scene/schema.js";
 
 const DEFAULT_SCREEN_ASPECT = 9 / 19.5;
 

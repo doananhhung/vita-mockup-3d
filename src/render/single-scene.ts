@@ -6,8 +6,8 @@
  */
 import path from "node:path";
 import { computePass1CacheKey, Pass1Cache, type CachedPass1Frame } from "./cache.js";
-import type { RenderWarning } from "./clip.js";
-import { resolveRuntimeConfig, type RuntimeConfig } from "./config.js";
+import type { RenderWarning } from "../media/clip.js";
+import { resolveRuntimeConfig, type RuntimeConfig } from "../config.js";
 import {
   encodeRgbaToPng,
   openVideoEncodePipe,
@@ -16,8 +16,8 @@ import {
   type MediaSource,
   type SourceFrameReader,
   type VideoEncoderPipe,
-} from "./media.js";
-import { prepareOutput, type PendingOutput } from "./publish.js";
+} from "../media/ffmpeg.js";
+import { prepareOutput, type PendingOutput } from "../media/publish.js";
 import {
   buildDevicePass1SetupJson,
   computeDeviceFramePose,
@@ -35,8 +35,8 @@ import {
   type VideoCompositor,
   type WasmMockupSessionHandle,
 } from "./renderer.js";
-import { normalizeScene, type DeviceMeta, type SceneConfig } from "./schema.js";
-import { prepareScreenClip } from "./screen.js";
+import { normalizeScene, type DeviceMeta, type SceneConfig } from "../scene/schema.js";
+import { prepareScreenClip } from "../media/screen.js";
 
 async function loadSceneAssets(scene: SceneConfig) {
   const [model, hdrs] = await Promise.all([

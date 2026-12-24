@@ -9,7 +9,7 @@ import {
   type SphericalLightSpec,
   type TypographyPresetId,
 } from "./presets.js";
-import { assertActionAllowed } from "./action.js";
+import { assertActionAllowed } from "../director/action.js";
 
 /** Every place in a scene where `key` is valid, for keys written at the wrong level. */
 function placesOfKey(version: 1 | 2, key: string): string[] {

@@ -5,8 +5,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { critiqueScene } from "../dist/index.js";
-import { findOverlayFontProblems, measureOverlayRectsAtTime } from "../dist/overlay.js";
-import { normalizeScene } from "../dist/schema.js";
+import { findOverlayFontProblems, measureOverlayRectsAtTime } from "../dist/render/overlay.js";
+import { normalizeScene } from "../dist/scene/schema.js";
 import { freshDir } from "./helpers.mjs";
 
 const fonts = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "assets", "fonts");

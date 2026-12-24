@@ -1,4 +1,4 @@
-import type { AmbientOrbConfig, BackgroundConfigV2, EasingId, ScalarKeyframe } from "./schema.js";
+import type { AmbientOrbConfig, BackgroundConfigV2, EasingId, ScalarKeyframe } from "../scene/schema.js";
 
 function clampByte(value: number): number {
   return value < 0 ? 0 : value > 255 ? 255 : Math.round(value);

@@ -2,18 +2,18 @@ import { execFile, spawn } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 import { promisify } from "node:util";
 import { createRequire } from "node:module";
-import { inspectMedia, verifyOutput, type MediaInfo } from "./media.js";
-import { measureOverlayRectsAtTime, type PixelRect } from "./overlay.js";
-import { computeReferenceScale } from "./presets.js";
-import { publishOutput } from "./publish.js";
-import { applyActions, projectSceneCheckpoints, renderPreview, sceneInputs } from "./renderer.js";
+import { inspectMedia, verifyOutput, type MediaInfo } from "../media/ffmpeg.js";
+import { measureOverlayRectsAtTime, type PixelRect } from "../render/overlay.js";
+import { computeReferenceScale } from "../scene/presets.js";
+import { publishOutput } from "../media/publish.js";
+import { applyActions, projectSceneCheckpoints, renderPreview, sceneInputs } from "../render/renderer.js";
 import {
   normalizeScene,
   type AnySceneConfigInput,
   type NormalizedTimeline,
   type ResolvedShot,
   type SafeZonePresetId,
-} from "./schema.js";
+} from "../scene/schema.js";
 
 const execFileAsync = promisify(execFile);
 

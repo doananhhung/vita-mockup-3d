@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import path from "node:path";
-import { openVideoEncodePipe } from "../dist/media.js";
+import { openVideoEncodePipe } from "../dist/media/ffmpeg.js";
 import { ffmpegChildren, freshDir, frontalScene, makeClip, renderInChild } from "./helpers.mjs";
 
 const dir = freshDir("encoder");

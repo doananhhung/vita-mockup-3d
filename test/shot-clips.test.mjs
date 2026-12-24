@@ -4,8 +4,8 @@ import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { compareVideos, probeSceneFrame, renderContactSheet, renderPreview, renderVideo, validateSceneAny as validateScene, renderBackgroundFrameRgb24 } from "../dist/index.js";
-import { normalizeScene } from "../dist/schema.js";
-import { buildShotTransitionFilter } from "../dist/step3.js";
+import { normalizeScene } from "../dist/scene/schema.js";
+import { buildShotTransitionFilter } from "../dist/render/step3.js";
 import { decodeFrames, ffmpeg, ffprobeJson, freshDir, frontalScene, makeClip, pixel } from "./helpers.mjs";
 
 const dir = freshDir("shot-clips");

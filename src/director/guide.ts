@@ -1,8 +1,8 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import type { LightingPresetId, TypographyPresetId } from "./presets.js";
-import type { AmbientOrbConfig, BackgroundConfigV2, SafeZonePresetId, SceneConfigV2Input } from "./schema.js";
+import { PACKAGE_ROOT } from "../package-root.js";
+import type { LightingPresetId, TypographyPresetId } from "../scene/presets.js";
+import type { AmbientOrbConfig, BackgroundConfigV2, SafeZonePresetId, SceneConfigV2Input } from "../scene/schema.js";
 
 type BlueprintShotInput = SceneConfigV2Input["shots"][number];
 type BlueprintOverlayInput = NonNullable<SceneConfigV2Input["overlays"]>[number];
@@ -220,8 +220,7 @@ export function composeSceneBlueprint(options: {
   };
 }
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const GUIDES_DIR = path.resolve(__dirname, "..", "assets", "guides");
+const GUIDES_DIR = path.join(PACKAGE_ROOT, "assets", "guides");
 
 export type GuideTopicId =
   | "workflow"
@@ -448,7 +447,7 @@ const SCHEMA_SECTIONS: Readonly<Record<Exclude<SchemaSectionId, "all">, string>>
 
 /**
  * Returns a concise, AI-readable JSON schema reference (`< 80` lines) so agents never need
- * to grep or sed `dist/schema.d.ts` to look up exact field names and ranges.
+ * to grep or sed `dist/scene/schema.d.ts` to look up exact field names and ranges.
  */
 export function getCompactSchemaReference(section: SchemaSectionId = "all"): string {
   if (section === "all") {

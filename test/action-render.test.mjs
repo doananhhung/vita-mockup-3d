@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { test } from "node:test";
 import { renderPreview, renderVideo } from "../dist/index.js";
-import { applyActions } from "../dist/renderer.js";
-import { normalizeScene } from "../dist/schema.js";
+import { applyActions } from "../dist/render/renderer.js";
+import { normalizeScene } from "../dist/scene/schema.js";
 import { ffmpeg, freshDir } from "./helpers.mjs";
 
 const dir = freshDir("action-render");

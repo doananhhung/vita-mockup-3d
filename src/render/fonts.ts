@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { PACKAGE_ROOT } from "../package-root.js";
 
-const FONTS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "assets", "fonts");
+const FONTS_DIR = path.join(PACKAGE_ROOT, "assets", "fonts");
 
 /** The default text font. It ships with the package, so text looks the same on every machine. */
 export const BUNDLED_FONT_FAMILY = "Be Vietnam Pro";

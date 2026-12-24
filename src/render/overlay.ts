@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { evaluateScalarKeyframes } from "./blur.js";
 import { BUNDLED_FONT_FAMILY, BUNDLED_FONT_FILES, readFontCharacters } from "./fonts.js";
-import { computeReferenceScale } from "./presets.js";
+import { computeReferenceScale } from "../scene/presets.js";
 import type {
   CounterConfig,
   EdgeScrimConfig,
@@ -12,7 +12,7 @@ import type {
   OverlaySlotId,
   ResolvedOverlay,
   SafeZonePresetId,
-} from "./schema.js";
+} from "../scene/schema.js";
 
 interface CanvasTextMetricsLike {
   width: number;

@@ -14,9 +14,9 @@ import {
   remuxStep2Video,
   resolveMediaSource,
   timeLimits,
-} from "../dist/media.js";
-import { normalizeScene } from "../dist/schema.js";
-import { runStep3FromStep2File } from "../dist/step3.js";
+} from "../dist/media/ffmpeg.js";
+import { normalizeScene } from "../dist/scene/schema.js";
+import { runStep3FromStep2File } from "../dist/render/step3.js";
 import { ffmpeg, ffmpegChildren, freshDir } from "./helpers.mjs";
 
 const dir = freshDir("limits");

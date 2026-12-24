@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fitClip, mapOutputFrame, resolveClipRange, screenTextureSize, sourceIndexAt } from "../dist/index.js";
-import { isVariableFrameRate, planClip, screenFilters } from "../dist/clip.js";
+import { isVariableFrameRate, planClip, screenFilters } from "../dist/media/clip.js";
 
 const timeline = (times, endSec, still = false) => ({ frameTimesSec: times, endSec, still });
 const cfr = (fps, count) => timeline(Array.from({ length: count }, (_, i) => i / fps), count / fps);

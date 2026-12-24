@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { resolveRuntimeConfig, type RuntimeConfig } from "./config.js";
+import { resolveRuntimeConfig, type RuntimeConfig } from "../config.js";
 import {
   createOverlayMeasurer,
   findOverlayFontProblems,
@@ -9,9 +9,9 @@ import {
   readImageRgba,
   type MeasuredOverlayPlacement,
   type PixelRect,
-} from "./overlay.js";
-import { computeReferenceScale } from "./presets.js";
-import { applyActions, listDevices, projectSceneCheckpoints, renderPreview, type ProjectedCheckpoint } from "./renderer.js";
+} from "../render/overlay.js";
+import { computeReferenceScale } from "../scene/presets.js";
+import { applyActions, listDevices, projectSceneCheckpoints, renderPreview, type ProjectedCheckpoint } from "../render/renderer.js";
 import {
   normalizeScene,
   type AmbientOrbConfig,
@@ -22,7 +22,7 @@ import {
   type ResolvedOverlay,
   type ResolvedShot,
   type SafeZonePresetId,
-} from "./schema.js";
+} from "../scene/schema.js";
 
 export type CritiqueIssueCode =
   | "ACTION_TEXT_TOO_SMALL"

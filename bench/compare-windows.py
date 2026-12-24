@@ -32,7 +32,7 @@ for n in range(int(sys.argv[4])):
             root=[base,trial][idx]
             out=work/f'{case}-{idx}.mp4'
             cache=work/f'cache-{n}-{idx}-{("rotate" if case=="swap" else case)}'
-            stats=measure([shutil.which('node'),'test/compare-render.mjs',root,case,cache,out,work])
+            stats=measure([shutil.which('node'),'bench/compare-render.mjs',root,case,cache,out,work])
             print(json.dumps([n,case,idx,*stats]),flush=True)
             results.append(hashes(out))
         assert results[0]==results[1] and len([l for l in results[0].splitlines() if not l.startswith(b'#')])==24,case

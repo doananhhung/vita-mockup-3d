@@ -1,14 +1,9 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { assertActionAllowed, solveActionShot } from "../dist/director/action.js";
 
-const compiled = new URL("./out/action.js", import.meta.url);
-const { solveActionShot, assertActionAllowed } = await import(
-  existsSync(compiled) ? compiled : new URL("../dist/action.js", import.meta.url)
-);
-const modelsDir = ["../../../vita-mockup-3d/assets/models/", "../assets/models/"]
-  .map((p) => new URL(p, import.meta.url))
-  .find((url) => existsSync(url));
+const modelsDir = new URL("../assets/models/", import.meta.url);
 
 /** Centre of the SCREEN_0 surface, read from the model itself (translation, rotation and scale of each node). */
 function screenCentre(id) {

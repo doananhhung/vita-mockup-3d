@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { readFile, writeFile } from "node:fs/promises";
-import { publishOutput } from "./publish.js";
-import { describeUnknownName } from "./suggest.js";
+import { publishOutput } from "./media/publish.js";
+import { describeUnknownName } from "./scene/suggest.js";
 import {
   analyzeReferenceVideo,
   compareVideos,

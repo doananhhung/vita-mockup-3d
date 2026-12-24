@@ -1,9 +1,9 @@
 import { mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { Worker } from "node:worker_threads";
-import { buildAudioFilterGraph, validateSceneAudioInputs } from "./audio.js";
+import { PACKAGE_ROOT } from "../package-root.js";
+import { buildAudioFilterGraph, validateSceneAudioInputs } from "../media/audio.js";
 import {
   applyOpticalBlurRgba,
   blendRgbaWithOpacityOverRgb24,
@@ -21,8 +21,8 @@ import {
   Step2Cache,
   type CachedPass1Frame,
 } from "./cache.js";
-import type { RenderWarning } from "./clip.js";
-import { resolveRuntimeConfig, type RuntimeConfig } from "./config.js";
+import type { RenderWarning } from "../media/clip.js";
+import { resolveRuntimeConfig, type RuntimeConfig } from "../config.js";
 import {
   checkBinaryVersion,
   decodeBackgroundImageRgb24,
@@ -35,11 +35,11 @@ import {
   type MediaInfo,
   type VideoEncoderPipe,
   verifyOutput,
-} from "./media.js";
-import { renderClipSoundBed } from "./clip-sound.js";
-import { solveActionShot, type ActionWarning } from "./action.js";
-import { prepareOutput, publishOutput } from "./publish.js";
-import { createLayerClips, openScreenFrames, type LayerClip, type ScreenFrames } from "./screen.js";
+} from "../media/ffmpeg.js";
+import { renderClipSoundBed } from "../media/clip-sound.js";
+import { solveActionShot, type ActionWarning } from "../director/action.js";
+import { prepareOutput, publishOutput } from "../media/publish.js";
+import { createLayerClips, openScreenFrames, type LayerClip, type ScreenFrames } from "../media/screen.js";
 import {
   blendRgbaOverRgba,
   createOverlaySession,
@@ -51,7 +51,7 @@ import {
   type OverlaySession,
 } from "./overlay.js";
 import type { WorkerShotGroup } from "./pass1-worker.js";
-import { computeReferenceScale, resolveFocusZoomTarget, resolveFramingOffset, resolveViewportTransform } from "./presets.js";
+import { computeReferenceScale, resolveFocusZoomTarget, resolveFramingOffset, resolveViewportTransform } from "../scene/presets.js";
 import {
   DEFAULT_DEVICE_ID,
   deviceMetaSchema,
@@ -68,7 +68,7 @@ import {
   type SafeZonePresetId,
   type SceneConfig,
   type ScreenSegmentConfig,
-} from "./schema.js";
+} from "../scene/schema.js";
 import { assertEncodable, renderSingleContactSheet, renderSinglePreview, renderSingleVideo } from "./single-scene.js";
 import {
   createInlineStep3Compositor,
@@ -77,8 +77,6 @@ import {
   type InlineStep3Compositor,
 } from "./step3.js";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-export const PACKAGE_ROOT = path.resolve(__dirname, "..");
 
 interface WasmPass1ResultHandle {
   readonly meta_json: string;
