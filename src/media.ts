@@ -131,7 +131,8 @@ export function openScreenDecodePipe(
 ): DecodedFrameStream {
   const frameBytes = targetWidth * targetHeight * 3;
   // Filter normalizes VFR -> CFR using real timestamps (`fps=`) and scales to exact screen buffer.
-  const vf = `fps=${targetFps},scale=${targetWidth}:${targetHeight}:flags=lanczos,format=rgb24`;
+  // accurate_rnd and full_chroma_int keep flat colours within one level through the YUV to RGB step.
+  const vf = `fps=${targetFps},scale=${targetWidth}:${targetHeight}:flags=lanczos+accurate_rnd+full_chroma_int,format=rgb24`;
   const proc = spawn(
     "ffmpeg",
     [
@@ -338,6 +339,14 @@ function spawnFfmpegSink(args: string[]): FfmpegSink {
 }
 
 /**
+ * RGB to limited-range BT.709 with matching tags. Without it FFmpeg writes untagged BT.601, which
+ * players that assume BT.709 for HD show with shifted colours.
+ */
+const BT709_FILTER =
+  "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p," +
+  "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv";
+
+/**
  * Opens an FFmpeg H.264 encode pipe (`yuv420p`, `+faststart`) accepting raw RGB24 frames
  * and optionally muxing the original audio stream (transcoded to AAC if needed, trimmed via `-shortest`).
  */
@@ -373,14 +382,14 @@ export function openVideoEncodePipe(options: {
   args.push(
     "-map",
     "0:v:0",
+    "-vf",
+    BT709_FILTER,
     "-c:v",
     "libx264",
     "-preset",
     options.preset,
     "-crf",
     String(options.crf),
-    "-pix_fmt",
-    "yuv420p",
     "-movflags",
     "+faststart",
   );

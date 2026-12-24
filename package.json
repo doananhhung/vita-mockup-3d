@@ -33,7 +33,7 @@
     "test:smoke": "node test/gs1-smoke.mjs",
     "test:v1": "node test/v1-suite.mjs",
     "test:android": "node test/android.mjs",
-    "test:clip": "node --test test/pkg.test.mjs test/simd.test.mjs test/encoder.test.mjs",
+    "test:clip": "node --test test/pkg.test.mjs test/simd.test.mjs test/encoder.test.mjs test/colour.test.mjs",
     "bench": "node dist/cli.js bench"
   },
   "dependencies": {
