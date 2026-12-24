@@ -132,3 +132,19 @@ test("plan warnings carry stable codes, and endBehavior error throws instead of 
   assert.deepEqual(codes(params({}, 31)), ["CLIP_PADDED", "CLIP_HELD_LAST_FRAME"]);
   assert.throws(() => planClip(params({ endBehavior: "error" }, 31)), /endBehavior is "error".*1 of 31 output frames from 3\.000s/);
 });
+
+test("sound past the last frame extends the range, not the picture", () => {
+  const source = { ...cfr(10, 20), mediaEndSec: 4 };
+  const range = resolveClipRange({}, source, 4);
+  assert.equal(range.sourceEndSec, 4);
+  assert.deepEqual(mapOutputFrame(30, 10, source, range), { sourceIndex: 19, sourceTimeSec: 2, hold: "after" });
+  assert.equal(resolveClipRange({ keepAudio: false }, source, 4).sourceEndSec, 2);
+  assert.equal(resolveClipRange({ keepAudio: false, sourceEndSec: 4 }, source, 4).sourceEndSec, 4);
+  assert.throws(() => resolveClipRange({ sourceEndSec: 4.1 }, source, 4), /past the end/);
+});
+
+test("a few milliseconds past the last frame are ignored by default", () => {
+  const source = { ...cfr(10, 20), mediaEndSec: 2.05 };
+  assert.equal(resolveClipRange({}, source, 2).sourceEndSec, 2);
+  assert.equal(resolveClipRange({ sourceEndSec: 2.05 }, source, 2).sourceEndSec, 2.05);
+});

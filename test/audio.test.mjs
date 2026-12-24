@@ -1,5 +1,6 @@
 // Clip audio follows the video's source range and offset, and never changes the video's length.
 import assert from "node:assert/strict";
+import { rmSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { renderVideo } from "../dist/index.js";
@@ -10,10 +11,11 @@ const file = (name) => path.join(dir, name);
 const RATE = 48000;
 
 /** A clip whose audio is silent except for a tone between `from` and `to` seconds. */
-function clipWithTone(name, { videoSec = 3, audioSec = 3, from, to, audioDelaySec = 0, channels = 1 }) {
+function clipWithTone(name, { videoSec = 3, audioSec = 3, from, to, audioDelaySec = 0, videoDelaySec = 0, channels = 1 }) {
   const tone = `0.6*sin(2*PI*440*t)*between(t,${from},${to})`;
   const expr = channels === 2 ? `${tone}|${tone}` : tone;
   ffmpeg([
+    "-itsoffset", String(videoDelaySec),
     "-f", "lavfi", "-i", `color=c=gray:s=120x260:r=10:d=${videoSec}`,
     "-itsoffset", String(audioDelaySec),
     "-f", "lavfi", "-i", `aevalsrc='${expr}':s=${RATE}:d=${audioSec}`,
@@ -24,11 +26,12 @@ function clipWithTone(name, { videoSec = 3, audioSec = 3, from, to, audioDelaySe
 
 async function render(name, screenClip, durationSec) {
   const outputPath = file(`${name}-out.mp4`);
-  await renderVideo({
+  const result = await renderVideo({
     scene: frontalScene({ durationSec, resolution: { width: 180, height: 320 }, screenClip }),
     outputPath,
     cacheDir: file("cache"),
   });
+  result.codes = result.warningDetails.map((w) => w.code);
   const probe = ffprobeJson(outputPath, ["-count_frames"]);
   const video = probe.streams.find((s) => s.codec_type === "video");
   const audio = probe.streams.find((s) => s.codec_type === "audio");
@@ -43,6 +46,8 @@ async function render(name, screenClip, durationSec) {
   return {
     frames: Number(video.nb_read_frames),
     audio,
+    codes: result.codes,
+    startTime: Number(probe.format.start_time),
     seconds: samples.length / RATE,
     toneFrom: first < 0 ? null : first / RATE,
     toneTo: last < 0 ? null : last / RATE,
@@ -102,3 +107,46 @@ test("stereo stays stereo, mono stays mono, keepAudio false drops the track", { 
   assert.equal((await render("mono", { path: mono }, 1)).audio.channels, 1);
   assert.equal((await render("muted", { path: mono, keepAudio: false }, 1)).audio, undefined);
 });
+
+// Some screen recorders write a frame only when the screen changes, while speech goes on.
+for (const ext of ["mp4", "mkv"]) {
+  test(`sound after the last video frame is kept (${ext})`, { timeout: 60000 }, async () => {
+    const clip = clipWithTone(`talk.${ext}`, { videoSec: 2, audioSec: 4, from: 2.5, to: 3.5 });
+    for (const screenClip of [{ path: clip }, { path: clip, sourceEndSec: 4 }]) {
+      const result = await render(`talk-${ext}`, screenClip, 4);
+      near(result.toneFrom, 2.5, "tone start");
+      near(result.toneTo, 3.5, "tone end");
+      assert.ok(result.codes.includes("CLIP_HELD_LAST_FRAME"));
+      assert.ok(!result.codes.includes("CLIP_SOURCE_TRUNCATED"), result.codes.join());
+      rmSync(file(`talk-${ext}-out.mp4`));
+    }
+  });
+}
+
+test("sound a few milliseconds longer than the picture is not called truncated", { timeout: 60000 }, async () => {
+  const clip = clipWithTone("overhang.mp4", { videoSec: 2, audioSec: 2.05, from: 0.2, to: 0.4 });
+  const { codes } = await render("overhang", { path: clip }, 2);
+  assert.deepEqual(codes.filter((code) => code !== "CLIP_PADDED" && code !== "SCREEN_SMALL"), []);
+});
+
+// Cases where the input's clock does not start at zero: a late video stream, and MPEG-TS.
+test("sound stays in sync when the video stream starts late", { timeout: 60000 }, async () => {
+  const clip = clipWithTone("late-video.mp4", { videoSec: 2, audioSec: 3, videoDelaySec: 0.5, from: 1, to: 1.2 });
+  const result = await render("late-video", { path: clip }, 2);
+  near(result.toneFrom, 0.5, "tone start");
+  near(result.toneTo, 0.7, "tone end");
+  assert.equal(result.frames, 20);
+  assert.equal(result.startTime, 0);
+});
+
+for (const [label, delay] of [["audio", { audioDelaySec: 0.5 }], ["video", { videoDelaySec: 0.5 }]]) {
+  test(`sound stays in sync in MPEG-TS with late ${label}`, { timeout: 60000 }, async () => {
+    const clip = clipWithTone(`late-${label}.ts`, { videoSec: 2, audioSec: 2, from: 0.5, to: 0.7, ...delay });
+    const result = await render(`ts-${label}`, { path: clip }, 2);
+    // The tone's time on the file's clock, measured from the first video frame.
+    const expected = label === "audio" ? 1.0 : 0.0;
+    near(result.toneFrom, expected, "tone start");
+    near(result.toneTo, expected + 0.2, "tone end");
+    assert.equal(result.startTime, 0);
+  });
+}

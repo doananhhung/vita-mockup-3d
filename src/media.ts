@@ -17,6 +17,7 @@ const ffprobeStreamSchema = z.object({
   duration: z.string().optional(),
   pix_fmt: z.string().optional(),
   sample_rate: z.string().optional(),
+  start_time: z.string().optional(),
   nb_read_frames: z.string().optional(),
   channels: z.number().int().optional(),
   sample_aspect_ratio: z.string().optional(),
@@ -192,8 +193,8 @@ export async function verifyOutput(
 export interface ClipProbe {
   info: MediaInfo;
   timeline: ClipTimeline;
-  /** First video frame relative to the container start, which is where FFmpeg's audio time starts. */
-  videoStartSec: number;
+  /** Time of the first video frame on the input's own clock, which audio is cut on. */
+  videoStartTime: number;
   audio: { sampleRate: number; channels: number } | null;
 }
 
@@ -267,10 +268,16 @@ export async function probeClip(source: MediaSource): Promise<ClipProbe> {
     gaps[gaps.length >> 1] ||
     (info.avgFrameRate > 0 ? 1 / info.avgFrameRate : 0.04);
 
+  const endSec = frameTimesSec[frameTimesSec.length - 1]! + lastDuration;
+  // Sound can carry on over the last frame, for example speech over a screen that stopped changing.
+  const endOf = (stream: { start_time?: string | undefined; duration?: string | undefined } | undefined): number =>
+    (Number(stream?.start_time) || 0) + (Number(stream?.duration) || Number.NEGATIVE_INFINITY) - firstTime;
+  const mediaEndSec = audio ? Math.max(endSec, endOf(audio), endOf(format)) : endSec;
+
   return {
     info,
-    timeline: { frameTimesSec, endSec: frameTimesSec[frameTimesSec.length - 1]! + lastDuration, still },
-    videoStartSec: firstTime - (Number(format?.start_time ?? 0) || 0),
+    timeline: { frameTimesSec, endSec, mediaEndSec, still },
+    videoStartTime: firstTime,
     audio:
       audio && Number(audio.sample_rate) > 0
         ? { sampleRate: Number(audio.sample_rate), channels: audio.channels ?? 2 }
@@ -569,7 +576,7 @@ const BT709_FILTER =
 
 export interface AudioTrack {
   path: string;
-  /** Range to use, on FFmpeg's input timeline (0 is the container start). */
+  /** Range to use, on the input's own clock (the encoder runs with `-copyts`). */
   startSec: number;
   endSec: number;
   /** Silence before the range starts playing. */
@@ -604,11 +611,11 @@ function audioFilter(track: AudioTrack): string {
   const total = Math.round(track.durationSec * rate);
   const delay = Math.round(track.delaySec * rate);
   const clip = [
-    // Turn timestamp gaps, including a late start, into real silence so trimming is by time.
-    `aresample=${rate}:async=1:first_pts=0`,
-    `aformat=channel_layouts=${layout}`,
+    // Trimmed by timestamp first; resampling then turns gaps, including a late start, into silence.
     `atrim=start=${track.startSec.toFixed(6)}:end=${track.endSec.toFixed(6)}`,
     `asetpts=PTS-${track.startSec.toFixed(6)}/TB`,
+    `aresample=${rate}:async=1:first_pts=0`,
+    `aformat=channel_layouts=${layout}`,
     ...(delay > 0 ? [`adelay=delays=${delay}S:all=1`] : []),
   ].join(",");
   return (
@@ -653,7 +660,8 @@ export function openVideoEncodePipe(options: {
   ];
 
   if (options.audio) {
-    args.push("-vn", "-i", options.audio.path);
+    // Input timestamps as stored, so MPEG-TS and other late-starting files are cut at the right time.
+    args.push("-copyts", "-vn", "-i", options.audio.path);
   }
 
   args.push(

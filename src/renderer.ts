@@ -902,11 +902,11 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
     preset: runtime.videoPreset,
   };
   if (scene.screenClip?.keepAudio && media && clip?.probe.audio) {
-    const { videoStartSec, audio } = clip.probe;
+    const { videoStartTime, audio } = clip.probe;
     encodeOpts.audio = {
       path: media.input,
-      startSec: videoStartSec + clip.range.sourceStartSec,
-      endSec: videoStartSec + clip.range.sourceEndSec,
+      startSec: videoStartTime + clip.range.sourceStartSec,
+      endSec: videoStartTime + clip.range.sourceEndSec,
       delaySec: clip.range.playAtSec,
       durationSec: totalFrames / scene.fps,
       ...audio,

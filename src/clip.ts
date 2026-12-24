@@ -24,6 +24,8 @@ export interface ClipTimeline {
   frameTimesSec: readonly number[];
   /** Time at which the last frame stops being shown. */
   endSec: number;
+  /** End of the whole recording, when sound or the container runs past the last frame. */
+  mediaEndSec?: number | undefined;
   /** A still image: one frame and no time axis. */
   still: boolean;
 }
@@ -32,6 +34,8 @@ export interface ClipRangeOptions {
   sourceStartSec?: number | undefined;
   sourceEndSec?: number | undefined;
   playAtSec?: number | undefined;
+  /** `false` when the clip's sound is not used (default `true`). */
+  keepAudio?: boolean | undefined;
 }
 
 export interface ClipRange {
@@ -78,7 +82,16 @@ export interface ScreenFit {
 /** Absorbs timestamp rounding, such as the 1 ms time base of WebM. */
 export const TIME_TOLERANCE_SEC = 0.001;
 
+/** Containers and audio codecs often run a few milliseconds past the picture; that is not content. */
+const AUDIO_OVERHANG_SEC = 0.1;
+
 const seconds = (value: number): string => `${value.toFixed(3)}s`;
+
+/** Where a range ends by default: the last frame, or later if sound carries on over it. */
+function contentEndSec(timeline: ClipTimeline, keepAudio: boolean): number {
+  const mediaEnd = timeline.mediaEndSec ?? timeline.endSec;
+  return keepAudio && mediaEnd - timeline.endSec >= AUDIO_OVERHANG_SEC ? mediaEnd : timeline.endSec;
+}
 
 /** Index of the frame on screen at `timeSec`: the last one that has started. */
 export function sourceIndexAt(frameTimesSec: readonly number[], timeSec: number): number {
@@ -108,20 +121,23 @@ export function resolveClipRange(
     }
     return { sourceStartSec: 0, sourceEndSec: 0, playAtSec: 0 };
   }
-  const clipEnd = timeline.endSec;
+  const defaultEnd = contentEndSec(timeline, options.keepAudio !== false);
+  // An explicit end may reach anything the file reports.
+  const clipEnd = Math.max(timeline.endSec, timeline.mediaEndSec ?? 0);
+  const startLimit = options.sourceEndSec === undefined ? defaultEnd : clipEnd;
   if (playAtSec >= outputDurationSec - TIME_TOLERANCE_SEC) {
     throw new Error(
       `screenClip.playAtSec (${playAtSec}) is at or past the end of the video (${seconds(outputDurationSec)}), ` +
         `so the clip would never play. Use a value below ${outputDurationSec.toFixed(3)}.`,
     );
   }
-  if (sourceStartSec >= clipEnd - TIME_TOLERANCE_SEC) {
+  if (sourceStartSec >= startLimit - TIME_TOLERANCE_SEC) {
     throw new Error(
-      `screenClip.sourceStartSec (${sourceStartSec}) is at or past the end of the clip (${seconds(clipEnd)}). ` +
-        `Use a value below ${clipEnd.toFixed(3)}.`,
+      `screenClip.sourceStartSec (${sourceStartSec}) is at or past the end of the clip (${seconds(startLimit)}). ` +
+        `Use a value below ${startLimit.toFixed(3)}.`,
     );
   }
-  const sourceEndSec = options.sourceEndSec ?? clipEnd;
+  const sourceEndSec = options.sourceEndSec ?? defaultEnd;
   if (sourceEndSec > clipEnd + TIME_TOLERANCE_SEC) {
     throw new Error(
       `screenClip.sourceEndSec (${sourceEndSec}) is past the end of the clip (${seconds(clipEnd)}). ` +
@@ -146,15 +162,17 @@ export function mapOutputFrame(
   if (timeline.still) return { sourceIndex: 0, sourceTimeSec: 0, hold: null };
   const times = timeline.frameTimesSec;
   const first = sourceIndexAt(times, range.sourceStartSec);
+  // A range may outlast the picture, for sound over the last frame.
+  const pictureEnd = Math.min(range.sourceEndSec, timeline.endSec);
   // The last frame that starts before the exclusive end of the range.
-  const last = Math.max(first, sourceIndexAt(times, range.sourceEndSec - 2 * TIME_TOLERANCE_SEC));
+  const last = Math.max(first, sourceIndexAt(times, pictureEnd - 2 * TIME_TOLERANCE_SEC));
   const outputTime = outputIndex / outputFps;
   if (outputTime < range.playAtSec - TIME_TOLERANCE_SEC) {
     return { sourceIndex: first, sourceTimeSec: range.sourceStartSec, hold: "before" };
   }
   const sourceTimeSec = range.sourceStartSec + Math.max(0, outputTime - range.playAtSec);
-  if (sourceTimeSec > range.sourceEndSec - TIME_TOLERANCE_SEC) {
-    return { sourceIndex: last, sourceTimeSec: range.sourceEndSec, hold: "after" };
+  if (sourceTimeSec > pictureEnd - TIME_TOLERANCE_SEC) {
+    return { sourceIndex: last, sourceTimeSec: pictureEnd, hold: "after" };
   }
   const sourceIndex = Math.max(first, Math.min(last, sourceIndexAt(times, sourceTimeSec)));
   return { sourceIndex, sourceTimeSec, hold: null };
@@ -282,7 +300,10 @@ export function planClip(params: {
   const range = resolveClipRange(options, timeline, videoSec);
   const frames = Array.from({ length: totalFrames }, (_, i) => mapOutputFrame(i, outputFps, timeline, range));
   const warnings = fitWarnings(fit);
-  const rangeSec = range.sourceEndSec - range.sourceStartSec;
+  // Overhang too short to count as content does not count as lost either.
+  const contentEnd = contentEndSec(timeline, options.keepAudio !== false);
+  const rangeSec = Math.min(range.sourceEndSec, contentEnd) - range.sourceStartSec;
+  const pictureSec = Math.max(0, Math.min(range.sourceEndSec, timeline.endSec) - range.sourceStartSec);
   const slotSec = videoSec - range.playAtSec;
   if (!timeline.still && rangeSec - slotSec > 0.5 / outputFps) {
     warnings.push({
@@ -297,14 +318,14 @@ export function planClip(params: {
     const fromSec = (totalFrames - held) / outputFps;
     if (options.endBehavior === "error") {
       throw new Error(
-        `screenClip.endBehavior is "error" and the source range (${seconds(rangeSec)}) ends before the video: ` +
+        `screenClip.endBehavior is "error" and the picture in the source range (${seconds(pictureSec)}) ends before the video: ` +
           `${held} of ${totalFrames} output frames from ${seconds(fromSec)} would repeat its last frame. ` +
           `Set durationSec to at most ${fromSec.toFixed(3)}, move playAtSec, or use "hold".`,
       );
     }
     warnings.push({
       code: "CLIP_HELD_LAST_FRAME",
-      message: `screenClip range ends before the video: its last frame is held for ${held} of ${totalFrames} output frames, from ${seconds(fromSec)}.`,
+      message: `screenClip picture ends before the video: its last frame is held for ${held} of ${totalFrames} output frames, from ${seconds(fromSec)}.`,
     });
   }
   return { range, frames, warnings };
