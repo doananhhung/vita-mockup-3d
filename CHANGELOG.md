@@ -8,6 +8,8 @@
 - `fit` (`contain` or `cover`), `padRgb`, `playbackRate` and a clip's own sound work the same in version 1.0 and 2.0 scenes.
 - `--overwrite`. Without it, an existing output file is an error.
 - `npm test` runs every test, also on Linux ARM64 with FFmpeg 7.1 for each push.
+- `critique` warns with `FLAT_CAMERA` when most phone shots show an upright phone from the front.
+- The 9:16 storyboards keep their texts clear of the TikTok, Reels and Shorts buttons.
 
 ### Changed
 - Recordings are read by their timestamps, so variable frame rates, trims and late sound stay in sync.
@@ -19,6 +21,7 @@
 - Source files are grouped into `src/scene`, `src/media`, `src/render` and `src/director`; benchmark files are in `bench/` and reports in `docs/`. The public API is unchanged.
 
 ### Fixed
+- A caption card stood empty until its first word arrived.
 - Cross-fades failed on FFmpeg 7.1.
 - The last frame of a recording was lost when the file gave it less than a millisecond.
 - On ARM, scenes with text came out slightly dark.

@@ -25,7 +25,7 @@ Caches default to `<cwd>/.cache/vita-mockup-3d` (override with `VITA_CACHE_DIR`)
 
 ## Make an ad
 
-A good ad has many short shots, a new camera angle in each, and motion in every second. Three slow shots of an upright phone are not an ad. Start from a storyboard and make it the app's own.
+A good ad has many short shots, a new camera angle in each, and motion in every second. Three slow shots of an upright phone are not an ad, and neither are seven short ones. **Run `compose` first and edit the scene it writes; do not write the shots yourself.** Its camera moves (the back of the phone turning to the front, a tilted close-up, a phone lying across the picture, floating cards, three phones) are what makes the ad look expensive, and they are hard to find by trial and error.
 
 1. **Watch the recording first.** `inspect` it, then look at its frames with `analyze-ref <recording> --out frames.png`. Write down the seconds at which something happens (a tap, a result, a new screen), where it is, and the app's main colours. Everything below depends on this.
 2. **Pick the storyboard that fits the app**, not the first one:
@@ -54,7 +54,7 @@ A good ad has many short shots, a new camera angle in each, and motion in every 
    - *Shots:* drop or reorder shots that have nothing to show. A number card needs a real number; use `counter` for it.
    - *Text times:* `startSec` and `endSec` of an overlay are seconds of the whole video. After you remove, move or resize a shot, move these times of every overlay in the later shots by the same amount, and delete the overlays of a removed shot. Overlays with only a `shotId` follow by themselves.
 4. **Sound.** Generate instrumental music at 120 bpm with a lift at the `reveal` or `open` shot, so the cuts fall on the beat; for other tempos stretch the shots to match, and the text times with them. Add a short sound for each camera swing, tap and card (`audio.sfx`).
-5. **Check like a viewer.** Render a `contact-sheet` with `--cols 6 --rows 4`. Fix what you see: an empty first frame, two neighbouring frames that look the same, a title touching the phone, cut-off text, the wrong moment of the recording. Then `validate --critique`, render, and look at frames of the finished video.
+5. **Check like a viewer, in two or three rounds.** Render a `contact-sheet` with `--cols 6 --rows 4`, list everything that is wrong, and fix all of it at once; a new sheet for every small move costs minutes and credits. Fix what you see: an empty first frame, two neighbouring frames that look the same, a title touching the phone, cut-off text, the wrong moment of the recording. Then `validate --critique` until no warning is left that you cannot explain, render, and look at frames of the finished video.
 
 Shots with `kind: "device"` take their camera from `motion.keyframes`. Useful distances: `cameraPosition` z 0.17 to 0.20 is a close-up, 0.24 the camera side, 0.38 to 0.40 a whole phone. Yaw 170 to 190 shows the back; go through 344 to 360 to spin on to the front. With three or more keyframes in one camera move, give them `easing: "smooth_spline"`: the camera then passes through the middle ones without stopping.
 
@@ -110,7 +110,8 @@ A whole phone in a vertical video leaves the text on its screen too small to rea
 
 - `startSec` and `endSec` are seconds of the recording; `rect` is `[x, y, width, height]` and `textPx` the letter height, both in recording pixels.
 - The shot must be long enough to reach the end of the action, and takes no `devices`, `focusRect` or keyframes.
-- The close-up fills the frame, so give titles on that shot a `backdrop` (opacity 0.35 or more).
+- This close-up is straight and flat. Use it for one or two shots in an ad; `critique` reports `FLAT_CAMERA` when most shots are like that.
+- The close-up fills the frame, so give titles on that shot a `backdrop` (opacity 0.35 or more), and look at the frame with `probe`: the card must lie on an empty part of the app or below the phone, never on a row, number or button. Move it with `offsetYPx`.
 - Heed `ACTION_TEXT_TOO_SMALL` and `RECORDING_TOO_SMALL` warnings from `critique` and `render`.
 
 ### Shadow while the phone flies in
@@ -134,7 +135,7 @@ The floor shadow stays on the floor, so it looks detached from a phone that is s
 
 ## 4. Composable First-Principles Primitives (`v2.2.0`)
 
-Instead of relying on rigid scene templates, combine these orthogonal primitives to match any app vertical or commercial style (supports up to `32` shots, `64` overlays, and `32` SFX cues):
+Use these to change or extend the shots of a storyboard, not to replace it (up to `32` shots, `64` overlays, and `32` SFX cues):
 
 | Primitive | Field / Kind | When to Use |
 | :--- | :--- | :--- |
