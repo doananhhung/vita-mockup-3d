@@ -269,12 +269,12 @@ function checkStaticOverlayCopy(overlays: ResolvedOverlay[], issues: CritiqueIss
       });
     }
     const isAllCaps = item.uppercase || (plain.length >= 4 && plain === plain.toUpperCase() && plain !== plain.toLowerCase());
-    if (isAllCaps && VIETNAMESE_DIACRITIC_RE.test(plain) && (plain.includes("\n") || words.length >= 3) && item.lineHeight < 1.12) {
+    if (isAllCaps && VIETNAMESE_DIACRITIC_RE.test(plain) && (plain.includes("\n") || words.length >= 3) && item.lineHeight < 1.16) {
       pushUniqueIssue(issues, seen, {
         code: "TIGHT_VIETNAMESE_LINE_HEIGHT", severity: "warning", overlayId: item.id, ...(item.shotId ? { shotId: item.shotId } : {}),
-        measuredValue: `lineHeight=${item.lineHeight.toFixed(2)}`, threshold: ">= 1.12 for uppercase Vietnamese",
+        measuredValue: `lineHeight=${item.lineHeight.toFixed(2)}`, threshold: ">= 1.16 for uppercase Vietnamese",
         message: `Uppercase Vietnamese text in "${item.id}" with lineHeight ${item.lineHeight.toFixed(2)} risks vertical diacritic collisions across lines.`,
-        suggestedFix: `Raise lineHeight on "${item.id}" to 1.16-1.22.`,
+        suggestedFix: `Raise lineHeight on "${item.id}" to 1.20-1.24.`,
       });
     }
     const spanSec = Math.max(0.1, item.endSec - item.startSec);

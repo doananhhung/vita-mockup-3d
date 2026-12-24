@@ -1087,6 +1087,8 @@ function resolveOverlayWindow(
   return { startSec, endSec };
 }
 
+const VIETNAMESE_DIACRITIC_RE = /[ÀÁÂÃÈÉÊÌÍÒÓÔÕÙÚĂĐĨŨƠƯẠẢẤẦẨẪẬẮẰẲẴẶẸẺẼẾỀỂỄỆỈỊỌỎỐỒỔỖỘỚỜỞỠỢỤỦỨỪỬỮỰỲỴÝỶỸàáâãèéêìíòóôõùúăđĩũơưạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵýỷỹ]/;
+
 function resolveOverlayStyleDefaults(
   item: OverlayConfig,
   presetId: TypographyPresetId,
@@ -1098,11 +1100,19 @@ function resolveOverlayStyleDefaults(
   const defaultColor: [number, number, number] =
     item.kind === "cta_pill" ? preset.ctaTextRgb : item.kind === "callout" ? [15, 23, 42] : [248, 250, 252];
   const defaultAccent: [number, number, number] = item.kind === "cta_pill" ? preset.ctaFillRgb : [34, 197, 94];
+  const plainText = (item.text ?? "").replace(/\*/g, "").trim();
+  const isAllCapsText = item.uppercase || (plainText.length >= 4 && plainText === plainText.toUpperCase() && plainText !== plainText.toLowerCase());
+  const isAllCapsVietnamese = isAllCapsText && VIETNAMESE_DIACRITIC_RE.test(plainText);
+  const defaultLineHeight = isAllCapsVietnamese
+    ? Math.max(roleDef.lineHeight, 1.22)
+    : item.uppercase
+      ? Math.max(roleDef.lineHeight, 1.16)
+      : roleDef.lineHeight;
   return {
     fontFamily: item.fontFamily ?? defaultFont,
     fontSizePx: item.fontSizePx ?? roleDef.fontSizePx,
     fontWeight: item.fontWeight ?? roleDef.fontWeight,
-    lineHeight: item.lineHeight ?? (item.uppercase ? Math.max(roleDef.lineHeight, 1.16) : roleDef.lineHeight),
+    lineHeight: item.lineHeight ?? defaultLineHeight,
     letterSpacingEm: item.letterSpacingEm ?? roleDef.letterSpacingEm,
     buttonShape: item.buttonShape ?? preset.ctaShape,
     colorRgb: item.colorRgb ? [item.colorRgb[0], item.colorRgb[1], item.colorRgb[2]] : defaultColor,

@@ -11,6 +11,7 @@ import {
   composeSceneBlueprint,
   computeFrameDiffMetrics,
   computeReferenceScale,
+  createOverlaySession,
   critiqueScene,
   deviceMetaSchema,
   diffScenes,
@@ -252,13 +253,17 @@ async function testV231RegressionFixes() {
   assert.ok(fullSchema.includes("edgeScrims") && fullSchema.includes("minWidthRatio") && fullSchema.includes("backgroundOrbs"));
   assert.throws(() => getCompactSchemaReference("invalid_sec"), /Unknown schema section/);
 
-  // 3. Vietnamese uppercase lineHeight default & critique warning
+  // 3. Vietnamese uppercase lineHeight default (both uppercase:true and literal ALL-CAPS) & critique warning
   const autoUpper = normalizeScene({
     schemaVersion: "2.0",
     shots: [{ id: "g1", kind: "graphic", durationSec: 2 }],
-    overlays: [{ id: "u1", kind: "headline", shotId: "g1", text: "Giấc ngủ\ntrong tầm tay", uppercase: true }],
+    overlays: [
+      { id: "u1", kind: "headline", shotId: "g1", text: "Giấc ngủ\ntrong tầm tay", uppercase: true },
+      { id: "u_lit", kind: "headline", shotId: "g1", text: "MỘT CON SỐ\n*CẢ ĐÊM NGỦ*" },
+    ],
   });
-  assert.ok(autoUpper.overlays[0].lineHeight >= 1.16, `Expected uppercase default lineHeight >= 1.16, got ${autoUpper.overlays[0].lineHeight}`);
+  assert.ok(autoUpper.overlays[0].lineHeight >= 1.22, `Expected uppercase VN default lineHeight >= 1.22, got ${autoUpper.overlays[0].lineHeight}`);
+  assert.ok(autoUpper.overlays[1].lineHeight >= 1.22, `Expected literal ALL-CAPS VN default lineHeight >= 1.22, got ${autoUpper.overlays[1].lineHeight}`);
   const tightCrit = await critiqueScene({
     scene: {
       schemaVersion: "2.0",
@@ -269,6 +274,46 @@ async function testV231RegressionFixes() {
     safeZone: "none",
   });
   assert.ok(tightCrit.issues.some((i) => i.code === "TIGHT_VIETNAMESE_LINE_HEIGHT"));
+
+  // 3b. Zero-jump invariant at enter->hold transition for char_blur_in & word_stagger (plain + rich, kerning-safe)
+  for (const enterAnimation of ["char_blur_in", "word_stagger"]) {
+    for (const sampleText of ["GIẤC NGỦ\n*TỐT HƠN.*", "NGỦ TỐT HƠN.\nSỐNG TỐT HƠN."]) {
+      const jitterTimeline = normalizeScene({
+        schemaVersion: "2.0",
+        resolution: { width: 1080, height: 600 },
+        shots: [{ id: "g1", kind: "graphic", durationSec: 2.0 }],
+        overlays: [
+          {
+            id: "j1",
+            kind: "headline",
+            slot: "center",
+            shotId: "g1",
+            text: sampleText,
+            fontFamily: "Calibri",
+            fontSizePx: 120,
+            letterSpacingEm: -0.04,
+            enterAnimation,
+            enterDurationSec: 0.9,
+            colorRgb: [15, 23, 42],
+            accentRgb: [220, 38, 38],
+          },
+        ],
+      });
+      const session = await createOverlaySession({
+        width: 1080,
+        height: 600,
+        overlays: jitterTimeline.overlays,
+        layoutSafeZone: "none",
+      });
+      const fEnterEnd = Buffer.from(session.renderFrameRgba(0.899));
+      const fHoldStart = Buffer.from(session.renderFrameRgba(0.901));
+      let diffPx = 0;
+      for (let i = 0; i < fEnterEnd.length; i += 4) {
+        if (Math.abs(fEnterEnd[i + 3] - fHoldStart[i + 3]) > 16) diffPx++;
+      }
+      assert.ok(diffPx < 150, `Detected enter->hold text snap on ${enterAnimation} (${sampleText}): diffPx=${diffPx} (expected < 150)`);
+    }
+  }
 
   // 4. Auto-Critique Guard in CLI render blocks low-contrast error before rendering
   const badScenePath = path.join(OUT_DIR, "bad-contrast.json");
