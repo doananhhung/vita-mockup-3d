@@ -239,3 +239,44 @@ test("a link that points nowhere still counts as an existing output", async () =
   symlinkSync(f.path("nowhere"), f.path("out.png"), "junction");
   await assert.rejects(renderPreview({ scene: small(), outputPath: f.path("out.png") }), /already exists/);
 });
+
+// FFmpeg exits successfully in each case, so only reading the output back can catch it.
+for (const [kind, breakOutput, name, message] of [
+  ["video", "fewer frames", "out.mp4", /decoded frame count is 5, expected 10/],
+  ["video", "other frame rate", "out.mp4", /wrong: frame rate is [0-9.]+, expected 10/],
+  ["preview", "other size", "out.png", /width is 10, expected 180/],
+  ["contact-sheet", "other size", "out.png", /width is 10, expected/],
+]) {
+  test(`${kind} with ${breakOutput} is not published`, async () => {
+    const f = folder(`broken ${kind} ${breakOutput}`, { [name]: OLD });
+    const options = { scene: small(), outputPath: f.path(name), cacheDir, overwrite: true };
+    const report = await renderInChild(dir, { kind, breakOutput, options });
+    assert.match(report.message ?? "render succeeded", message);
+    assert.equal(readFileSync(f.path(name), "utf8"), OLD);
+    assert.deepEqual(f.list(), [name]);
+  });
+}
+
+test("a screen decoder that fails is reported with FFmpeg's message", async () => {
+  const f = folder("decoder-fails");
+  const scene = small({ screenClip: { path: clip } });
+  const report = await renderInChild(dir, { breakDecode: true, options: video(f.path("out.mp4"), { scene }) });
+  assert.match(report.message ?? "render succeeded", /FFmpeg decode exited[\s\S]*no_such_filter/);
+  assert.deepEqual(f.list(), []);
+});
+
+for (const command of ["preview", "contact-sheet"]) {
+  test(`CLI ${command} needs --overwrite to replace a file`, () => {
+    const f = folder(`cli ${command}`, { "scene.json": JSON.stringify(small({ durationSec: 0.2 })), "out.png": OLD });
+    const run = (...extra) =>
+      execFileSync(process.execPath, [cli, command, "--scene", f.path("scene.json"), "--out", f.path("out.png"), ...extra], {
+        encoding: "utf8",
+        stdio: "pipe",
+        env: { ...process.env, VITA_CACHE_DIR: cacheDir },
+      });
+    assert.throws(() => run(), (err) => /already exists.*--overwrite/s.test(err.stderr));
+    assert.equal(readFileSync(f.path("out.png"), "utf8"), OLD);
+    run("--overwrite");
+    assert.ok(readFileSync(f.path("out.png")).length > 1000);
+  });
+}

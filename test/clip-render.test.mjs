@@ -201,3 +201,17 @@ test("a photo's EXIF rotation is applied before it is fitted", async () => {
   assert.ok(square.width > 40, `square is ${square.width} px wide`);
   near(square.width / square.height, 1, 0.05);
 });
+
+// More than 64 source frames switches to a range selection; each frame carries its own number.
+test("a long range starting inside the clip shows the right frame at every output frame", async () => {
+  const colour = (k) => [(k % 10) * 25, Math.floor(k / 10) * 25, 128];
+  const clip = makeClip(file("numbered.mp4"), { width: 120, height: 260, frames: 100, paint: colour });
+  const { frames } = await render({ path: clip, sourceStartSec: 1.5, fit: "cover" }, { durationSec: 7.5 });
+  assert.equal(frames.length, 75);
+  frames.forEach((frame, i) => {
+    const got = pixel(frame, 360, 180, 320);
+    got.forEach((value, c) =>
+      assert.ok(Math.abs(value - colour(15 + i)[c]) <= 9, `output frame ${i}: ${got} is not ${colour(15 + i)}`),
+    );
+  });
+});
