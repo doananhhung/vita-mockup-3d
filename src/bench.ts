@@ -326,6 +326,7 @@ export async function runBenchmark(options: RunBenchmarkOptions = {}): Promise<R
       renderVideo({
         scene: baseScene(clipA),
         outputPath: coldOut,
+        overwrite: true,
         cacheDir,
         cache: new Pass1Cache(cacheDir, runtime.maxCacheRamBytes, runtime.maxCacheDiskBytes),
         runtime,
@@ -343,6 +344,7 @@ export async function runBenchmark(options: RunBenchmarkOptions = {}): Promise<R
       renderVideo({
         scene: baseScene(clipB),
         outputPath: warmOut,
+        overwrite: true,
         cacheDir,
         cache: new Pass1Cache(cacheDir, runtime.maxCacheRamBytes, runtime.maxCacheDiskBytes),
         runtime,
@@ -391,6 +393,7 @@ export async function runBenchmark(options: RunBenchmarkOptions = {}): Promise<R
       const r8 = await renderPreview({
         scene: steepScene,
         outputPath: aniso8Path,
+        overwrite: true,
         progress: 0.5,
         transparent: false,
         runtime: { ...runtime, anisoMaxTaps: 8 },
@@ -398,6 +401,7 @@ export async function runBenchmark(options: RunBenchmarkOptions = {}): Promise<R
       const r1 = await renderPreview({
         scene: steepScene,
         outputPath: aniso1Path,
+        overwrite: true,
         progress: 0.5,
         transparent: false,
         runtime: { ...runtime, anisoMaxTaps: 1 },

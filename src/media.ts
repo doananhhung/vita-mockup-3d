@@ -15,6 +15,7 @@ const ffprobeStreamSchema = z.object({
   duration: z.string().optional(),
   pix_fmt: z.string().optional(),
   sample_rate: z.string().optional(),
+  nb_read_frames: z.string().optional(),
   channels: z.number().int().optional(),
   sample_aspect_ratio: z.string().optional(),
   time_base: z.string().optional(),
@@ -123,6 +124,35 @@ async function probeStreams(filePath: string) {
  */
 export async function inspectMedia(filePath: string): Promise<MediaInfo> {
   return (await probeStreams(filePath)).info;
+}
+
+/**
+ * Decodes a finished output and checks it is what was asked for, so a truncated or wrong file is
+ * never published. `fps` and `hasAudio` apply to videos only.
+ */
+export async function verifyOutput(
+  filePath: string,
+  expected: { width: number; height: number; frames: number; fps?: number; hasAudio?: boolean },
+): Promise<void> {
+  let parsed: z.infer<typeof ffprobeOutputSchema>;
+  try {
+    parsed = ffprobeOutputSchema.parse(await ffprobe(["-count_frames", "-show_streams", filePath]));
+  } catch (err) {
+    throw new Error(`Rendered output cannot be read back: ${(err as Error).message}`);
+  }
+  const video = parsed.streams.find((s) => s.codec_type === "video");
+  const problems: string[] = [];
+  const check = (name: string, actual: unknown, wanted: unknown): void => {
+    if (actual !== wanted) problems.push(`${name} is ${String(actual)}, expected ${String(wanted)}`);
+  };
+  check("width", video?.width, expected.width);
+  check("height", video?.height, expected.height);
+  check("decoded frame count", Number(video?.nb_read_frames ?? 0), expected.frames);
+  if (expected.fps !== undefined) check("frame rate", parseRationalFps(video?.r_frame_rate), expected.fps);
+  if (expected.hasAudio !== undefined) {
+    check("audio", parsed.streams.some((s) => s.codec_type === "audio"), expected.hasAudio);
+  }
+  if (problems.length) throw new Error(`Rendered output is wrong: ${problems.join("; ")}.`);
 }
 
 export interface ClipProbe {

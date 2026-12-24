@@ -20,9 +20,9 @@ const COMMANDS: Record<string, { values?: string[]; switches?: string[]; positio
   devices: {},
   inspect: { positionals: 1 },
   validate: { positionals: 1 },
-  preview: { values: ["--scene", "--out", "--progress", "--frame", "--transparent"] },
-  "contact-sheet": { values: ["--scene", "--out", "--cols", "--rows", "--cell-width"] },
-  render: { values: ["--scene", "--out"] },
+  preview: { values: ["--scene", "--out", "--progress", "--frame", "--transparent"], switches: ["--overwrite"] },
+  "contact-sheet": { values: ["--scene", "--out", "--cols", "--rows", "--cell-width"], switches: ["--overwrite"] },
+  render: { values: ["--scene", "--out"], switches: ["--overwrite"] },
   bench: {
     values: ["--duration", "--fps", "--width", "--height", "--clip-a", "--clip-b", "--out-dir"],
     switches: ["--keep", "--aniso-ab"],
@@ -99,7 +99,7 @@ async function main(): Promise<void> {
       const outFile = flags!.values.get("--out");
       if (!sceneFile || !outFile) {
         throw new Error(
-          "Usage: vita-mockup-3d preview --scene <scene.json> --out <preview.png> [--progress 0.5 | --frame N] [--transparent true|false]",
+          "Usage: vita-mockup-3d preview --scene <scene.json> --out <preview.png> [--progress 0.5 | --frame N] [--transparent true|false] [--overwrite]",
         );
       }
       const progress = flags!.number("--progress");
@@ -113,6 +113,7 @@ async function main(): Promise<void> {
         scene: raw as Parameters<typeof renderPreview>[0]["scene"],
         outputPath: outFile,
         transparent: transparentRaw !== undefined ? transparentRaw !== "false" : true,
+        overwrite: flags!.switches.has("--overwrite"),
       };
       if (frame !== undefined) {
         opts.frameIndex = frame;
@@ -128,7 +129,7 @@ async function main(): Promise<void> {
       const outFile = flags!.values.get("--out");
       if (!sceneFile || !outFile) {
         throw new Error(
-          "Usage: vita-mockup-3d contact-sheet --scene <scene.json> --out <sheet.png> [--cols 3] [--rows 3] [--cell-width 360]",
+          "Usage: vita-mockup-3d contact-sheet --scene <scene.json> --out <sheet.png> [--cols 3] [--rows 3] [--cell-width 360] [--overwrite]",
         );
       }
       const cols = flags!.number("--cols");
@@ -138,6 +139,7 @@ async function main(): Promise<void> {
       const res = await renderContactSheet({
         scene: raw as Parameters<typeof renderContactSheet>[0]["scene"],
         outputPath: outFile,
+        overwrite: flags!.switches.has("--overwrite"),
         ...(cols !== undefined ? { cols } : {}),
         ...(rows !== undefined ? { rows } : {}),
         ...(cellWidth !== undefined ? { cellWidth } : {}),
@@ -149,12 +151,13 @@ async function main(): Promise<void> {
       const sceneFile = flags!.values.get("--scene");
       const outFile = flags!.values.get("--out");
       if (!sceneFile || !outFile) {
-        throw new Error("Usage: vita-mockup-3d render --scene <scene.json> --out <output.mp4>");
+        throw new Error("Usage: vita-mockup-3d render --scene <scene.json> --out <output.mp4> [--overwrite]");
       }
       const raw = JSON.parse(await readFile(sceneFile, "utf8")) as unknown;
       const res = await renderVideo({
         scene: raw as Parameters<typeof renderVideo>[0]["scene"],
         outputPath: outFile,
+        overwrite: flags!.switches.has("--overwrite"),
       });
       console.log(JSON.stringify(res, null, 2));
       return;
@@ -185,7 +188,7 @@ async function main(): Promise<void> {
     }
     default:
       console.error(
-        "Commands: preflight | devices | inspect <file> | validate <scene.json> | preview --scene <f> --out <png> | contact-sheet --scene <f> --out <png> | render --scene <f> --out <mp4> | bench [--duration 2] [--aniso-ab] [--out-dir <dir>]",
+        "Commands: preflight | devices | inspect <file> | validate <scene.json> | preview --scene <f> --out <png> [--overwrite] | contact-sheet --scene <f> --out <png> [--overwrite] | render --scene <f> --out <mp4> [--overwrite] | bench [--duration 2] [--aniso-ab] [--out-dir <dir>]",
       );
       process.exitCode = 1;
   }

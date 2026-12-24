@@ -15,10 +15,12 @@ import {
   checkBinaryVersion,
   encodeRgbaToPng,
   openVideoEncodePipe,
+  verifyOutput,
   type MediaInfo,
   type SourceFrameReader,
   type VideoEncoderPipe,
 } from "./media.js";
+import { prepareOutput, type PendingOutput } from "./publish.js";
 import { prepareScreenClip } from "./screen.js";
 import {
   DEFAULT_DEVICE_ID,
@@ -455,9 +457,30 @@ async function renderMissingPass1InWorkers(params: {
   }
 }
 
+/** Refuses a bad destination before rendering; the screen clip is never a valid destination. */
+function openOutput(
+  options: { outputPath: string; overwrite?: boolean },
+  scene: SceneConfig,
+): Promise<PendingOutput> {
+  const inputs = scene.screenClip ? [scene.screenClip.path] : [];
+  return prepareOutput(options.outputPath, options.overwrite, inputs);
+}
+
+async function writePng(output: PendingOutput, rgba: Uint8Array, width: number, height: number): Promise<void> {
+  try {
+    await encodeRgbaToPng(rgba, width, height, output.tempPath);
+    await verifyOutput(output.tempPath, { width, height, frames: 1 });
+    await output.publish();
+  } finally {
+    await output.discard();
+  }
+}
+
 export interface RenderPreviewOptions {
   scene: SceneConfigInput;
   outputPath: string;
+  /** Replace an existing file at `outputPath` (default `false`: that is an error). */
+  overwrite?: boolean;
   progress?: number;
   /** Exact 0-based frame index to render (overrides `progress` when provided). */
   frameIndex?: number;
@@ -482,6 +505,7 @@ export interface RenderPreviewResult {
  */
 export async function renderPreview(options: RenderPreviewOptions): Promise<RenderPreviewResult> {
   const scene = validateScene(options.scene);
+  const output = await openOutput(options, scene);
   const runtime = resolveRuntimeConfig(options.runtime);
   const wasm = loadWasmBindings();
   const { glbBytes, hdrBytes, meta } = await loadDeviceAssets(scene);
@@ -557,8 +581,7 @@ export async function renderPreview(options: RenderPreviewOptions): Promise<Rend
     );
     const pass2Ms = performance.now() - t1;
 
-    await mkdir(path.dirname(path.resolve(options.outputPath)), { recursive: true });
-    await encodeRgbaToPng(rgba, scene.resolution.width, scene.resolution.height, options.outputPath);
+    await writePng(output, rgba, scene.resolution.width, scene.resolution.height);
 
     return {
       outputPath: options.outputPath,
@@ -578,6 +601,8 @@ export async function renderPreview(options: RenderPreviewOptions): Promise<Rend
 export interface RenderContactSheetOptions {
   scene: SceneConfigInput;
   outputPath: string;
+  /** Replace an existing file at `outputPath` (default `false`: that is an error). */
+  overwrite?: boolean;
   /** Number of columns in the contact sheet grid (default `3`). */
   cols?: number;
   /** Number of rows in the contact sheet grid (default `3`). */
@@ -614,6 +639,7 @@ export async function renderContactSheet(
 ): Promise<RenderContactSheetResult> {
   const t0 = performance.now();
   const baseScene = validateScene(options.scene);
+  const output = await openOutput(options, baseScene);
   const runtime = resolveRuntimeConfig(options.runtime);
   const cols = Math.max(1, Math.min(6, Math.round(options.cols ?? 3)));
   const rows = Math.max(1, Math.min(6, Math.round(options.rows ?? 3)));
@@ -710,8 +736,7 @@ export async function renderContactSheet(
     session.free();
   }
 
-  await mkdir(path.dirname(path.resolve(options.outputPath)), { recursive: true });
-  await encodeRgbaToPng(canvas, sheetW, sheetH, options.outputPath);
+  await writePng(output, canvas, sheetW, sheetH);
 
   return {
     outputPath: options.outputPath,
@@ -731,6 +756,8 @@ export async function renderContactSheet(
 export interface RenderVideoOptions {
   scene: SceneConfigInput;
   outputPath: string;
+  /** Replace an existing file at `outputPath` (default `false`: that is an error). */
+  overwrite?: boolean;
   cacheDir?: string;
   cache?: Pass1Cache;
   runtime?: Partial<RuntimeConfig>;
@@ -761,6 +788,7 @@ export interface RenderVideoResult {
 export async function renderVideo(options: RenderVideoOptions): Promise<RenderVideoResult> {
   const wallStart = performance.now();
   const scene = validateScene(options.scene);
+  const output = await openOutput(options, scene);
   const runtime = resolveRuntimeConfig(options.runtime);
   for (const side of ["width", "height"] as const) {
     const value = scene.resolution[side];
@@ -858,11 +886,9 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
   }
   let pass1Ms = performance.now() - tPass1Start;
 
-  await mkdir(path.dirname(path.resolve(options.outputPath)), { recursive: true });
-
   // Phase B: Open FFmpeg Double-Pipe (timestamp-mapped screen decode + H.264/AAC encode).
   const encodeOpts: Parameters<typeof openVideoEncodePipe>[0] = {
-    outputPath: options.outputPath,
+    outputPath: output.tempPath,
     width: scene.resolution.width,
     height: scene.resolution.height,
     fps: scene.fps,
@@ -928,11 +954,20 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
     }
 
     await encoder.finish();
+    await verifyOutput(output.tempPath, {
+      width: scene.resolution.width,
+      height: scene.resolution.height,
+      frames: totalFrames,
+      fps: scene.fps,
+      hasAudio: encodeOpts.audio !== undefined,
+    });
     await cache.enforceDiskBudget(cacheKey);
+    await output.publish();
   } finally {
     // After a successful finish() FFmpeg has already exited and abort() does nothing.
     await encoder?.abort();
     await reader?.close();
+    await output.discard();
   }
 
   const result: RenderVideoResult = {
