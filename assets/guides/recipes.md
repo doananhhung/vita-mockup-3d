@@ -1,6 +1,18 @@
-# 5 Công Thức Dựng Đồng Bộ Theo Ngành Hàng (`recipes`)
+# Chọn Kịch Bản Và Công Thức (`recipes`)
 
-Dùng lệnh API `getRecipeTemplate("<id>")` hoặc sao chép cấu trúc dưới đây làm điểm khởi đầu, rồi thay `screenClip.path`, câu chữ tiếng Việt và điểm nhấn thương hiệu. Toàn bộ 5 công thức đều đã hiệu chỉnh quầng sáng tách khối cho mẫu máy **Black Titanium** và vượt qua `critiqueScene` với `0` lỗi, `0` cảnh báo.
+**Muốn quảng cáo hoàn chỉnh thì bắt đầu từ kịch bản, không phải từ 5 công thức 3 cảnh bên dưới.** Chọn theo ứng dụng:
+
+| `compose --blueprint` | Hợp với | Diễn biến |
+| :--- | :--- | :--- |
+| `kinetic_launch` (19 giây) | Đa số ứng dụng | 3 từ nhanh theo nhịp, 1 câu nêu nỗi khó chịu, máy xoay từ lưng ra trước, cận cảnh thao tác, kéo lùi, thẻ giao diện nổi, 2 thẻ đổi màu, 3 máy, thẻ kết |
+| `fold_reveal` (14 giây) | Ứng dụng có giao diện rộng hoặc bảng điều khiển | Máy gập mở ra, lướt ngang màn trong, cùng ứng dụng trên điện thoại, thẻ kết |
+| `guided_tour` (16 giây) | Tài chính, sức khỏe, công việc | Một điện thoại, máy quay đi liền mạch qua 2 tính năng rồi vào cận cảnh |
+
+Sau đó đổi màu, chữ, đoạn clip và góc cận theo đúng ứng dụng. Các bước nằm ở mục "Make an ad" trong `AGENT_GUIDE.md`.
+
+## 5 Công Thức Màu Và Ánh Sáng Theo Ngành Hàng (bản nháp nhanh 3 cảnh)
+
+Dùng lệnh API `getRecipeTemplate("<id>")` hoặc sao chép cấu trúc dưới đây làm điểm khởi đầu, rồi thay `screenClip.path`, câu chữ tiếng Việt và điểm nhấn thương hiệu. Toàn bộ 5 công thức đều đã hiệu chỉnh quầng sáng tách khối cho máy thân tối và vượt qua `critiqueScene` với `0` lỗi, `0` cảnh báo.
 
 | Mã công thức (`id`) | Ngành hàng | Ánh sáng (`lighting.preset`) | Bộ chữ (`typographyPreset`) | Phong cách nền có điểm nhấn |
 | :--- | :--- | :--- | :--- | :--- |

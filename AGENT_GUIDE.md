@@ -1,4 +1,4 @@
-# AGENT_GUIDE.md: Operating `vita-mockup-3d` v2.3.1 in Vita Dream Sandbox
+# AGENT_GUIDE.md: Operating `vita-mockup-3d` in Vita Dream Sandbox
 
 Follow this playbook when building 3D device mockup commercials in a CPU-only sandbox (Node 20+, FFmpeg 5.1+, preinstalled `@napi-rs/canvas` via `NODE_PATH`, no GPU). Never patch files inside `node_modules/vita-mockup-3d`.
 
@@ -10,18 +10,56 @@ Follow this playbook when building 3D device mockup commercials in a CPU-only sa
    ```
 2. **Never grep `dist/scene/schema.d.ts`:** Run `npx vita-mockup-3d schema` (or `schema overlay` / `schema shot`) for the complete compact JSON field reference (`< 80` lines).
 3. **Never write ad-hoc `ffmpeg`/`PIL` frame-check scripts:** Use `npx vita-mockup-3d probe --scene scene.v1.json --time 2.5 --out probe.png` (1 Full HD frame with `0.1-0.9` grid + `overlayId`/`screen` boxes in `< 1s`), `contact-sheet`, `analyze-ref <ref.mp4>`, `diff-scene`, and `compare <a.mp4> <b.mp4> --out cmp.png --diff-mask`.
-4. **Auto-Critique Guard:** `npx vita-mockup-3d render` automatically runs `critiqueScene` first and aborts on `errorCount > 0` (`--skip-critique` to override). Keep `lineHeight >= 1.16` for uppercase multi-line Vietnamese headlines.
+4. **Auto-Critique Guard:** `npx vita-mockup-3d render` automatically runs `critiqueScene` first and aborts on `errorCount > 0` (`--skip-critique` to override). Keep `lineHeight >= 1.2` for uppercase multi-line Vietnamese headlines.
 
-This text describes the package it comes with. Older releases, 2.3.1 included, have fewer devices and do not know `action`, `fit` or `--overwrite`.
+This text describes the package it comes with. Older releases have fewer devices and do not know `action`, `cutout`, `foldKeyframes` or the storyboards below.
 
 Caches default to `<cwd>/.cache/vita-mockup-3d` (override with `VITA_CACHE_DIR`) under a single shared LRU cap (`VITA_MAX_CACHE_DISK_BYTES`), keeping `node_modules/vita-mockup-3d` small. `@napi-rs/canvas` is declared as an optional peer dependency and loaded dynamically from `NODE_PATH` in Sandbox.
 
 ## 1. Two Interaction Modes With Creators
 
 1. **Clarify 1 round (default):** Use `Ask to clarify` with at most 3-4 focused questions (video goal, visual mood, aspect ratio `9:16` / `4:5` / `1:1` / `16:9`, text/music/voiceover needs), then propose a v2 storyboard and contact sheet before final render.
-2. **Direct build mode:** When the user asks to build directly without questions, pick the closest template from `guide recipes`, adapt copy and brand accents, run `validate --critique`, inspect `contact-sheet`, and render the MP4.
+2. **Direct build mode:** When the user asks to build directly without questions, follow "Make an ad" below.
 
 **Facts, in both modes:** template copy in square brackets (`[...]`) is a placeholder; replace all of it. Every number or claim in an ad (percentages, speed, price, "free", ratings) comes from the user or is visible in the recording. If there is none, write a line without one; never invent it.
+
+## Make an ad
+
+A good ad has many short shots, a new camera angle in each, and motion in every second. Three slow shots of an upright phone are not an ad. Start from a storyboard and make it the app's own.
+
+1. **Watch the recording first.** `inspect` it, then look at its frames with `analyze-ref <recording> --out frames.png`. Write down the seconds at which something happens (a tap, a result, a new screen), where it is, and the app's main colours. Everything below depends on this.
+2. **Pick the storyboard that fits the app**, not the first one:
+
+   | `--blueprint` | Feeling | Use it for |
+   | :--- | :--- | :--- |
+   | `kinetic_launch` (19 s) | Fast, on the beat, many angles | Most apps: habits, social, shopping, delivery, notes |
+   | `fold_reveal` (14 s) | A foldable phone opens on a wide layout | Apps with a tablet or dashboard layout. Needs a landscape recording (about 1.42:1) for the open display |
+   | `guided_tour` (16 s) | One calm camera move without cuts | Finance, health, work: trust before energy |
+
+   ```bash
+   npx vita-mockup-3d compose --blueprint kinetic_launch --theme apple_light --clip recording.mp4 --out scene.v1.json
+   ```
+
+   `--clip` puts the recording on every phone and plays it on from shot to shot. The phone is the newest one, `iphone-18-pro-max`, unless you give `--device`. For a recording made on Android use `galaxy-s26-ultra`.
+3. **Make it the app's own.** Change all of these, or the result looks like a template:
+   - *Colour:* take the background, accent and word cards from the app's own palette.
+   - *Copy:* replace every `[...]`. One idea per shot, two to five words. The hook names the viewer's problem, not the app.
+   - *Recording:* set `startSec` and `endSec` of each `screenSegment` so that the tap or result happens while that shot is on. Never show the same part twice.
+   - *Close-up:* aim `detail` at the place where the action happens. Raise or lower `cameraTarget` and `cameraPosition` together, or use `action` (below), which computes the camera.
+   - *Cards:* cut real pieces of the interface out of the recording and float them over the blurred phone in `cards`, in place of the text card:
+     ```bash
+     npx vita-mockup-3d cutout recording.mp4 --time 3.2 --rect 60,410,960,520 --radius 60 --out card.png
+     ```
+     Show it with an overlay of kind `logo`: `imagePath`, `anchor`, `maxHeightPx` (up to 600), `elevationShadow`, `allowScreenOverlap` and two or three `keyframes` that pop it in with `ease_out_back`. Two or three cards, 0.25 s apart.
+   - *Shots:* drop or reorder shots that have nothing to show. A number card needs a real number; use `counter` for it.
+4. **Sound.** Generate instrumental music at 120 bpm with a lift at the `reveal` or `open` shot, so the cuts fall on the beat; for other tempos stretch the shots to match. Add a short sound for each camera swing, tap and card (`audio.sfx`).
+5. **Check like a viewer.** Render a `contact-sheet` with `--cols 6 --rows 4`. Fix what you see: an empty first frame, two neighbouring frames that look the same, a title touching the phone, cut-off text, the wrong moment of the recording. Then `validate --critique`, render, and look at frames of the finished video.
+
+Shots with `kind: "device"` take their camera from `motion.keyframes`. Useful distances: `cameraPosition` z 0.17 to 0.20 is a close-up, 0.24 the camera side, 0.38 to 0.40 a whole phone. Yaw 170 to 190 shows the back; go through 344 to 360 to spin on to the front.
+
+### Foldable phone
+
+`iphone-duo` opens and shuts with `foldKeyframes` (`0` open, `1` shut). `screenSegment` plays on the inner display and `coverScreenSegment` on the outer one. Give the inner display a landscape recording; a portrait one is cropped to a third of its height. Without a landscape recording, use another phone.
 
 ## 2. Standard 3-Step Workflow
 
@@ -74,6 +112,7 @@ The floor shadow stays on the floor, so it looks detached from a phone that is s
 
 - `shotId` ties an overlay to a shot and shows it for that whole shot. This is the usual choice: one shot, one title.
 - `startSec` and `endSec` are seconds of the finished video, also when `shotId` is given.
+- An overlay that lasts until the video ends stays; others fade out unless `exitAnimation` is `"none"`.
 - A title must not appear before the thing it names. Something at second `r` of the recording is on screen at `shot start + (r - segment startSec) / playbackRate`, so start the title there, or start a new shot at that moment.
 
 ## 3. 3-Step Cache Reuse Rules
@@ -104,7 +143,7 @@ Instead of relying on rigid scene templates, combine these orthogonal primitives
 - **Lighting (`lighting.preset`):** `studio_dark`, `studio_bright`, `dramatic_rim`, `soft_editorial`, `warm_golden`, `dual_color_accent` (plus spherical `lighting.lights[]`, inheritable `scene -> shot -> device`).
 - **Framing (`shot.framing` or `viewport`):** Use `viewport` for exact ratios, or `bottom_peek` / `top_heavy` / `center` (vertical `9:16`) and `left_third` / `right_third` (`16:9`, `1:1`, `4:5`).
 - **Typography (`typographyPreset`):** `editorial_clean`, `minimal_keynote`, `editorial_serif`, `bold_campaign`. Keep `1080x1920` display hooks bold (`140-196px`, tracking `-0.04em`, leading `0.98-1.04`), keep accent colors dark enough for WCAG AA (`>= 4.5:1`) on pastel orbs, and place a matching bottom `edgeScrim` (`opacity: 0.80-0.85`) under macro captions.
-- **Recipes:** `apple_minimal`, `tech_dark`, `warm_lifestyle`, `genz_dynamic`, `fintech_trust`.
+- **Recipes** (three plain shots, for a quick draft only): `apple_minimal`, `tech_dark`, `warm_lifestyle`, `genz_dynamic`, `fintech_trust`.
 
 ## 6. Visual Self-Correction & Reference Verification Loop (`v2.3.0`)
 
@@ -126,9 +165,9 @@ Never evaluate a render by staring at a single isolated contact sheet when match
    ```bash
    npx vita-mockup-3d compare ./reference.mp4 ./out.mp4 --out ./compare.png --diff-mask
    ```
-5. **Compose across orthogonal axes (`compose`):** Generate clean starting scenes from any `Theme x Blueprint x AspectRatio` (`9:16`, `4:5`, `1:1`, `16:9`), where UI scales automatically by short edge `min(w, h) / 1080`:
+5. **Other themes and formats (`compose`):** Every storyboard comes in 5 themes and 4 formats (`9:16`, `4:5`, `1:1`, `16:9`); text scales with the short edge, `min(w, h) / 1080`:
    ```bash
-   npx vita-mockup-3d compose --theme midnight_dark --blueprint launch_multi_act --aspect 16:9 --out ./scene.v1.json
+   npx vita-mockup-3d compose --theme midnight_dark --blueprint guided_tour --aspect 16:9 --out ./scene.v1.json
    ```
 
 ## 7. Built-In Regression Benchmarks
@@ -144,6 +183,8 @@ npx vita-mockup-3d bench --v2 --duration 8
 ```
 
 ## 8. Version 1.0 Template: One Device, Several Beats
+
+Only to keep old scenes working. New ads use version 2.0.
 
 ```json
 {

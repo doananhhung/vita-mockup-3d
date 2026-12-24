@@ -7,7 +7,7 @@
    - Phong cách hình ảnh (tối giản sáng, công nghệ nền tối, ấm áp, năng động, tài chính tin cậy).
    - Tỷ lệ xuất (9:16 TikTok/Reels/Shorts, 4:5 Feed, 1:1, 16:9).
    - Nhu cầu chữ quảng cáo, nhạc nền và giọng đọc.
-2. **Chế độ tự làm thẳng:** Khi người dùng nói rõ "làm luôn đừng hỏi lại" hoặc đã ghi đủ thông tin, chọn ngay một công thức trong `guide recipes`, tự điền đề xuất hợp lý và tiến hành dựng.
+2. **Chế độ tự làm thẳng:** Khi người dùng nói rõ "làm luôn đừng hỏi lại" hoặc đã ghi đủ thông tin, chọn một kịch bản theo mục "Make an ad" trong `AGENT_GUIDE.md` (hoặc `guide recipes`), chỉnh theo đúng ứng dụng rồi dựng.
 
 **Số liệu và lời khẳng định (cả hai chế độ):** câu chữ trong ngoặc vuông `[...]` ở mọi mẫu là chỗ trống, phải thay hết trước khi render. Mọi con số và lời khẳng định (tỷ lệ, tốc độ, giá, "miễn phí", đánh giá) chỉ được lấy từ người dùng hoặc từ những gì nhìn thấy trong bản quay. Không có thì viết câu không có số, không tự nghĩ ra.
 

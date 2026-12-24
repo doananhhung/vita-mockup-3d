@@ -9,12 +9,12 @@ Do not grep `dist/scene/schema.d.ts` or write manual `ffmpeg`/`PIL` frame-inspec
 | Step | Command | Purpose |
 | :--- | :--- | :--- |
 | 1. Setup & Schema | `npx vita-mockup-3d preflight` / `npx vita-mockup-3d schema` | Verify runtime and print the compact JSON schema (`< 80` lines) |
-| 2. Reference / Start | `npx vita-mockup-3d analyze-ref ref.mp4 --out ref.png` or `compose --theme midnight_dark --blueprint launch_multi_act --aspect 9:16 --out scene.v1.json` | Dissect a reference video or scaffold a `Theme x Blueprint` scene |
+| 2. Reference / Start | `npx vita-mockup-3d analyze-ref ref.mp4 --out ref.png` or `compose --theme midnight_dark --blueprint kinetic_launch --aspect 9:16 --out scene.v1.json` | Dissect a reference video or scaffold a `Theme x Blueprint` scene |
 | 3. Check & Inspect | `npx vita-mockup-3d validate scene.v1.json --critique` & `probe --scene scene.v1.json --time 2.5 --out probe.png` | Catch overlaps/contrast (`0` errors) and inspect 1 Full HD frame with `0.1-0.9` coordinate grid (`< 1s`) |
 | 4. Sheet & Render | `npx vita-mockup-3d contact-sheet --scene scene.v1.json --out sheet.png` then `render --scene scene.v1.json --out final.mp4` | `render` auto-runs `critique` before encoding (`--skip-critique` to override) |
 | 5. Before/After QA | `npx vita-mockup-3d diff-scene v1.json v2.json` & `compare a.mp4 b.mp4 --out cmp.png --diff-mask` | Verify targeted edits side-by-side with SSIM and pixel diff heatmap |
 
-## Core 3-Step Architecture (`v2.3.1`)
+## Core 3-Step Architecture
 
 `vita-mockup-3d` separates rendering into three cache-aware steps so screen swaps, background tweaks, copy edits, transitions, and music changes never re-render 3D geometry unnecessarily:
 
@@ -47,7 +47,7 @@ Restricted sandboxes (`EALLOWREMOTE`): install a package file that you were give
 npm install --no-audit --no-fund ./vita-mockup-3d-*.tgz
 ```
 
-This text describes the package it comes with. Older releases, 2.3.1 included, have fewer devices and do not know `action`, `fit` or `--overwrite`.
+This text describes the package it comes with. Older releases have fewer devices and do not know `action`, `cutout` or `foldKeyframes`.
 
 ## CLI Quick Start
 
@@ -80,7 +80,7 @@ npx vita-mockup-3d analyze-ref ./reference.mp4 --out ./ref-storyboard.png
 npx vita-mockup-3d probe --scene ./scene.v2.json --time 10.6 --out ./probe.png
 npx vita-mockup-3d diff-scene ./scene.v1.json ./scene.v2.json
 npx vita-mockup-3d compare ./v1.mp4 ./v2.mp4 --out ./compare.png --diff-mask
-npx vita-mockup-3d compose --theme midnight_dark --blueprint launch_multi_act --aspect 9:16 --out ./scene.v1.json
+npx vita-mockup-3d compose --theme midnight_dark --blueprint kinetic_launch --aspect 9:16 --out ./scene.v1.json
 
 # 9. Run standardized benchmarks (v1 GS-1 or v2 3-shot commercial)
 npx vita-mockup-3d bench --duration 5 --aniso-ab
