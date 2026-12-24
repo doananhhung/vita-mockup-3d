@@ -1,6 +1,7 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { promisify } from "node:util";
 import { z } from "zod";
+import type { ClipTimeline } from "./clip.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -15,6 +16,10 @@ const ffprobeStreamSchema = z.object({
   pix_fmt: z.string().optional(),
   sample_rate: z.string().optional(),
   channels: z.number().int().optional(),
+  sample_aspect_ratio: z.string().optional(),
+  time_base: z.string().optional(),
+  tags: z.object({ rotate: z.string().optional() }).optional(),
+  side_data_list: z.array(z.object({ rotation: z.number().optional() })).optional(),
 });
 
 const ffprobeOutputSchema = z.object({
@@ -24,6 +29,7 @@ const ffprobeOutputSchema = z.object({
       duration: z.string().optional(),
       format_name: z.string().optional(),
       size: z.string().optional(),
+      start_time: z.string().optional(),
     })
     .optional(),
 });
@@ -40,6 +46,13 @@ export interface MediaInfo {
   isVfr: boolean;
   hasAudio: boolean;
   audioCodec?: string;
+  /** Display rotation from the container metadata, in degrees: 0, 90, 180 or 270 for phone recordings. */
+  rotationDeg: number;
+  /** Width/height of one stored pixel (1 when unknown). */
+  sampleAspectRatio: number;
+  /** Size as shown by a player: rotated, with non-square pixels resolved. */
+  displayWidth: number;
+  displayHeight: number;
 }
 
 function parseRationalFps(raw: string | undefined): number {
@@ -54,25 +67,15 @@ function parseRationalFps(raw: string | undefined): number {
   return Number.isFinite(v) ? v : 0;
 }
 
-/**
- * Inspects a video or image file via `ffprobe` to detect resolution, duration, VFR, and audio.
- */
-export async function inspectMedia(filePath: string): Promise<MediaInfo> {
-  const { stdout } = await execFileAsync(
-    "ffprobe",
-    [
-      "-v",
-      "error",
-      "-print_format",
-      "json",
-      "-show_streams",
-      "-show_format",
-      filePath,
-    ],
-    { maxBuffer: 4 * 1024 * 1024 },
-  );
+async function ffprobe(args: string[]): Promise<unknown> {
+  const { stdout } = await execFileAsync("ffprobe", ["-v", "error", "-print_format", "json", ...args], {
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  return JSON.parse(stdout) as unknown;
+}
 
-  const parsed = ffprobeOutputSchema.parse(JSON.parse(stdout));
+async function probeStreams(filePath: string) {
+  const parsed = ffprobeOutputSchema.parse(await ffprobe(["-show_streams", "-show_format", filePath]));
   const video = parsed.streams.find((s) => s.codec_type === "video");
   if (!video || !video.width || !video.height) {
     throw new Error(`No valid video/image stream found in ${filePath}`);
@@ -83,6 +86,15 @@ export async function inspectMedia(filePath: string): Promise<MediaInfo> {
   const avgFps = parseRationalFps(video.avg_frame_rate);
   const isVfr = rFps > 0 && avgFps > 0 && Math.abs(rFps - avgFps) / Math.max(rFps, avgFps) > 0.02;
   const durationSec = Number(video.duration ?? parsed.format?.duration ?? "0") || 0;
+
+  const [sarNum, sarDen] = (video.sample_aspect_ratio ?? "").split(":").map(Number);
+  const sampleAspectRatio = sarNum && sarDen ? sarNum / sarDen : 1;
+  const rotation =
+    video.side_data_list?.find((data) => data.rotation !== undefined)?.rotation ??
+    Number(video.tags?.rotate ?? 0);
+  const rotationDeg = ((Math.round(rotation) % 360) + 360) % 360;
+  const sideways = rotationDeg === 90 || rotationDeg === 270;
+  const squareWidth = video.width * sampleAspectRatio;
 
   const info: MediaInfo = {
     path: filePath,
@@ -95,11 +107,101 @@ export async function inspectMedia(filePath: string): Promise<MediaInfo> {
     avgFrameRate: avgFps,
     isVfr,
     hasAudio: Boolean(audio),
+    rotationDeg,
+    sampleAspectRatio,
+    displayWidth: sideways ? video.height : squareWidth,
+    displayHeight: sideways ? squareWidth : video.height,
   };
   if (audio?.codec_name) {
     info.audioCodec = audio.codec_name;
   }
-  return info;
+  return { info, video, audio, format: parsed.format };
+}
+
+/**
+ * Inspects a video or image file via `ffprobe` to detect resolution, duration, VFR, and audio.
+ */
+export async function inspectMedia(filePath: string): Promise<MediaInfo> {
+  return (await probeStreams(filePath)).info;
+}
+
+export interface ClipProbe {
+  info: MediaInfo;
+  timeline: ClipTimeline;
+  /** First video frame relative to the container start, which is where FFmpeg's audio time starts. */
+  videoStartSec: number;
+  audio: { sampleRate: number; channels: number } | null;
+}
+
+interface FrameStamp {
+  pts: number;
+  duration: number;
+}
+
+const stampsSchema = z.array(
+  z.object({
+    pts: z.coerce.number().optional(),
+    best_effort_timestamp: z.coerce.number().optional(),
+    duration: z.coerce.number().optional(),
+    pkt_duration: z.coerce.number().optional(),
+    flags: z.string().optional(),
+  }),
+);
+
+/**
+ * Timestamps of every frame FFmpeg will output, in stream time-base ticks. Packets are read without
+ * decoding; containers that leave packet timestamps out are decoded instead.
+ */
+async function readFrameStamps(filePath: string): Promise<FrameStamp[]> {
+  const select = ["-select_streams", "v:0", "-show_entries"];
+  const fromPackets = (await ffprobe([...select, "packet=pts,duration,flags", filePath])) as { packets?: unknown };
+  // "D" marks packets the decoder drops, such as the ones an MP4 edit list cuts off.
+  const packets = stampsSchema.parse(fromPackets.packets ?? []).filter((p) => !p.flags?.includes("D"));
+  if (packets.every((p) => p.pts !== undefined)) {
+    return packets.map((p) => ({ pts: p.pts!, duration: p.duration ?? 0 })).sort((a, b) => a.pts - b.pts);
+  }
+  const entries = "frame=best_effort_timestamp,duration,pkt_duration";
+  const fromFrames = (await ffprobe([...select, entries, filePath])) as { frames?: unknown };
+  return stampsSchema.parse(fromFrames.frames ?? []).map((f) => ({
+    pts: f.best_effort_timestamp ?? f.pts ?? Number.NaN,
+    duration: f.duration ?? f.pkt_duration ?? 0,
+  }));
+}
+
+/** Everything the renderer needs to know about a screen recording. */
+export async function probeClip(filePath: string): Promise<ClipProbe> {
+  const { info, video, audio, format } = await probeStreams(filePath);
+  if (info.rotationDeg % 90 !== 0) {
+    throw new Error(
+      `screenClip.path: "${filePath}" has a display rotation of ${info.rotationDeg} degrees; re-encode it at 0, 90, 180 or 270.`,
+    );
+  }
+  const stamps = await readFrameStamps(filePath);
+  const [num, den] = (video.time_base ?? "").split("/").map(Number);
+  if (!num || !den || stamps.length === 0 || stamps.some((s) => !Number.isFinite(s.pts))) {
+    throw new Error(`screenClip.path: "${filePath}" has no readable frame timestamps; re-encode it to MP4.`);
+  }
+  const tick = num / den;
+  const firstPts = stamps[0]!.pts;
+  const frameTimesSec = stamps.map((s) => (s.pts - firstPts) * tick);
+  const imageContainer = /(^|,)(image2|\w+_pipe)(,|$)/.test(format?.format_name ?? "");
+  const still = imageContainer && stamps.length === 1;
+  // The last frame stays up for its own duration; without one, for a typical interval.
+  const gaps = frameTimesSec.slice(1).map((time, i) => time - frameTimesSec[i]!).sort((a, b) => a - b);
+  const lastDuration =
+    stamps[stamps.length - 1]!.duration * tick ||
+    gaps[gaps.length >> 1] ||
+    (info.avgFrameRate > 0 ? 1 / info.avgFrameRate : 0.04);
+
+  return {
+    info,
+    timeline: { frameTimesSec, endSec: frameTimesSec[frameTimesSec.length - 1]! + lastDuration, still },
+    videoStartSec: firstPts * tick - (Number(format?.start_time ?? 0) || 0),
+    audio:
+      audio && Number(audio.sample_rate) > 0
+        ? { sampleRate: Number(audio.sample_rate), channels: audio.channels ?? 2 }
+        : null,
+  };
 }
 
 export async function checkBinaryVersion(binary: string, flag = "-version"): Promise<string | null> {
@@ -120,19 +222,16 @@ export interface DecodedFrameStream {
 }
 
 /**
- * Opens an FFmpeg decode pipe normalizing VFR -> CFR locked to true PTS (`fps=targetFps`)
- * and outputting tightly packed RGB24 frames without creating temporary PNGs on disk.
+ * Opens an FFmpeg decode pipe that passes source frames through one by one (no frame-rate
+ * conversion) and outputs tightly packed RGB24 frames without temporary files.
  */
 export function openScreenDecodePipe(
   clipPath: string,
-  targetFps: number,
+  filters: string[],
   targetWidth: number,
   targetHeight: number,
 ): DecodedFrameStream {
   const frameBytes = targetWidth * targetHeight * 3;
-  // Filter normalizes VFR -> CFR using real timestamps (`fps=`) and scales to exact screen buffer.
-  // accurate_rnd and full_chroma_int keep flat colours within one level through the YUV to RGB step.
-  const vf = `fps=${targetFps},scale=${targetWidth}:${targetHeight}:flags=lanczos+accurate_rnd+full_chroma_int,format=rgb24`;
   const proc = spawn(
     "ffmpeg",
     [
@@ -140,10 +239,12 @@ export function openScreenDecodePipe(
       "error",
       "-i",
       clipPath,
+      "-map",
+      "0:v:0",
       "-vf",
-      vf,
+      filters.join(","),
       "-fps_mode",
-      "cfr",
+      "passthrough",
       "-f",
       "rawvideo",
       "-pix_fmt",
@@ -263,6 +364,52 @@ export function openScreenDecodePipe(
         });
       });
     },
+  };
+}
+
+export interface SourceFrameReader {
+  /** Frame `sourceIndex`; calls must not go backwards and must use one of the requested indices. */
+  frame(sourceIndex: number): Promise<Buffer>;
+  close(): Promise<void>;
+}
+
+/**
+ * Decodes the requested source frames (ascending, unique). A short list is selected exactly; a long
+ * one decodes the whole span and skips in between.
+ */
+export function openSourceFrameReader(
+  clipPath: string,
+  indices: number[],
+  filters: string[],
+  width: number,
+  height: number,
+): SourceFrameReader {
+  const first = indices[0]!;
+  const last = indices[indices.length - 1]!;
+  const exact = indices.length <= 64;
+  const select = exact
+    ? indices.map((n) => `eq(n,${n})`).join("+")
+    : `between(n,${first},${last})`;
+  const pipe = openScreenDecodePipe(clipPath, [`select='${select}'`, ...filters], width, height);
+  let read = 0;
+  let index = -1;
+  let current: Buffer | null = null;
+
+  return {
+    async frame(sourceIndex: number): Promise<Buffer> {
+      while (index < sourceIndex) {
+        current = await pipe.nextFrame();
+        if (!current) {
+          throw new Error(
+            `screenClip: "${clipPath}" decoded fewer frames than its timestamps list (stopped before frame ${sourceIndex}). ` +
+              "The file may be damaged; re-record or re-encode it.",
+          );
+        }
+        index = exact ? indices[read++]! : first + read++;
+      }
+      return current!;
+    },
+    close: () => pipe.close(),
   };
 }
 

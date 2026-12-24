@@ -130,7 +130,27 @@ export const sceneConfigSchema = strictObject({
   screenClip: strictObject({
     path: z.string().min(1),
     keepAudio: z.boolean().default(true),
-  }).optional(),
+    /** `contain` shows the whole clip and pads; `cover` fills the screen and crops centrally. */
+    fit: z.enum(["contain", "cover"]).default("contain"),
+    padRgb: rgbTupleSchema.default([0, 0, 0]),
+    /** Source range to use; `sourceEndSec` is exclusive and defaults to the end of the clip. */
+    sourceStartSec: z.number().finite().min(0).default(0),
+    sourceEndSec: z.number().finite().positive().optional(),
+    /** Output time at which the range starts; its first frame is held before that. */
+    playAtSec: z.number().finite().min(0).default(0),
+    /** When the range ends before the video: hold its last frame (with a warning) or fail. */
+    endBehavior: z.enum(["hold", "error"]).default("hold"),
+  })
+    .superRefine((clip, context) => {
+      if (clip.sourceEndSec !== undefined && clip.sourceEndSec <= clip.sourceStartSec) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["sourceEndSec"],
+          message: `sourceEndSec (${clip.sourceEndSec}) must be greater than sourceStartSec (${clip.sourceStartSec}).`,
+        });
+      }
+    })
+    .optional(),
 });
 
 export type SceneConfig = z.infer<typeof sceneConfigSchema>;

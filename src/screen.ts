@@ -1,0 +1,62 @@
+/** Prepares a scene's screen recording once, so every render path maps it the same way. */
+import {
+  fitClip,
+  isVariableFrameRate,
+  planClip,
+  screenFilters,
+  screenTextureSize,
+  type ClipPlan,
+  type ScreenFit,
+} from "./clip.js";
+import type { RuntimeConfig } from "./config.js";
+import { openSourceFrameReader, probeClip, type ClipProbe, type SourceFrameReader } from "./media.js";
+import type { DeviceMeta, SceneConfig } from "./schema.js";
+
+const DEFAULT_SCREEN_ASPECT = 9 / 19.5;
+
+export interface PreparedClip extends ClipPlan {
+  probe: ClipProbe;
+  fit: ScreenFit;
+  /** Decodes the source frames needed by these output frames (any order, repeats allowed). */
+  openReader(outputFrames: number[]): SourceFrameReader;
+}
+
+export async function prepareScreenClip(
+  scene: SceneConfig,
+  meta: DeviceMeta,
+  runtime: RuntimeConfig,
+  totalFrames: number,
+): Promise<PreparedClip | null> {
+  const clip = scene.screenClip;
+  if (!clip) return null;
+  const probe = await probeClip(clip.path);
+  const { info, timeline } = probe;
+  const aspect = meta.screens[0]?.aspectRatio ?? DEFAULT_SCREEN_ASPECT;
+  const source = { width: info.displayWidth, height: info.displayHeight };
+  const texture = screenTextureSize(aspect, runtime.maxScreenWidth, source.width);
+  const fit = fitClip(source, aspect, texture, clip.fit);
+  const plan = planClip({ options: clip, timeline, fit, outputFps: scene.fps, totalFrames });
+  if (!timeline.still && (info.isVfr || isVariableFrameRate(timeline.frameTimesSec))) {
+    plan.warnings.push({
+      code: "CLIP_VFR",
+      message:
+        `Input clip is VFR (r=${info.rFrameRate.toFixed(2)}, avg=${info.avgFrameRate.toFixed(2)}); ` +
+        `each ${scene.fps} fps output frame shows the source frame on screen at that time.`,
+    });
+  }
+  return {
+    ...plan,
+    probe,
+    fit,
+    openReader(outputFrames) {
+      const indices = [...new Set(outputFrames.map((i) => plan.frames[i]!.sourceIndex))].sort((a, b) => a - b);
+      return openSourceFrameReader(
+        clip.path,
+        indices,
+        screenFilters(fit, clip.padRgb),
+        texture.width,
+        texture.height,
+      );
+    },
+  };
+}

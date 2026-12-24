@@ -10,16 +10,16 @@ import {
   type CachedPass1Frame,
 } from "./cache.js";
 import { resolveRuntimeConfig, type RuntimeConfig } from "./config.js";
+import type { RenderWarning } from "./clip.js";
 import {
   checkBinaryVersion,
   encodeRgbaToPng,
-  inspectMedia,
-  openScreenDecodePipe,
   openVideoEncodePipe,
-  type DecodedFrameStream,
   type MediaInfo,
+  type SourceFrameReader,
   type VideoEncoderPipe,
 } from "./media.js";
+import { prepareScreenClip } from "./screen.js";
 import {
   DEFAULT_DEVICE_ID,
   deviceMetaSchema,
@@ -473,6 +473,8 @@ export interface RenderPreviewResult {
   pass2Ms: number;
   screenProjectedWidthPx: number;
   warnings: string[];
+  /** The same warnings with a stable `code`. */
+  warningDetails: RenderWarning[];
 }
 
 /**
@@ -490,8 +492,9 @@ export async function renderPreview(options: RenderPreviewOptions): Promise<Rend
       ? Math.max(0, Math.min(totalFrames - 1, Math.round(options.frameIndex)))
       : Math.round(Math.max(0, Math.min(1, options.progress ?? 0.5)) * (totalFrames - 1));
 
+  const clip = await prepareScreenClip(scene, meta, runtime, totalFrames);
+  const warningDetails: RenderWarning[] = [...(clip?.warnings ?? [])];
   const session = new wasm.MockupSession(glbBytes, hdrBytes);
-  const warnings: string[] = [];
 
   try {
     const t0 = performance.now();
@@ -517,40 +520,23 @@ export async function renderPreview(options: RenderPreviewOptions): Promise<Rend
     };
     const screenWidthPx = parsedMeta.screens[0]?.projected_width_px ?? 0;
     if (screenWidthPx > 0 && screenWidthPx < runtime.minScreenPx) {
-      warnings.push(
-        `Projected screen width (${Math.round(screenWidthPx)}px) is below minScreenPx (${runtime.minScreenPx}px); UI text may look small.`,
-      );
+      warningDetails.push({
+        code: "SCREEN_SMALL",
+        message: `Projected screen width (${Math.round(screenWidthPx)}px) is below minScreenPx (${runtime.minScreenPx}px); UI text may look small.`,
+      });
     }
 
     let screenRgb: Uint8Array | undefined;
-    let screenW = 0;
-    let screenH = 0;
-    if (scene.screenClip) {
-      const targetScreenW = Math.min(runtime.maxScreenWidth, meta.screens[0]?.recommendedResolutionPx[0] ?? 540);
-      const aspect = meta.screens[0]?.aspectRatio ?? 9 / 19.5;
-      const targetScreenH = Math.max(2, Math.round(targetScreenW / aspect) & ~1);
-      const decoder = openScreenDecodePipe(
-        scene.screenClip.path,
-        scene.fps,
-        targetScreenW,
-        targetScreenH,
-      );
+    if (clip) {
+      const reader = clip.openReader([frameIndex]);
       try {
-        let last: Buffer | null = null;
-        for (let i = 0; i <= frameIndex; i++) {
-          const f = await decoder.nextFrame();
-          if (!f) break;
-          last = f;
-        }
-        if (last) {
-          screenRgb = last;
-          screenW = targetScreenW;
-          screenH = targetScreenH;
-        }
+        screenRgb = await reader.frame(clip.frames[frameIndex]!.sourceIndex);
       } finally {
-        await decoder.close();
+        await reader.close();
       }
     }
+    const screenW = clip?.fit.texture.width ?? 0;
+    const screenH = clip?.fit.texture.height ?? 0;
 
     const t1 = performance.now();
     const bg = options.transparent !== false ? { type: "transparent" } : toRustBackground(scene.background);
@@ -581,7 +567,8 @@ export async function renderPreview(options: RenderPreviewOptions): Promise<Rend
       pass1Ms,
       pass2Ms,
       screenProjectedWidthPx: screenWidthPx,
-      warnings,
+      warnings: warningDetails.map((w) => w.message),
+      warningDetails,
     };
   } finally {
     session.free();
@@ -613,6 +600,8 @@ export interface RenderContactSheetResult {
   sampledFrameIndices: number[];
   elapsedMs: number;
   warnings: string[];
+  /** The same warnings with a stable `code`. */
+  warningDetails: RenderWarning[];
 }
 
 /**
@@ -647,36 +636,22 @@ export async function renderContactSheet(
 
   const wasm = loadWasmBindings();
   const { glbBytes, hdrBytes, meta } = await loadDeviceAssets(cellScene);
+  const clip = await prepareScreenClip(cellScene, meta, runtime, totalFrames);
+  const warningDetails: RenderWarning[] = [...(clip?.warnings ?? [])];
   const session = new wasm.MockupSession(glbBytes, hdrBytes);
-  const warnings: string[] = [];
 
   // Pre-decode screen frames only for the sampled indices in one sequential FFmpeg pass.
   const screenFrames = new Map<number, Buffer>();
-  let screenW = 0;
-  let screenH = 0;
-  if (cellScene.screenClip) {
-    const screenAspect = meta.screens[0]?.aspectRatio ?? 9 / 19.5;
-    screenW = Math.min(540, Math.max(240, cellWidth)) & ~1;
-    screenH = Math.max(2, Math.round(screenW / screenAspect) & ~1);
-    const wanted = new Set(sampledFrameIndices);
-    const maxWanted = Math.max(...sampledFrameIndices);
-    const decoder = openScreenDecodePipe(
-      cellScene.screenClip.path,
-      cellScene.fps,
-      screenW,
-      screenH,
-    );
+  const screenW = clip?.fit.texture.width ?? 0;
+  const screenH = clip?.fit.texture.height ?? 0;
+  if (clip) {
+    const reader = clip.openReader(sampledFrameIndices);
     try {
-      let last: Buffer | null = null;
-      for (let f = 0; f <= maxWanted; f++) {
-        const buf = await decoder.nextFrame();
-        if (buf) last = buf;
-        if (wanted.has(f) && last) {
-          screenFrames.set(f, Buffer.from(last));
-        }
+      for (const frameIndex of sampledFrameIndices) {
+        screenFrames.set(frameIndex, await reader.frame(clip.frames[frameIndex]!.sourceIndex));
       }
     } finally {
-      await decoder.close();
+      await reader.close();
     }
   }
 
@@ -748,7 +723,8 @@ export async function renderContactSheet(
     cellHeight,
     sampledFrameIndices,
     elapsedMs: performance.now() - t0,
-    warnings,
+    warnings: warningDetails.map((w) => w.message),
+    warningDetails,
   };
 }
 
@@ -774,6 +750,8 @@ export interface RenderVideoResult {
   pass2AndEncodeMs: number;
   inputMediaInfo?: MediaInfo;
   warnings: string[];
+  /** The same warnings with a stable `code`. */
+  warningDetails: RenderWarning[];
 }
 
 /**
@@ -807,7 +785,7 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
   });
 
   const totalFrames = Math.max(1, Math.round(scene.durationSec * scene.fps));
-  const warnings: string[] = [];
+  const clip = await prepareScreenClip(scene, meta, runtime, totalFrames);
 
   // Phase A: Probe cache for missing Pass 1 frames and render missing ones in parallel worker_threads.
   const tPass1Start = performance.now();
@@ -882,29 +860,8 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
 
   await mkdir(path.dirname(path.resolve(options.outputPath)), { recursive: true });
 
-  // Phase B: Open FFmpeg Double-Pipe (PTS-locked VFR->CFR screen decode + H.264/AAC encode).
-  let inputMediaInfo: MediaInfo | undefined;
-  let decoder: DecodedFrameStream | null = null;
-  let screenDecodeW = 0;
-  let screenDecodeH = 0;
-
-  if (scene.screenClip) {
-    inputMediaInfo = await inspectMedia(scene.screenClip.path);
-    if (inputMediaInfo.isVfr) {
-      warnings.push(
-        `Input clip is VFR (r=${inputMediaInfo.rFrameRate.toFixed(2)}, avg=${inputMediaInfo.avgFrameRate.toFixed(2)}); normalized to ${scene.fps} fps CFR via true PTS.`,
-      );
-    }
-    const aspect = meta.screens[0]?.aspectRatio ?? 9 / 19.5;
-    screenDecodeW = Math.min(runtime.maxScreenWidth, Math.max(360, inputMediaInfo.width)) & ~1;
-    screenDecodeH = Math.max(2, Math.round(screenDecodeW / aspect) & ~1);
-    decoder = openScreenDecodePipe(
-      scene.screenClip.path,
-      scene.fps,
-      screenDecodeW,
-      screenDecodeH,
-    );
-  }
+  // Phase B: Open FFmpeg Double-Pipe (timestamp-mapped screen decode + H.264/AAC encode).
+  await mkdir(path.dirname(path.resolve(options.outputPath)), { recursive: true });
 
   const encodeOpts: Parameters<typeof openVideoEncodePipe>[0] = {
     outputPath: options.outputPath,
@@ -914,7 +871,7 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
     crf: runtime.videoCrf,
     preset: runtime.videoPreset,
   };
-  if (scene.screenClip?.keepAudio && inputMediaInfo?.hasAudio) {
+  if (scene.screenClip?.keepAudio && clip?.probe.audio) {
     encodeOpts.audioSourcePath = scene.screenClip.path;
   }
   let encoder: VideoEncoderPipe | null = null;
@@ -927,11 +884,14 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
   });
 
   let pass2AndEncodeMs = 0;
-  let lastScreenFrame: Buffer | undefined;
+  const screenDecodeW = clip?.fit.texture.width ?? 0;
+  const screenDecodeH = clip?.fit.texture.height ?? 0;
+  let reader: SourceFrameReader | null = null;
 
   let body: CachedPass1Frame | undefined;
   try {
     encoder = openVideoEncodePipe(encodeOpts);
+    if (clip) reader = clip.openReader(clip.frames.map((_, i) => i));
     for (let i = 0; i < totalFrames; i++) {
       const tRead = performance.now();
       const index = bodyIndices[i]!;
@@ -944,19 +904,14 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
       pass1Ms += performance.now() - tRead;
 
       const tP2 = performance.now();
-      if (decoder) {
-        const next = await decoder.nextFrame();
-        if (next) {
-          lastScreenFrame = next;
-        }
-      }
+      const screenFrame = clip ? await reader!.frame(clip.frames[i]!.sourceIndex) : undefined;
 
       const rgb24 = wasm.composite_pass2_frame(
         body.metaJson,
         body.bodyRgba,
         body.screenAlpha,
         body.glassSpec,
-        lastScreenFrame,
+        screenFrame,
         screenDecodeW,
         screenDecodeH,
         pass2ParamsJson,
@@ -971,7 +926,7 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
   } finally {
     // After a successful finish() FFmpeg has already exited and abort() does nothing.
     await encoder?.abort();
-    await decoder?.close();
+    await reader?.close();
   }
 
   const result: RenderVideoResult = {
@@ -986,10 +941,11 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
     totalWallMs: performance.now() - wallStart,
     pass1Ms,
     pass2AndEncodeMs,
-    warnings,
+    warnings: clip?.warnings.map((w) => w.message) ?? [],
+    warningDetails: clip?.warnings ?? [],
   };
-  if (inputMediaInfo) {
-    result.inputMediaInfo = inputMediaInfo;
+  if (clip) {
+    result.inputMediaInfo = clip.probe.info;
   }
   return result;
 }

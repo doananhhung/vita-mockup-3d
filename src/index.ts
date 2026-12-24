@@ -12,6 +12,23 @@ export {
 } from "./schema.js";
 export { inspectMedia, type MediaInfo } from "./media.js";
 export {
+  fitClip,
+  mapOutputFrame,
+  resolveClipRange,
+  screenTextureSize,
+  sourceIndexAt,
+  type ClipFitMode,
+  type ClipFrameChoice,
+  type ClipRange,
+  type ClipRangeOptions,
+  type ClipTimeline,
+  type Rect,
+  type RenderWarning,
+  type RenderWarningCode,
+  type ScreenFit,
+  type Size,
+} from "./clip.js";
+export {
   computePass1CacheKey,
   Pass1Cache,
   type CachedPass1Frame,
