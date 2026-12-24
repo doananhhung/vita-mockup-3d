@@ -1,4 +1,4 @@
-# AGENT_GUIDE.md: Operating `vita-mockup-3d` v2.3.1 in Vita Dream Sandbox
+# AGENT_GUIDE.md: Operating `vita-mockup-3d` v2.3.2 in Vita Dream Sandbox
 
 Follow this playbook when building 3D device mockup commercials in a CPU-only sandbox (Node 20+, FFmpeg 5.1+, preinstalled `@napi-rs/canvas` via `NODE_PATH`, no GPU). Never patch files inside `node_modules/vita-mockup-3d`.
 
@@ -6,7 +6,7 @@ Follow this playbook when building 3D device mockup commercials in a CPU-only sa
 
 1. **Install locally (`EALLOWREMOTE` safe):**
    ```bash
-   curl -fsSL -o vita-mockup-3d.tgz https://github.com/doananhhung/vita-mockup-3d/releases/download/v2.3.1/vita-mockup-3d-2.3.1.tgz
+   curl -fsSL -o vita-mockup-3d.tgz https://github.com/doananhhung/vita-mockup-3d/releases/download/v2.3.2/vita-mockup-3d-2.3.2.tgz
    npm install --no-audit --no-fund ./vita-mockup-3d.tgz
    rm -f ./vita-mockup-3d.tgz
    ```

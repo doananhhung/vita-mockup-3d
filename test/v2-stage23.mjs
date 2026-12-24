@@ -15,11 +15,13 @@ import {
   deviceMetaSchema,
   diffScenes,
   getCompactSchemaReference,
+  inspectMedia,
   listPacingBlueprints,
   listThemePresets,
   measureOverlayRectsAtTime,
   normalizeScene,
   probeSceneFrame,
+  renderVideo,
   resolveFocusZoomTarget,
   resolveFramingOffset,
   resolveFramingViewport,
@@ -218,21 +220,31 @@ async function testVisualToolsEndToEnd() {
 }
 
 async function testV231RegressionFixes() {
-  // 1. FFmpeg 7.1 xfade fix: explicit fps=<fps> after every trim, concat, and xfade
-  const transTimeline = normalizeScene({
+  // 1. FFmpeg 7.1 xfade fix: setpts=PTS-STARTPTS before settb=1/<fps>,fps=<fps> and ZERO settb=AVTB
+  const transScene = {
     schemaVersion: "2.0",
+    resolution: { width: 240, height: 426 },
     fps: 30,
     shots: [
-      { id: "s1", kind: "graphic", durationSec: 1.0 },
-      { id: "s2", kind: "graphic", durationSec: 1.0, transitionIn: { type: "cut" } },
-      { id: "s3", kind: "graphic", durationSec: 1.0, transitionIn: { type: "crossfade", durationSec: 0.3 } },
+      { id: "s1", kind: "graphic", durationSec: 1.0, background: { type: "solid", rgb: [16, 24, 42] } },
+      { id: "s2", kind: "graphic", durationSec: 1.0, transitionIn: { type: "cut" }, background: { type: "solid", rgb: [244, 248, 255] } },
+      { id: "s3", kind: "graphic", durationSec: 1.0, transitionIn: { type: "crossfade", durationSec: 0.3 }, background: { type: "solid", rgb: [20, 120, 68] } },
+      { id: "s4", kind: "graphic", durationSec: 1.0, transitionIn: { type: "slide_up", durationSec: 0.3 }, background: { type: "solid", rgb: [12, 16, 26] } },
     ],
-  });
+    overlays: [{ id: "ov1", kind: "headline", slot: "center", shotId: "s3", text: "Xfade OK", colorRgb: [255, 255, 255] }],
+  };
+  const transTimeline = normalizeScene(transScene);
   const trans = buildShotTransitionFilter(transTimeline, "[0:v]");
   assert.equal(trans.hasCrossfade, true);
   for (const part of trans.filterParts.slice(1)) {
-    assert.ok(part.includes(",fps=30,"), `Missing explicit fps=30 in FFmpeg 7.1 filter segment: ${part}`);
+    assert.ok(part.includes("settb=1/30,fps=30"), `Missing settb=1/30,fps=30 in FFmpeg 7.1 filter: ${part}`);
+    assert.equal(part.includes("settb=AVTB"), false, `Legacy settb=AVTB must not remain in filter: ${part}`);
   }
+  const transOut = path.join(OUT_DIR, "xfade-chain.mp4");
+  await renderVideo({ scene: transScene, outputPath: transOut, cacheDir: path.join(OUT_DIR, "cache-xf") });
+  const transInfo = await inspectMedia(transOut);
+  assert.equal(transInfo.isVfr, false);
+  assert.ok(Math.abs(transInfo.durationSec - 3.4) < 0.15, `Expected ~3.4s after 2x 0.3s overlaps, got ${transInfo.durationSec}s`);
 
   // 2. Compact schema reference (< 85 lines, documents key v2.3 fields)
   const fullSchema = getCompactSchemaReference("all");
