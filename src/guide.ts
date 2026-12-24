@@ -426,7 +426,7 @@ const SCHEMA_SECTIONS: Readonly<Record<Exclude<SchemaSectionId, "all">, string>>
   overlay: [
     '## Overlay (overlays[]; sizes scale with the short side / 1080)',
     '- id, kind: "eyebrow"|"headline"|"subheadline"|"cta_pill"|"badge"|"logo"|"counter"|"callout"|"donut_chart"',
-    '- timing: shotId?, startSec?, endSec? (default: the whole shot)',
+    '- timing: shotId? shows it for that whole shot; startSec?, endSec? override it, in seconds of the finished video, not of the shot. Without any of them it stays for the whole video',
     '- placement: slot?: "top_safe"|"bottom_safe"|"left_col"|"right_col"|"center", or anchor?: { xRatio: 0.05..0.95, yRatio: 0.05..0.95 }; offsetXPx?, offsetYPx?, rotationDeg?: -180..180, zIndex?',
     '- text?: (inline *accent* highlight), imagePath?, fontFamily?, fontPath?, fontSizePx? (<= 420), fontWeight?: 100..900, lineHeight?: 0.85..2 (1.16 or more for uppercase Vietnamese), letterSpacingEm?: -0.04..0.25, uppercase?, textShadow?, align?: "left"|"center"|"right"',
     '- style: colorRgb?, accentRgb?, buttonShape?: "pill"|"square", paddingXPx?: 0..160, paddingYPx?: 0..160, maxWidthRatio?: 0.1..0.95, maxHeightPx? (<= 600), opacity?: 0..1, elevationShadow?, allowScreenOverlap?, glow?: { colorRgb, opacity?, radiusPx? }, backdrop?: { colorRgb?, opacity?: 0..1, radiusPx?: 0..64, paddingPx?: 0..48 }',

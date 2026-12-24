@@ -46,7 +46,7 @@ Choose a `deviceId` from `npx vita-mockup-3d devices`. An existing output file i
 
 ### Zoom to what matters: `action`
 
-When something important happens in the recording (text being typed, a button pressed), do not write camera keyframes. Give the shot `motion.preset: "focus_zoom"` and say when and where it happens; the package computes a still, readable close-up that arrives just before it.
+A whole phone in a vertical video leaves the text on its screen too small to read. Show at least one important moment (text being typed, a button pressed) as a close-up, in a shot of its own between shots of the whole phone. Do not write camera keyframes for it. Give the shot `motion.preset: "focus_zoom"` and say when and where it happens; the package computes a still, readable close-up that arrives just before it.
 
 ```json
 {
@@ -65,6 +65,12 @@ When something important happens in the recording (text being typed, a button pr
 - The shot must be long enough to reach the end of the action, and takes no `devices`, `focusRect` or keyframes.
 - The close-up fills the frame, so give titles on that shot a `backdrop` (opacity 0.35 or more).
 - Heed `ACTION_TEXT_TOO_SMALL` and `RECORDING_TOO_SMALL` warnings from `critique` and `render`.
+
+### Time the text: `shotId`, `startSec`, `endSec`
+
+- `shotId` ties an overlay to a shot and shows it for that whole shot. This is the usual choice: one shot, one title.
+- `startSec` and `endSec` are seconds of the finished video, also when `shotId` is given.
+- A title must not appear before the thing it names. Something at second `r` of the recording is on screen at `shot start + (r - segment startSec) / playbackRate`, so start the title there, or start a new shot at that moment.
 
 ## 3. 3-Step Cache Reuse Rules
 
