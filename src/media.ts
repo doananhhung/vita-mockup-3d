@@ -16,6 +16,7 @@ const ffprobeStreamSchema = z.object({
   avg_frame_rate: z.string().optional(),
   duration: z.string().optional(),
   pix_fmt: z.string().optional(),
+  color_space: z.string().optional(),
   sample_rate: z.string().optional(),
   start_time: z.string().optional(),
   nb_read_frames: z.string().optional(),
@@ -192,6 +193,8 @@ export async function verifyOutput(
 
 export interface ClipProbe {
   info: MediaInfo;
+  /** Set for an HD video without a colour matrix tag, which is then read as BT.709. */
+  assumeBt709: boolean;
   timeline: ClipTimeline;
   /** Time of the first video frame on the input's own clock, which audio is cut on. */
   videoStartTime: number;
@@ -274,8 +277,16 @@ export async function probeClip(source: MediaSource): Promise<ClipProbe> {
     (Number(stream?.start_time) || 0) + (Number(stream?.duration) || Number.NEGATIVE_INFINITY) - firstTime;
   const mediaEndSec = audio ? Math.max(endSec, endOf(audio), endOf(format)) : endSec;
 
+  // Screen recordings in HD are BT.709 even when they do not say so; FFmpeg would assume BT.601.
+  // RGB and palette files have no matrix to choose.
+  const untagged = !video.color_space || video.color_space === "unknown";
+  const rgb = /^(rgb|bgr|gbr|argb|abgr|0rgb|0bgr|pal8|mono|x2)/.test(info.pixelFormat);
+  const imageFile = /(^|,)(image2|\w+_pipe)(,|$)/.test(format?.format_name ?? "");
+  const assumeBt709 = !still && !imageFile && untagged && !rgb && Math.max(info.width, info.height) >= 1280;
+
   return {
     info,
+    assumeBt709,
     timeline: { frameTimesSec, endSec, mediaEndSec, still },
     videoStartTime: firstTime,
     audio:

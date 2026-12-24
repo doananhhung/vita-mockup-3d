@@ -44,3 +44,30 @@ for (const [name, clip] of Object.entries(clips)) {
     }
   });
 }
+
+// The same BT.709 pixels, with and without the tag. Only HD video is assumed to be BT.709.
+const encoded = (name, width, height, matrix, tag) =>
+  makeClip(path.join(dir, name), {
+    width, height, frames: 3, paint: () => BRAND,
+    args: ["-vf", `scale=out_color_matrix=${matrix}:out_range=tv,format=yuv420p,setparams=colorspace=${tag}`, "-pix_fmt", "yuv420p"],
+  });
+
+for (const [name, clip, assumed] of [
+  ["untagged HD BT.709", encoded("hd-untagged.mp4", 720, 1280, "bt709", "unknown"), true],
+  ["tagged HD BT.601", encoded("hd-601.mp4", 720, 1280, "bt601", "smpte170m"), false],
+  ["untagged small BT.601", encoded("small-untagged.mp4", 360, 640, "bt601", "unknown"), false],
+]) {
+  test(`screen colours: ${name}`, async () => {
+    const output = path.join(dir, `${path.basename(clip, ".mp4")}-out.mp4`);
+    const { warningDetails } = await renderVideo({
+      scene: frontalScene({ durationSec: 0.3, screenClip: { path: clip, keepAudio: false, fit: "cover" } }),
+      outputPath: output,
+      cacheDir: path.join(dir, "cache"),
+    });
+    assert.equal(warningDetails.some((w) => w.code === "CLIP_COLOR_ASSUMED_BT709"), assumed);
+    const frame = ffmpeg(["-i", output, "-frames:v", "1", "-vf", "scale=in_color_matrix=bt709:in_range=tv,format=rgb24",
+      "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]);
+    const got = pixel(frame, 360, 180, 320);
+    got.forEach((value, i) => assert.ok(Math.abs(value - BRAND[i]) <= 3, `${got} vs ${BRAND}`));
+  });
+}

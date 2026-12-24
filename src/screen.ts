@@ -46,6 +46,14 @@ export async function prepareScreenClip(
         `each ${scene.fps} fps output frame shows the source frame on screen at that time.`,
     });
   }
+  if (probe.assumeBt709) {
+    plan.warnings.push({
+      code: "CLIP_COLOR_ASSUMED_BT709",
+      message:
+        "screenClip has no colour matrix tag, so this HD video is read as BT.709. If its colours look " +
+        "shifted it was made as BT.601; tag it or re-encode it with a BT.709 matrix.",
+    });
+  }
   return {
     ...plan,
     probe,
@@ -55,7 +63,7 @@ export async function prepareScreenClip(
       return openSourceFrameReader(
         media.input,
         indices,
-        screenFilters(fit, clip.padRgb),
+        screenFilters(fit, clip.padRgb, probe.assumeBt709 ? "bt709" : undefined),
         texture.width,
         texture.height,
       );

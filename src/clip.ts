@@ -11,6 +11,7 @@ export type RenderWarningCode =
   | "CLIP_SOURCE_TRUNCATED"
   | "CLIP_HELD_LAST_FRAME"
   | "CLIP_VFR"
+  | "CLIP_COLOR_ASSUMED_BT709"
   | "SCREEN_SMALL";
 
 export interface RenderWarning {
@@ -222,7 +223,7 @@ export function fitClip(
 }
 
 /** FFmpeg filters that turn a decoded (already auto-rotated) frame into the screen texture. */
-export function screenFilters(fit: ScreenFit, padRgb: readonly number[]): string[] {
+export function screenFilters(fit: ScreenFit, padRgb: readonly number[], inputMatrix?: "bt709"): string[] {
   const { source, texture, visibleSource, screenRect } = fit;
   const filters: string[] = [];
   if (visibleSource.width < source.width || visibleSource.height < source.height) {
@@ -234,7 +235,8 @@ export function screenFilters(fit: ScreenFit, padRgb: readonly number[]): string
   }
   // accurate_rnd and full_chroma_int keep flat colours within one level through the YUV to RGB step.
   filters.push(
-    `scale=${screenRect.width}:${screenRect.height}:flags=lanczos+accurate_rnd+full_chroma_int`,
+    `scale=${screenRect.width}:${screenRect.height}:flags=lanczos+accurate_rnd+full_chroma_int` +
+      (inputMatrix ? `:in_color_matrix=${inputMatrix}` : ""),
     "format=rgb24",
   );
   if (screenRect.width < texture.width || screenRect.height < texture.height) {
