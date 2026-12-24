@@ -75,19 +75,17 @@ npx vita-mockup-3d bench --duration 5 --aniso-ab
 npx vita-mockup-3d bench --v2 --duration 8
 ```
 
-## Version 1.0 scenes: checked output and exact clips
+## Checked output and exact clips
 
-The rules in this section hold for `schemaVersion: "1.0"` scenes rendered without draft mode or safe-zone guides. Version 2.0 scenes follow the rules below too. Unknown keys and unknown command-line options are errors that suggest the closest name.
+The output, colour and clip rules in this section hold for both scene versions. Unknown keys in a scene, at any depth, and unknown command-line options are errors that suggest the closest valid name.
 
-Clips are mapped the same way in both. In a version 2.0 scene a `screenSegment` takes `fit`, `padRgb`, `startSec`, `endSec` (source seconds), `playbackRate`, `holdEndFrame` and `keepAudio`, and its times count from the start of the shot.
-
-Unknown keys in a version 1.0 scene, at any depth, are errors that suggest the closest valid name.
+A version 1.0 scene describes its recording in `screenClip` (below). In a version 2.0 scene a `screenSegment` takes `fit`, `padRgb`, `startSec`, `endSec` (source seconds), `playbackRate`, `holdEndFrame` and `keepAudio`, and its times count from the start of the shot.
 
 ### Output files
 
 `render`, `preview`, `contact-sheet`, `probe`, `compare`, `analyze-ref` and `compose --out` write to a temporary `.vita-*.tmp.*` file next to the destination, decode it to check size, frame count, frame rate and audio, and only then give it the requested name. An existing file is an error unless you pass `--overwrite` (API: `overwrite: true`). A failed render leaves an existing file untouched. Killing the process may leave the temporary file behind.
 
-Refused even with `--overwrite`: a directory (or a link to one), and the screen clip used as the output, under any name that reaches the same file. A symbolic link to a file is replaced by the new file, and what it pointed to is left alone; a hard link is detached the same way. A file that is read-only or open in another program may refuse to be replaced.
+Refused even with `--overwrite`: a directory (or a link to one), and any file the render reads used as the output, under any name that reaches the same file. A symbolic link to a file is replaced by the new file, and what it pointed to is left alone; a hard link is detached the same way. A file that is read-only or open in another program may refuse to be replaced.
 
 Video output must be `.mp4`, `.mov` or `.mkv`, with an even width and height.
 

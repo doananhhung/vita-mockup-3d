@@ -38,7 +38,7 @@ Caches default to `<cwd>/.cache/vita-mockup-3d` (override with `VITA_CACHE_DIR`)
    npx vita-mockup-3d render --scene scene.v1.json --out final.mp4
    ```
 
-Choose a `deviceId` from `npx vita-mockup-3d devices`. A `schemaVersion: "1.0"` scene refuses to replace an existing file unless you pass `--overwrite`; a version 2.0 scene replaces it, so give every render a new name. In a version 2.0 scene use a recording with the same shape as the device's screen, because it is stretched to fit, and check key names yourself, because unknown keys are ignored.
+Choose a `deviceId` from `npx vita-mockup-3d devices`. An existing output file is an error unless you pass `--overwrite`; prefer a new name for every render. A recording keeps its proportions (`fit`: `contain` pads it, `cover` crops it), and an unknown key or option is an error that names the closest valid one.
 
 ## 3. 3-Step Cache Reuse Rules
 
