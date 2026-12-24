@@ -402,3 +402,49 @@ fn find_mesh_in_subtree(scene: &Scene, root: NodeId) -> Option<(NodeId, &crate::
     }
     None
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Geometry, Material, Node, Quat};
+
+    /// A flat rectangle made of triangles around its center, like the screens of the devices.
+    fn fan() -> Geometry {
+        let (w, h, n) = (0.0375_f32, 0.0795_f32, 16);
+        let mut rim = Vec::new();
+        for (from, to) in [([w, -h], [w, h]), ([w, h], [-w, h]), ([-w, h], [-w, -h]), ([-w, -h], [w, -h])] {
+            for i in 0..n {
+                let t = i as f32 / n as f32;
+                rim.push(Vec3::new(from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t, 0.0));
+            }
+        }
+        let mut positions = vec![Vec3::ZERO];
+        positions.extend(&rim);
+        let count = rim.len() as u32;
+        let indices = (0..count).flat_map(|i| [0, 1 + i, 1 + (i + 1) % count]).collect();
+        let uvs = positions.iter().map(|p| Vec2::new(0.5 + p.x / (2.0 * w), 0.5 - p.y / (2.0 * h))).collect();
+        Geometry::new(positions.clone(), vec![Vec3::Z; positions.len()], uvs, indices)
+    }
+
+    #[test]
+    fn shared_edges_leave_no_holes_in_the_screen() {
+        let config = Pass1Config { width: 360, height: 640, ..Pass1Config::default() };
+        let camera = Camera::perspective(34.0).at(0.0, 0.0, 0.3).look_at(Vec3::ZERO);
+        let mut holes = Vec::new();
+        for yaw in [0, 2, 6, 10, 11, 12] {
+            let mut scene = Scene::new();
+            let id = scene.add(Node::mesh(fan(), Material::unlit(Rgb::WHITE)));
+            scene[id].name = Some("SCREEN_0".into());
+            scene[id].rotation = Quat::from_euler(glam::EulerRot::YXZ, (yaw as f32 * 2.0).to_radians(), (yaw as f32).to_radians(), 0.0);
+            let screen = apply_material_mode(&mut scene, MaterialMode::Realistic);
+            let f = render_pass1(&scene, &camera, screen, &config);
+            // The screen is convex, so every pixel between two full pixels of a row is full.
+            for (y, row) in f.screen_alpha.chunks_exact(f.bbox.w as usize).enumerate() {
+                let Some(first) = row.iter().position(|&a| a == 255) else { continue };
+                let last = row.iter().rposition(|&a| a == 255).unwrap();
+                holes.extend((first..last).filter(|&x| row[x] != 255).map(|x| (yaw, x, y)));
+            }
+        }
+        assert!(holes.is_empty(), "{} holes (yaw, x, y): {holes:?}", holes.len());
+    }
+}

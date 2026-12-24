@@ -13,7 +13,7 @@ export interface CachedPass1Frame {
 }
 
 const CACHE_MAGIC = Buffer.from("VP1C", "ascii");
-const CACHE_FORMAT_VERSION = 2;
+const CACHE_FORMAT_VERSION = 3;
 
 /**
  * Computes the 7-factor SHA-256 Pass 1 cache key.

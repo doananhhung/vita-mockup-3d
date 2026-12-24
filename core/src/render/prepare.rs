@@ -359,7 +359,8 @@ impl Rect {
 /// A triangle in screen space, ready to rasterize.
 #[derive(Clone, Copy)]
 pub(crate) struct ScreenTri {
-    /// The barycentric planes: the barycentrics at `x`, `y` are `a * x + b * y + c`.
+    /// The edge planes: `a * x + b * y + c` at `x`, `y` are the barycentrics times twice the
+    /// triangle area. Only their signs and ratios matter.
     pub a: Vec3,
     pub b: Vec3,
     pub c: Vec3,
@@ -566,20 +567,28 @@ fn screen_tri(
     // triangle area.
     let inv_area = 1.0 / area2;
     let (mut a, mut b, mut c) = (Vec3::ZERO, Vec3::ZERO, Vec3::ZERO);
+    // Two triangles that share an edge must get exactly opposite values on it. Otherwise both
+    // can reject a sample next to the edge, and what is behind the surface shows through. So
+    // both start from the same vertex and scale only by a sign.
     for i in 0..3 {
-        let (j, k) = (p[(i + 1) % 3], p[(i + 2) % 3]);
-        let edge = k - j;
-        a[i] = -edge.y * inv_area;
-        b[i] = edge.x * inv_area;
-        c[i] = j.perp_dot(edge) * inv_area;
+        let (mut from, mut to) = (p[(i + 1) % 3], p[(i + 2) % 3]);
+        let mut sign = area2.signum();
+        if (to.x, to.y) < (from.x, from.y) {
+            (from, to, sign) = (to, from, -sign);
+        }
+        let edge = to - from;
+        a[i] = -edge.y * sign;
+        b[i] = edge.x * sign;
+        c[i] = from.perp_dot(edge) * sign;
     }
+    let scale = inv_area.abs();
     Some(ScreenTri {
         a,
         b,
         c,
         // The barycentric slopes add up to zero, so the differences to vertex 0 are enough.
-        kx: a.y * (key.y - key.x) + a.z * (key.z - key.x),
-        ky: b.y * (key.y - key.x) + b.z * (key.z - key.x),
+        kx: (a.y * (key.y - key.x) + a.z * (key.z - key.x)) * scale,
+        ky: (b.y * (key.y - key.x) + b.z * (key.z - key.x)) * scale,
         k0: key.x,
         ox: p[0].x,
         oy: p[0].y,

@@ -17,10 +17,10 @@ All 288 decoded frame pairs matched SHA-256. A separate 1080×1920 preview at 24
 
 ## Repeating the comparison
 
-The baseline is the last commit before the merge, `d3beac6`, which has the same colour handling as the current code, so decoded frames must be equal. Extract it with `git archive d3beac6` into `.cache/baseline`, then run `npm ci`, `npm run build:wasm` and `npm run build:ts` there, with `CARGO_TARGET_DIR` unset: Cargo would otherwise reuse the other build. Build the current code the same way. On Windows with pywin32 and psutil installed, put `still.png` and `motion.mp4` in a new directory `.cache/run` and run
+The baseline is the last commit before the merge, `d3beac6`, and the candidate is `ab3c40b`: the same colour handling, so decoded frames must be equal. A later fix for bright pixels inside the screen changes frames on purpose, so newer code fails this check. Extract the two with `git archive` into `.cache/baseline` and `.cache/candidate`, then run `npm ci`, `npm run build:wasm` and `npm run build:ts` in each, with `CARGO_TARGET_DIR` unset: Cargo would otherwise reuse the other build. On Windows with pywin32 and psutil installed, put `still.png` and `motion.mp4` in a new directory `.cache/run` and run
 
 ```sh
-python test/compare-windows.py .cache/baseline . .cache/run 3
+python test/compare-windows.py .cache/baseline .cache/candidate .cache/run 3
 ```
 
 Use a fresh work directory each time. The benchmark checks cold/warm status and decoded hashes, and exits on differences.
