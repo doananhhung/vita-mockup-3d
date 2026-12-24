@@ -72,11 +72,57 @@ function parseRationalFps(raw: string | undefined): number {
   return Number.isFinite(v) ? v : 0;
 }
 
-async function ffprobe(args: string[]): Promise<unknown> {
-  const { stdout } = await execFileAsync("ffprobe", ["-v", "error", "-print_format", "json", ...args], {
-    maxBuffer: 64 * 1024 * 1024,
+/**
+ * Limits that keep a stalled input or a looping FFmpeg from hanging the caller. All but the two
+ * `ffprobe` ones restart whenever FFmpeg makes progress. Tests lower them.
+ */
+export const timeLimits = {
+  /** Longest FFmpeg may go without progress before it is stopped; the video encoder scales it up above 1080p. */
+  stallMs: 120_000,
+  /** One `ffprobe` question about a file. */
+  probeMs: 60_000,
+  /** Added to `stallMs` for each source frame the screen decoder has to skip over. */
+  skippedFrameMs: 200,
+  /** Added to `probeMs` per megapixel frame when a finished output is decoded to check it. */
+  checkedMegapixelMs: 250,
+};
+
+/**
+ * Waits for `work`, unless nothing has progressed for `limitMs`. Returns `true` in that case; the
+ * caller then stops the process.
+ */
+async function stalls(work: Promise<unknown>, progressedAt: () => number, limitMs: number): Promise<boolean> {
+  const started = performance.now();
+  let timer: NodeJS.Timeout | undefined;
+  const stalled = new Promise<boolean>((resolve) => {
+    const check = (): void => {
+      const idle = performance.now() - Math.max(started, progressedAt());
+      if (idle >= limitMs) resolve(true);
+      else timer = setTimeout(check, limitMs - idle);
+    };
+    timer = setTimeout(check, limitMs);
   });
-  return JSON.parse(stdout) as unknown;
+  try {
+    return await Promise.race([work.then(() => false), stalled]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const noProgress = (limitMs: number): string => `no progress for ${limitMs / 1000} s, so it was stopped`;
+
+async function ffprobe(args: string[], limitMs = timeLimits.probeMs): Promise<unknown> {
+  try {
+    const { stdout } = await execFileAsync("ffprobe", ["-v", "error", "-print_format", "json", ...args], {
+      maxBuffer: 64 * 1024 * 1024,
+      timeout: limitMs,
+      killSignal: "SIGKILL",
+    });
+    return JSON.parse(stdout) as unknown;
+  } catch (err) {
+    if (!(err as { killed?: boolean }).killed) throw err;
+    throw new Error(`ffprobe gave no answer within ${limitMs / 1000} s: ${args[args.length - 1]}`);
+  }
 }
 
 export interface MediaSource {
@@ -177,8 +223,10 @@ export async function verifyOutput(
   expected: { width: number; height: number; frames: number; fps?: number; hasAudio?: boolean },
 ): Promise<void> {
   let parsed: z.infer<typeof ffprobeOutputSchema>;
+  const megapixels = (expected.width * expected.height) / 1e6;
+  const limitMs = Math.round(timeLimits.probeMs + expected.frames * megapixels * timeLimits.checkedMegapixelMs);
   try {
-    parsed = ffprobeOutputSchema.parse(await ffprobe(["-count_frames", "-show_streams", filePath]));
+    parsed = ffprobeOutputSchema.parse(await ffprobe(["-count_frames", "-show_streams", filePath], limitMs));
   } catch (err) {
     throw new Error(`Rendered output cannot be read back: ${(err as Error).message}`);
   }
@@ -230,18 +278,35 @@ async function readFrameStamps({ name, input }: MediaSource): Promise<FrameStamp
       "-map", "0:v:0", "-an", "-sn", "-dn",
       // Tiny frames keep the checksum, which is not used, cheap. Microseconds keep the times exact.
       "-vf", "settb=AVTB,scale=16:16:flags=neighbor",
-      "-fps_mode", "passthrough", "-enc_time_base", "1:1000000", "-f", "framecrc", "pipe:1",
+      "-fps_mode", "passthrough", "-enc_time_base", "1:1000000", "-flush_packets", "1", "-f", "framecrc", "pipe:1",
     ],
     { stdio: ["ignore", "pipe", "pipe"] },
   );
   let listing = "";
   let stderr = "";
-  proc.stdout.setEncoding("utf8").on("data", (chunk: string) => (listing += chunk));
-  proc.stderr.on("data", (chunk: Buffer) => (stderr = (stderr + chunk.toString("utf8")).slice(-STDERR_TAIL_CHARS)));
-  const failure = await new Promise<string | null>((resolve) => {
-    proc.on("error", (err) => resolve(err.message));
-    proc.on("close", (code) => resolve(code === 0 ? null : `code ${code}: ${stderr.trim()}`));
+  let progressedAt = 0;
+  proc.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+    listing += chunk;
+    progressedAt = performance.now();
   });
+  proc.stderr.on("data", (chunk: Buffer) => (stderr = (stderr + chunk.toString("utf8")).slice(-STDERR_TAIL_CHARS)));
+  let failure: string | null = null;
+  const closed = new Promise<void>((resolve) => {
+    proc.on("error", (err) => {
+      failure = err.message;
+      resolve();
+    });
+    proc.on("close", (code) => {
+      if (code !== 0) failure ??= `code ${code}: ${stderr.trim()}`;
+      resolve();
+    });
+  });
+  const limitMs = timeLimits.stallMs;
+  if (await stalls(closed, () => progressedAt, limitMs)) {
+    proc.kill("SIGKILL");
+    await closed;
+    failure = noProgress(limitMs);
+  }
   if (failure) throw new Error(`screenClip.path: "${name}" cannot be decoded (FFmpeg ${failure})`);
 
   const tb = /^#tb 0: (\d+)\/(\d+)/m.exec(listing);
@@ -318,8 +383,11 @@ export async function checkBinaryVersion(binary: string, flag = "-version"): Pro
 export interface DecodedFrameStream {
   width: number;
   height: number;
-  /** Reads the next exact RGB24 frame (`width * height * 3` bytes) or `null` at EOF. */
-  nextFrame(): Promise<Buffer | null>;
+  /**
+   * Reads the next exact RGB24 frame (`width * height * 3` bytes) or `null` at EOF. `extraMs` allows
+   * for frames the decoder has to skip before it delivers one.
+   */
+  nextFrame(extraMs?: number): Promise<Buffer | null>;
   close(): Promise<void>;
 }
 
@@ -377,7 +445,9 @@ export function openScreenDecodePipe(
     }
   };
 
+  let progressedAt = 0;
   proc.stdout.on("data", (chunk: Buffer) => {
+    progressedAt = performance.now();
     chunks.push(chunk);
     bufferedBytes += chunk.length;
     if (bufferedBytes >= frameBytes * 4) {
@@ -434,11 +504,17 @@ export function openScreenDecodePipe(
   return {
     width: targetWidth,
     height: targetHeight,
-    async nextFrame(): Promise<Buffer | null> {
+    async nextFrame(extraMs = 0): Promise<Buffer | null> {
+      const limitMs = timeLimits.stallMs + extraMs;
       while (bufferedBytes < frameBytes && !(stdoutEnded && procClosed)) {
-        await new Promise<void>((resolve) => {
+        const more = new Promise<void>((resolve) => {
           pendingResolve = resolve;
         });
+        if (await stalls(more, () => progressedAt, limitMs)) {
+          closedByCaller = true;
+          proc.kill("SIGKILL");
+          throw new Error(`FFmpeg decode failed (${noProgress(limitMs)})`);
+        }
       }
       if (streamError) {
         throw streamError;
@@ -500,7 +576,8 @@ export function openSourceFrameReader(
   return {
     async frame(sourceIndex: number): Promise<Buffer> {
       while (index < sourceIndex) {
-        current = await pipe.nextFrame();
+        const next = exact ? indices[read]! : read === 0 ? first : index + 1;
+        current = await pipe.nextFrame((next - index - 1) * timeLimits.skippedFrameMs);
         if (!current) {
           throw new Error(
             `screenClip: "${clipPath}" decoded fewer frames than its timestamps list (stopped before frame ${sourceIndex}). ` +
@@ -530,15 +607,29 @@ interface FfmpegSink {
   /** Resolves once FFmpeg has exited and its stderr is complete. Never rejects. */
   exited: Promise<void>;
   hasExited(): boolean;
+  progressedAt(): number;
   inputBroken(): boolean;
   /** Error carrying FFmpeg's own message; waits (bounded) for FFmpeg to exit first. */
   failure(action: string): Promise<Error>;
   abort(): Promise<void>;
 }
 
-/** Spawns an FFmpeg process that reads stdin, with every failure path captured. */
+/**
+ * Spawns an FFmpeg process that reads stdin, with every failure path captured. With `-progress pipe:1`
+ * in `args`, `progressedAt` follows the frame and byte counts.
+ */
 function spawnFfmpegSink(args: string[]): FfmpegSink {
-  const proc = spawn("ffmpeg", args, { stdio: ["pipe", "ignore", "pipe"] });
+  const proc = spawn("ffmpeg", args, { stdio: ["pipe", "pipe", "pipe"] });
+  let progressedAt = 0;
+  let counts = "";
+  proc.stdout.on("data", (chunk: Buffer) => {
+    // FFmpeg keeps reporting while it is stuck, so only a changed count is progress.
+    const latest = (chunk.toString("utf8").match(/^(frame|total_size)=.*$/gm) ?? []).join();
+    if (latest && latest !== counts) {
+      counts = latest;
+      progressedAt = performance.now();
+    }
+  });
   let stderr = "";
   let spawnError: Error | null = null;
   let brokenInput = false;
@@ -572,6 +663,7 @@ function spawnFfmpegSink(args: string[]): FfmpegSink {
     proc,
     exited,
     hasExited: () => done,
+    progressedAt: () => progressedAt,
     inputBroken: () => brokenInput,
     async failure(action: string): Promise<Error> {
       // Give FFmpeg a moment to exit on its own so its message is complete.
@@ -646,9 +738,6 @@ function audioFilter(track: AudioTrack): string {
   );
 }
 
-/** Longest the encoder may take to accept a frame, or to finish, before the render is abandoned. */
-const ENCODER_STALL_MS = 120_000;
-
 /**
  * Opens an FFmpeg H.264 encode pipe (`yuv420p`, `+faststart`) accepting raw RGB24 frames
  * and optionally muxing the clip's audio (AAC), cut and padded to the video's exact length.
@@ -661,13 +750,15 @@ export function openVideoEncodePipe(options: {
   crf: number;
   preset: string;
   audio?: AudioTrack;
-  /** Overrides `ENCODER_STALL_MS`. */
+  /** Overrides `timeLimits.stallMs`. */
   stallMs?: number;
 }): VideoEncoderPipe {
   const args: string[] = [
     "-y",
     "-v",
     "error",
+    "-progress",
+    "pipe:1",
     "-f",
     "rawvideo",
     "-pix_fmt",
@@ -716,18 +807,13 @@ export function openVideoEncodePipe(options: {
   void sink.exited.then(notify);
 
   const stopped = (): boolean => sink.hasExited() || sink.inputBroken() || stdin.destroyed;
-  const stallMs = options.stallMs ?? ENCODER_STALL_MS;
+  // x264 reports nothing while it fills its look-ahead, which takes longer for larger frames.
+  const stallMs = (options.stallMs ?? timeLimits.stallMs) * Math.max(1, (options.width * options.height) / (1920 * 1080));
   /** A live FFmpeg can stop making progress; without a limit the render would never settle. */
-  const unlessStalled = async (progress: Promise<void>): Promise<void> => {
-    let timer: NodeJS.Timeout | undefined;
-    const stalled = new Promise<boolean>((resolve) => {
-      timer = setTimeout(() => resolve(true), stallMs);
-    });
-    const timedOut = await Promise.race([progress.then(() => false), stalled]);
-    clearTimeout(timer);
-    if (timedOut) {
+  const unlessStalled = async (work: Promise<void>): Promise<void> => {
+    if (await stalls(work, sink.progressedAt, stallMs)) {
       await sink.abort();
-      throw new Error(`FFmpeg encode failed (no progress for ${stallMs / 1000} s, so it was stopped)`);
+      throw new Error(`FFmpeg encode failed (${noProgress(stallMs)})`);
     }
   };
 
@@ -786,6 +872,10 @@ export async function encodeRgbaToPng(
   ]);
 
   sink.proc.stdin!.end(Buffer.from(rgba.buffer, rgba.byteOffset, rgba.byteLength));
-  await sink.exited;
+  const limitMs = timeLimits.stallMs;
+  if (await stalls(sink.exited, sink.progressedAt, limitMs)) {
+    await sink.abort();
+    throw new Error(`FFmpeg PNG encode failed (${noProgress(limitMs)})`);
+  }
   if (sink.proc.exitCode !== 0) throw await sink.failure("PNG encode");
 }
