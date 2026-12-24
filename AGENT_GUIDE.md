@@ -46,6 +46,28 @@ Caches default to `<cwd>/.cache/vita-mockup-3d` (override with `VITA_CACHE_DIR`)
 
 Choose a `deviceId` from `npx vita-mockup-3d devices`. An existing output file is an error unless you pass `--overwrite`; prefer a new name for every render. A recording keeps its proportions (`fit`: `contain` pads it, `cover` crops it), and an unknown key or option is an error that names the closest valid one.
 
+### Zoom to what matters: `action`
+
+When something important happens in the recording (text being typed, a button pressed), do not write camera keyframes. Give the shot `motion.preset: "focus_zoom"` and say when and where it happens; the package computes a still, readable close-up that arrives just before it.
+
+```json
+{
+  "schemaVersion": "2.0",
+  "shots": [{
+    "id": "typing",
+    "durationSec": 5,
+    "motion": { "preset": "focus_zoom" },
+    "screenSegment": { "path": "recording.mp4" },
+    "action": { "startSec": 1.5, "endSec": 3.5, "rect": [40, 1600, 1000, 220], "textPx": 48 }
+  }]
+}
+```
+
+- `startSec` and `endSec` are seconds of the recording; `rect` is `[x, y, width, height]` and `textPx` the letter height, both in recording pixels.
+- The shot must be long enough to reach the end of the action, and takes no `devices`, `focusRect` or keyframes.
+- The close-up fills the frame, so give titles on that shot a `backdrop` (opacity 0.35 or more).
+- Heed `ACTION_TEXT_TOO_SMALL` and `RECORDING_TOO_SMALL` warnings from `critique` and `render`.
+
 ## 3. 3-Step Cache Reuse Rules
 
 | Step | Scope | When Re-executed |

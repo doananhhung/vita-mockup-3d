@@ -5,7 +5,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { SceneValidationError, sceneConfigSchema, validateScene } from "../dist/index.js";
+import { getCompactSchemaReference, SceneValidationError, sceneConfigSchema, sceneConfigV2Schema, validateScene, validateSceneAny } from "../dist/index.js";
 import { freshDir } from "./helpers.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -45,7 +45,7 @@ test("the documented example scenes are still valid", () => {
   for (const doc of ["README.md", "AGENT_GUIDE.md"]) {
     for (const [, json] of readFileSync(path.join(root, doc), "utf8").matchAll(/```json\r?\n([\s\S]*?)```/g)) {
       if (!json.includes('"motion"')) continue;
-      validateScene(JSON.parse(json));
+      validateSceneAny(JSON.parse(json));
       checked++;
     }
   }
@@ -102,4 +102,50 @@ test("CLI: help for a command, a bare --transparent, and no repeated options", (
     assert.match(cli("preview", "--scene", "none.json", "--out", "o.png", ...extra).out, /none\.json/, extra.join(" "));
   }
   assert.match(cli("render", "--out", "a.mp4", "--out", "b.mp4").out, /--out is given twice/);
+});
+
+test("the compact schema reference names only fields, values and ranges the schema accepts", () => {
+  const keys = new Set();
+  const values = new Set();
+  const ranges = new Set();
+  const walk = (schema, key) => {
+    const def = schema._def;
+    if (def.shape) {
+      for (const [name, child] of Object.entries(schema.shape)) {
+        keys.add(name);
+        walk(child, name);
+      }
+    } else if (def.typeName === "ZodEnum") {
+      for (const value of def.values) values.add(value);
+    } else if (def.options) {
+      for (const option of def.options) walk(option, key);
+    } else if (def.typeName === "ZodLiteral") values.add(def.value);
+    else if (def.typeName === "ZodNumber") {
+      const limit = (kind) => def.checks.find((check) => check.kind === kind)?.value;
+      ranges.add(`${key} ${limit("min")}..${limit("max")}`);
+    } else {
+      const inner = def.innerType ?? def.schema ?? def.type;
+      if (inner) walk(inner, key);
+    }
+  };
+  walk(sceneConfigV2Schema);
+  const reference = getCompactSchemaReference("all");
+
+  const quoted = [...reference.matchAll(/"([^"]*)"/g)].map((match) => match[1]);
+  assert.deepEqual(quoted.filter((value) => !values.has(value) && value !== "iphone-15-pro-max"), []);
+  for (const value of values) assert.ok(quoted.includes(value), `the reference lacks "${value}"`);
+
+  // Outside quotes, comments in parentheses and headings, a lower-case word is a field name.
+  const prose = new Set(("command lists all string the devices max override with per shot for shots without their own or bpm total " +
+    "number boolean graphic has no phone preferred over as shares of screen computes readable close up times in seconds " +
+    "recording and its pixels needs at root sizes scale short side timing default whole placement inline accent " +
+    "highlight style animation every clip is heard a x y w h s").split(" "));
+  const bare = reference.replace(/^##.*$/gm, "").replace(/"[^"]*"|\([^()]*\)|`[^`]*`|\*[^*]*\*/g, " ");
+  const words = bare.match(/\b[a-z][A-Za-z0-9]*\b/g);
+  assert.deepEqual([...new Set(words.filter((word) => !keys.has(word) && !prose.has(word)))], []);
+  for (const key of keys) assert.match(reference, new RegExp(`\\b${key}\\b`), `the reference lacks ${key}`);
+
+  for (const [, key, min, max] of reference.matchAll(/(\w+)\??: (-?[\d.]+)\.\.(-?[\d.]+)/g)) {
+    assert.ok(ranges.has(`${key} ${Number(min)}..${Number(max)}`), `${key} is not ${min}..${max}`);
+  }
 });
