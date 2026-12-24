@@ -861,8 +861,6 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
   await mkdir(path.dirname(path.resolve(options.outputPath)), { recursive: true });
 
   // Phase B: Open FFmpeg Double-Pipe (timestamp-mapped screen decode + H.264/AAC encode).
-  await mkdir(path.dirname(path.resolve(options.outputPath)), { recursive: true });
-
   const encodeOpts: Parameters<typeof openVideoEncodePipe>[0] = {
     outputPath: options.outputPath,
     width: scene.resolution.width,
@@ -872,7 +870,15 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
     preset: runtime.videoPreset,
   };
   if (scene.screenClip?.keepAudio && clip?.probe.audio) {
-    encodeOpts.audioSourcePath = scene.screenClip.path;
+    const { videoStartSec, audio } = clip.probe;
+    encodeOpts.audio = {
+      path: scene.screenClip.path,
+      startSec: videoStartSec + clip.range.sourceStartSec,
+      endSec: videoStartSec + clip.range.sourceEndSec,
+      delaySec: clip.range.playAtSec,
+      durationSec: totalFrames / scene.fps,
+      ...audio,
+    };
   }
   let encoder: VideoEncoderPipe | null = null;
 

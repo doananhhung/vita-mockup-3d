@@ -493,9 +493,60 @@ const BT709_FILTER =
   "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p," +
   "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv";
 
+export interface AudioTrack {
+  path: string;
+  /** Range to use, on FFmpeg's input timeline (0 is the container start). */
+  startSec: number;
+  endSec: number;
+  /** Silence before the range starts playing. */
+  delaySec: number;
+  /** Exact length of the output track. */
+  durationSec: number;
+  sampleRate: number;
+  channels: number;
+}
+
+const AAC_SAMPLE_RATES = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000];
+
+function outputSampleRate(track: AudioTrack): number {
+  return AAC_SAMPLE_RATES.includes(track.sampleRate) ? track.sampleRate : 48000;
+}
+
+/**
+ * 96 kb/s per channel, less at low sample rates. FFmpeg's AAC encoder can spin forever when asked
+ * for much more on one channel (seen with FFmpeg 9.1: mono at 192 kb/s, a tone followed by silence).
+ */
+function audioBitRate(track: AudioTrack): number {
+  return (track.channels === 1 ? 1 : 2) * Math.min(96000, 2 * outputSampleRate(track));
+}
+
+/**
+ * Cuts the range out of input 1, delays it, and mixes it into silence of exactly the video's length.
+ * The video length therefore never depends on the audio.
+ */
+function audioFilter(track: AudioTrack): string {
+  const rate = outputSampleRate(track);
+  const layout = track.channels === 1 ? "mono" : "stereo";
+  const total = Math.round(track.durationSec * rate);
+  const delay = Math.round(track.delaySec * rate);
+  const clip = [
+    // Turn timestamp gaps, including a late start, into real silence so trimming is by time.
+    `aresample=${rate}:async=1:first_pts=0`,
+    `aformat=channel_layouts=${layout}`,
+    `atrim=start=${track.startSec.toFixed(6)}:end=${track.endSec.toFixed(6)}`,
+    `asetpts=PTS-${track.startSec.toFixed(6)}/TB`,
+    ...(delay > 0 ? [`adelay=delays=${delay}S:all=1`] : []),
+  ].join(",");
+  return (
+    `anullsrc=channel_layout=${layout}:sample_rate=${rate},atrim=end_sample=${total}[silence];` +
+    `[1:a:0]${clip}[clip];` +
+    `[silence][clip]amix=inputs=2:duration=first:normalize=0,atrim=end_sample=${total}[audio]`
+  );
+}
+
 /**
  * Opens an FFmpeg H.264 encode pipe (`yuv420p`, `+faststart`) accepting raw RGB24 frames
- * and optionally muxing the original audio stream (transcoded to AAC if needed, trimmed via `-shortest`).
+ * and optionally muxing the clip's audio (AAC), cut and padded to the video's exact length.
  */
 export function openVideoEncodePipe(options: {
   outputPath: string;
@@ -504,7 +555,7 @@ export function openVideoEncodePipe(options: {
   fps: number;
   crf: number;
   preset: string;
-  audioSourcePath?: string;
+  audio?: AudioTrack;
 }): VideoEncoderPipe {
   const args: string[] = [
     "-y",
@@ -522,8 +573,8 @@ export function openVideoEncodePipe(options: {
     "pipe:0",
   ];
 
-  if (options.audioSourcePath) {
-    args.push("-i", options.audioSourcePath);
+  if (options.audio) {
+    args.push("-vn", "-i", options.audio.path);
   }
 
   args.push(
@@ -541,8 +592,9 @@ export function openVideoEncodePipe(options: {
     "+faststart",
   );
 
-  if (options.audioSourcePath) {
-    args.push("-map", "1:a:0?", "-c:a", "aac", "-b:a", "192k", "-shortest");
+  if (options.audio) {
+    args.push("-filter_complex", audioFilter(options.audio), "-map", "[audio]");
+    args.push("-c:a", "aac", "-b:a", String(audioBitRate(options.audio)));
   }
 
   args.push(options.outputPath);
