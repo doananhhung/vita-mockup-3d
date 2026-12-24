@@ -58,7 +58,7 @@ A good ad has many short shots, a new camera angle in each, and motion in every 
 
 Shots with `kind: "device"` take their camera from `motion.keyframes`. Useful distances: `cameraPosition` z 0.17 to 0.20 is a close-up, 0.24 the camera side, 0.38 to 0.40 a whole phone. Yaw 170 to 190 shows the back; go through 344 to 360 to spin on to the front. With three or more keyframes in one camera move, give them `easing: "smooth_spline"`: the camera then passes through the middle ones without stopping.
 
-Three presets are finished camera moves and need no keyframes: `hero_three_quarter` (the whole phone turns slowly), `low_angle_pitch_reveal` (from close to the top edge back to the whole phone) and `diagonal_macro_glide` (a tilted close-up along the phone's side). `rollDeg: -1` mirrors them. With a `viewport`, the phone ends there at that size. Cut hard between them; a crossfade shows two phones.
+Three presets are finished camera moves and need no keyframes: `hero_three_quarter` (the whole phone turns slowly), `low_angle_pitch_reveal` (from close to the top edge back to the whole phone) and `diagonal_macro_glide` (a tilted close-up along the phone's side). `rollDeg: -1` mirrors them. With a `viewport`, the phone ends there at that size. An open `iphone-duo` is wide: outside 16:9 give it a `viewport` with `heightRatio` up to 0.32 in 9:16 or 0.55 in 1:1, or its sides are cut off. Cut hard between them; a crossfade shows two phones.
 
 ### Foldable phone
 

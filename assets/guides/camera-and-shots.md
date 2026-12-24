@@ -19,6 +19,7 @@ Bắt đầu từ `v2.1`, mỗi phần tử trong `shots[]` có thể chọn `ki
 | `diagonal_macro_glide` | Cận cảnh nghiêng chéo, trượt dọc thân máy | Khoe cạnh máy và chi tiết giao diện |
 
 - `rollDeg: -1` đảo chiều cú máy. Khi có `viewport`, máy dừng đúng vị trí và kích thước đó ở cuối cảnh.
+- `iphone-duo` khi mở rất rộng: khung 9:16 cần `viewport` với `heightRatio` tối đa `0.32`, khung 1:1 tối đa `0.55`, nếu không hai bên máy bị cắt.
 - Dùng `cut` giữa hai góc máy của cùng một điện thoại; `crossfade` làm hiện hai thân máy chồng nhau.
 - Tự viết `keyframes` có từ 3 mốc trở lên cho một cú lia: đặt `easing: "smooth_spline"` ở các mốc để camera không khựng lại ở giữa.
 
