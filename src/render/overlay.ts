@@ -969,6 +969,9 @@ function fillRoundedBox(
   ctx.fill();
 }
 
+/** The first word or letter of a staggered text has arrived after about this share of the entrance. */
+const FIRST_ITEM_SHARE = 0.25;
+
 function drawBlockBackground(
   ctx: CanvasContext2DLike,
   block: MeasuredOverlayBlock,
@@ -996,6 +999,10 @@ function drawBlockBackground(
     return;
   }
   if (overlay.backdrop) {
+    // Words that arrive one by one would leave an empty box standing there, so it comes in with the first.
+    if (overlay.enterAnimation === "word_stagger" || overlay.enterAnimation === "char_blur_in") {
+      ctx.globalAlpha *= easeOutCubic(Math.min(1, block.anim.enterProgress / FIRST_ITEM_SHARE));
+    }
     fillRoundedBox(ctx, boxX, boxY, boxW, boxH, Math.round(overlay.backdrop.radiusPx * scale), overlay.backdrop.colorRgb, overlay.backdrop.opacity);
   }
   ctx.restore();
