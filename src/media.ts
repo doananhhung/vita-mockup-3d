@@ -196,7 +196,8 @@ export function openScreenDecodePipe(
 
   proc.on("close", (code) => {
     procClosed = true;
-    if (!closedByCaller && code !== 0 && code !== null) {
+    // A signal (code === null) is a failure too, not an end of stream.
+    if (!closedByCaller && code !== 0) {
       streamError = new Error(`FFmpeg decode exited with code ${code}: ${stderrBuf.trim()}`);
     }
     wake();
@@ -254,7 +255,7 @@ export function openScreenDecodePipe(
         return;
       }
       await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, 1500);
+        const timer = setTimeout(() => proc.kill("SIGKILL"), 1500);
         proc.once("close", () => {
           clearTimeout(timer);
           resolve();
@@ -265,8 +266,75 @@ export function openScreenDecodePipe(
 }
 
 export interface VideoEncoderPipe {
+  /** Rejects as soon as FFmpeg has exited or its input pipe breaks. */
   writeFrame(rgb24: Uint8Array): Promise<void>;
   finish(): Promise<void>;
+  /** Kills FFmpeg if it is still running and waits for it to exit. Safe to call repeatedly. */
+  abort(): Promise<void>;
+}
+
+const STDERR_TAIL_CHARS = 4000;
+
+interface FfmpegSink {
+  proc: ChildProcess;
+  /** Resolves once FFmpeg has exited and its stderr is complete. Never rejects. */
+  exited: Promise<void>;
+  hasExited(): boolean;
+  inputBroken(): boolean;
+  /** Error carrying FFmpeg's own message; waits (bounded) for FFmpeg to exit first. */
+  failure(action: string): Promise<Error>;
+  abort(): Promise<void>;
+}
+
+/** Spawns an FFmpeg process that reads stdin, with every failure path captured. */
+function spawnFfmpegSink(args: string[]): FfmpegSink {
+  const proc = spawn("ffmpeg", args, { stdio: ["pipe", "ignore", "pipe"] });
+  let stderr = "";
+  let spawnError: Error | null = null;
+  let brokenInput = false;
+  let done = false;
+
+  proc.stderr.on("data", (chunk: Buffer) => {
+    stderr = (stderr + chunk.toString("utf8")).slice(-STDERR_TAIL_CHARS);
+  });
+  // Without a listener an early FFmpeg exit crashes the host with an unhandled "write EOF"/EPIPE.
+  proc.stdin.on("error", () => {
+    brokenInput = true;
+  });
+  const exited = new Promise<void>((resolve) => {
+    proc.on("error", (err) => {
+      spawnError = err;
+      done = true;
+      resolve();
+    });
+    proc.on("close", () => {
+      done = true;
+      resolve();
+    });
+  });
+
+  const abort = async (): Promise<void> => {
+    if (!done) proc.kill("SIGKILL");
+    await exited;
+  };
+
+  return {
+    proc,
+    exited,
+    hasExited: () => done,
+    inputBroken: () => brokenInput,
+    async failure(action: string): Promise<Error> {
+      // Give FFmpeg a moment to exit on its own so its message is complete.
+      const timer = setTimeout(() => proc.kill("SIGKILL"), 2000);
+      await exited;
+      clearTimeout(timer);
+      const reason = spawnError
+        ? spawnError.message
+        : `code ${proc.exitCode ?? proc.signalCode}: ${stderr.trim() || "no error output"}`;
+      return new Error(`FFmpeg ${action} failed (${reason})`);
+    },
+    abort,
+  };
 }
 
 /**
@@ -323,40 +391,34 @@ export function openVideoEncodePipe(options: {
 
   args.push(options.outputPath);
 
-  const proc: ChildProcess = spawn("ffmpeg", args, {
-    stdio: ["pipe", "ignore", "pipe"],
-  });
+  const sink = spawnFfmpegSink(args);
+  const stdin = sink.proc.stdin!;
+  let wake: (() => void) | null = null;
+  const notify = (): void => wake?.();
+  stdin.on("drain", notify);
+  stdin.on("error", notify);
+  void sink.exited.then(notify);
 
-  let stderrBuf = "";
-  proc.stderr?.on("data", (chunk: Buffer) => {
-    stderrBuf += chunk.toString("utf8");
-  });
-
-  const closePromise = new Promise<void>((resolve, reject) => {
-    proc.on("error", reject);
-    proc.on("close", (code) => {
-      if (code === 0) {
-        resolve();
-      } else {
-        reject(new Error(`FFmpeg encode failed (code ${code}): ${stderrBuf.trim()}`));
-      }
-    });
-  });
+  const stopped = (): boolean => sink.hasExited() || sink.inputBroken() || stdin.destroyed;
 
   return {
     async writeFrame(rgb24: Uint8Array): Promise<void> {
-      const stdin = proc.stdin;
-      if (!stdin) {
-        throw new Error("FFmpeg encoder stdin is unavailable");
+      if (stopped()) throw await sink.failure("encode");
+      if (!stdin.write(rgb24) && !stopped()) {
+        // "drain" never fires once FFmpeg is gone, so also wake on exit and pipe errors.
+        await new Promise<void>((resolve) => {
+          wake = resolve;
+        });
+        wake = null;
       }
-      if (!stdin.write(rgb24)) {
-        await new Promise<void>((resolve) => stdin.once("drain", resolve));
-      }
+      if (stopped()) throw await sink.failure("encode");
     },
     async finish(): Promise<void> {
-      proc.stdin?.end();
-      await closePromise;
+      if (!stopped()) stdin.end();
+      await sink.exited;
+      if (sink.proc.exitCode !== 0) throw await sink.failure("encode");
     },
+    abort: sink.abort,
   };
 }
 
@@ -369,42 +431,26 @@ export async function encodeRgbaToPng(
   height: number,
   outputPath: string,
 ): Promise<void> {
-  const proc = spawn(
-    "ffmpeg",
-    [
-      "-y",
-      "-v",
-      "error",
-      "-f",
-      "rawvideo",
-      "-pix_fmt",
-      "rgba",
-      "-s",
-      `${width}x${height}`,
-      "-i",
-      "pipe:0",
-      "-frames:v",
-      "1",
-      "-pix_fmt",
-      "rgba",
-      outputPath,
-    ],
-    { stdio: ["pipe", "ignore", "pipe"] },
-  );
+  const sink = spawnFfmpegSink([
+    "-y",
+    "-v",
+    "error",
+    "-f",
+    "rawvideo",
+    "-pix_fmt",
+    "rgba",
+    "-s",
+    `${width}x${height}`,
+    "-i",
+    "pipe:0",
+    "-frames:v",
+    "1",
+    "-pix_fmt",
+    "rgba",
+    outputPath,
+  ]);
 
-  let stderrBuf = "";
-  proc.stderr.on("data", (c: Buffer) => {
-    stderrBuf += c.toString("utf8");
-  });
-
-  const done = new Promise<void>((resolve, reject) => {
-    proc.on("error", reject);
-    proc.on("close", (code) => {
-      if (code === 0) resolve();
-      else reject(new Error(`FFmpeg PNG encode failed (code ${code}): ${stderrBuf.trim()}`));
-    });
-  });
-
-  proc.stdin.end(Buffer.from(rgba.buffer, rgba.byteOffset, rgba.byteLength));
-  await done;
+  sink.proc.stdin!.end(Buffer.from(rgba.buffer, rgba.byteOffset, rgba.byteLength));
+  await sink.exited;
+  if (sink.proc.exitCode !== 0) throw await sink.failure("PNG encode");
 }

@@ -18,6 +18,7 @@ import {
   openVideoEncodePipe,
   type DecodedFrameStream,
   type MediaInfo,
+  type VideoEncoderPipe,
 } from "./media.js";
 import {
   DEFAULT_DEVICE_ID,
@@ -783,6 +784,14 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
   const wallStart = performance.now();
   const scene = validateScene(options.scene);
   const runtime = resolveRuntimeConfig(options.runtime);
+  for (const side of ["width", "height"] as const) {
+    const value = scene.resolution[side];
+    if (value % 2 !== 0) {
+      throw new Error(
+        `resolution.${side} (${value}) must be even for H.264 yuv420p video; use ${value - 1} or ${value + 1}.`,
+      );
+    }
+  }
   const wasm = loadWasmBindings();
   const { modelPath, hdrPath, glbBytes, hdrBytes, meta } = await loadDeviceAssets(scene);
 
@@ -871,6 +880,8 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
   }
   let pass1Ms = performance.now() - tPass1Start;
 
+  await mkdir(path.dirname(path.resolve(options.outputPath)), { recursive: true });
+
   // Phase B: Open FFmpeg Double-Pipe (PTS-locked VFR->CFR screen decode + H.264/AAC encode).
   let inputMediaInfo: MediaInfo | undefined;
   let decoder: DecodedFrameStream | null = null;
@@ -895,7 +906,6 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
     );
   }
 
-  await mkdir(path.dirname(path.resolve(options.outputPath)), { recursive: true });
   const encodeOpts: Parameters<typeof openVideoEncodePipe>[0] = {
     outputPath: options.outputPath,
     width: scene.resolution.width,
@@ -907,7 +917,7 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
   if (scene.screenClip?.keepAudio && inputMediaInfo?.hasAudio) {
     encodeOpts.audioSourcePath = scene.screenClip.path;
   }
-  const encoder = openVideoEncodePipe(encodeOpts);
+  let encoder: VideoEncoderPipe | null = null;
 
   const pass2ParamsJson = JSON.stringify({
     anisoMaxTaps: runtime.anisoMaxTaps,
@@ -921,6 +931,7 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
 
   let body: CachedPass1Frame | undefined;
   try {
+    encoder = openVideoEncodePipe(encodeOpts);
     for (let i = 0; i < totalFrames; i++) {
       const tRead = performance.now();
       const index = bodyIndices[i]!;
@@ -958,7 +969,9 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
     await encoder.finish();
     await cache.enforceDiskBudget(cacheKey);
   } finally {
-    if (decoder) await decoder.close();
+    // After a successful finish() FFmpeg has already exited and abort() does nothing.
+    await encoder?.abort();
+    await decoder?.close();
   }
 
   const result: RenderVideoResult = {
