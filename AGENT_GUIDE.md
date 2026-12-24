@@ -56,7 +56,9 @@ A good ad has many short shots, a new camera angle in each, and motion in every 
 4. **Sound.** Generate instrumental music at 120 bpm with a lift at the `reveal` or `open` shot, so the cuts fall on the beat; for other tempos stretch the shots to match, and the text times with them. Add a short sound for each camera swing, tap and card (`audio.sfx`).
 5. **Check like a viewer.** Render a `contact-sheet` with `--cols 6 --rows 4`. Fix what you see: an empty first frame, two neighbouring frames that look the same, a title touching the phone, cut-off text, the wrong moment of the recording. Then `validate --critique`, render, and look at frames of the finished video.
 
-Shots with `kind: "device"` take their camera from `motion.keyframes`. Useful distances: `cameraPosition` z 0.17 to 0.20 is a close-up, 0.24 the camera side, 0.38 to 0.40 a whole phone. Yaw 170 to 190 shows the back; go through 344 to 360 to spin on to the front.
+Shots with `kind: "device"` take their camera from `motion.keyframes`. Useful distances: `cameraPosition` z 0.17 to 0.20 is a close-up, 0.24 the camera side, 0.38 to 0.40 a whole phone. Yaw 170 to 190 shows the back; go through 344 to 360 to spin on to the front. With three or more keyframes in one camera move, give them `easing: "smooth_spline"`: the camera then passes through the middle ones without stopping.
+
+Three presets are finished camera moves and need no keyframes: `hero_three_quarter` (the whole phone turns slowly), `low_angle_pitch_reveal` (from close to the top edge back to the whole phone) and `diagonal_macro_glide` (a tilted close-up along the phone's side). `rollDeg: -1` mirrors them. With a `viewport`, the phone ends there at that size. Cut hard between them; a crossfade shows two phones.
 
 ### Foldable phone
 

@@ -245,6 +245,7 @@ function applyEasing(t: number, easing: SceneConfig["motion"]["easing"]): number
     case "ease_out_quint":
       return 1 - Math.pow(1 - u, 5);
     case "ease_in_out_sine":
+    case "smooth_spline":
       return -(Math.cos(Math.PI * u) - 1) / 2;
     case "ease_out_back": {
       const c1 = 1.70158;
@@ -298,6 +299,36 @@ function findKeyframeSegment(
   return { k0: last, k1: last, segT: 1 };
 }
 
+/**
+ * The keyframes as one continuous movement. `smooth_spline` passes through a keyframe without stopping,
+ * at a speed that fits the keyframes around it and the time between them.
+ */
+function keyframeBlend(sorted: MotionKeyframe[], timeSec: number): <T extends number | [number, number, number]>(of: (k: MotionKeyframe) => T) => T {
+  const { k0, k1, segT } = findKeyframeSegment(sorted, timeSec);
+  if (k0 === k1 || k1.easing !== "smooth_spline") {
+    return ((of) => {
+      const [a, b] = [of(k0), of(k1)];
+      return typeof a === "number" ? lerp(a, b as number, segT) : lerp3(a, b as [number, number, number], segT);
+    }) as ReturnType<typeof keyframeBlend>;
+  }
+  const at = sorted.indexOf(k0);
+  const before = sorted[at - 1];
+  const after = sorted[at + 2];
+  const span = Math.max(1e-6, k1.timeSec - k0.timeSec);
+  const t = Math.max(0, Math.min(1, (timeSec - k0.timeSec) / span));
+  const [t2, t3] = [t * t, t * t * t];
+  const blend = (get: (k: MotionKeyframe) => number) => {
+    // The path rests at its first and last keyframe.
+    const speed = (from: MotionKeyframe | undefined, to: MotionKeyframe | undefined) =>
+      from && to ? ((get(to) - get(from)) / Math.max(1e-6, to.timeSec - from.timeSec)) * span : 0;
+    return (2 * t3 - 3 * t2 + 1) * get(k0) + (t3 - 2 * t2 + t) * speed(before, k1) + (3 * t2 - 2 * t3) * get(k1) + (t3 - t2) * speed(k0, after);
+  };
+  return ((of) => {
+    if (typeof of(k0) === "number") return blend(of as (k: MotionKeyframe) => number);
+    return [0, 1, 2].map((axis) => blend((k) => (of(k) as [number, number, number])[axis]!));
+  }) as ReturnType<typeof keyframeBlend>;
+}
+
 function evaluateKeyframesPose(
   keyframes: MotionKeyframe[],
   timeSec: number,
@@ -305,18 +336,18 @@ function evaluateKeyframesPose(
   shadowOffsetY?: number,
 ): FramePosePayload {
   const sorted = [...keyframes].sort((a, b) => a.timeSec - b.timeSec);
-  const { k0, k1, segT } = findKeyframeSegment(sorted, timeSec);
-  const devPos = lerp3(k0.devicePosition, k1.devicePosition, segT);
+  const blend = keyframeBlend(sorted, timeSec);
+  const devPos = blend((k) => k.devicePosition);
   const floatOffset = floatAmplitude !== 0 ? Math.sin(timeSec * Math.PI * 0.85) * floatAmplitude : 0;
   const posY = devPos[1] + floatOffset;
 
   return {
     devicePosition: [devPos[0], posY, devPos[2]],
-    deviceRotationDeg: lerp3(k0.deviceRotationDeg, k1.deviceRotationDeg, segT),
-    deviceScale: lerp(k0.deviceScale, k1.deviceScale, segT),
-    cameraPosition: lerp3(k0.cameraPosition, k1.cameraPosition, segT),
-    cameraTarget: lerp3(k0.cameraTarget, k1.cameraTarget, segT),
-    cameraFovDeg: lerp(k0.cameraFovDeg, k1.cameraFovDeg, segT),
+    deviceRotationDeg: blend((k) => k.deviceRotationDeg),
+    deviceScale: blend((k) => k.deviceScale),
+    cameraPosition: blend((k) => k.cameraPosition),
+    cameraTarget: blend((k) => k.cameraTarget),
+    cameraFovDeg: blend((k) => k.cameraFovDeg),
     shadowScale: Math.max(0.45, 1.0 - posY * 5.0),
     ...(shadowOffsetY !== undefined ? { shadowOffsetY } : {}),
   };
@@ -328,6 +359,56 @@ interface PoseAccumulator {
   scale: number;
   camPos: [number, number, number];
   camTarget: [number, number, number];
+  fovDeg: number;
+}
+
+interface CameraMoveKey {
+  rotationDeg: [number, number, number];
+  camera: [number, number, number];
+  target: [number, number, number];
+  fovDeg: number;
+}
+
+/** Camera moves for a 0.16 m tall phone, from the first to the last frame. The last one sets the framing. */
+const CAMERA_MOVES: Partial<Record<ResolvedDeviceLayer["motionPreset"], { ease: SceneConfig["motion"]["easing"]; from: CameraMoveKey; to: CameraMoveKey }>> = {
+  hero_three_quarter: {
+    ease: "ease_in_out_sine",
+    from: { rotationDeg: [-2, 24, 5], camera: [0, 0, 0.34], target: [0, 0, 0], fovDeg: 36 },
+    to: { rotationDeg: [-2, 14, 2.5], camera: [0, 0, 0.328], target: [0, 0, 0], fovDeg: 36 },
+  },
+  low_angle_pitch_reveal: {
+    ease: "ease_out_cubic",
+    from: { rotationDeg: [-58, 0, 0], camera: [0, 0.056, 0.132], target: [0, 0.048, 0], fovDeg: 44 },
+    to: { rotationDeg: [-10, 0, 0], camera: [0, 0.002, 0.285], target: [0, 0, 0], fovDeg: 38 },
+  },
+  diagonal_macro_glide: {
+    ease: "ease_in_out_sine",
+    from: { rotationDeg: [-48, 28, 36], camera: [-0.012, 0.018, 0.168], target: [-0.006, 0.008, 0], fovDeg: 42 },
+    to: { rotationDeg: [-30, 17, 32], camera: [0.014, -0.012, 0.156], target: [0.012, -0.016, 0], fovDeg: 42 },
+  },
+};
+
+/** Plays a camera move. A negative `rollDeg` mirrors it; a `viewport` sets where the phone is and how big it ends. */
+function applyCameraMove(pose: PoseAccumulator, device: ResolvedDeviceLayer, tLinear: number, deviceHeightMeters: number): boolean {
+  const move = CAMERA_MOVES[device.motionPreset];
+  if (!move) return false;
+  const t = applyEasing(tLinear, device.motion.easing === "linear" ? "linear" : move.ease);
+  const side = device.motion.rollDeg < 0 ? -1 : 1;
+  const { from, to } = move;
+  const reach = device.viewport ? pose.camPos[2] / to.camera[2] : deviceHeightMeters / 0.1599;
+  const [pitch, yaw, roll] = lerp3(from.rotationDeg, to.rotationDeg, t);
+  // With a viewport the phone is in its place at the end, so the sideways part counts from there.
+  const [restX, restY] = device.viewport ? to.target : [0, 0];
+  const at = (a: [number, number, number], b: [number, number, number]): [number, number, number] => {
+    const [x, y, z] = lerp3(a, b, t);
+    return [(x - restX) * side * reach, (y - restY) * reach, z * reach];
+  };
+  const target = at(from.target, to.target);
+  pose.rot = [pitch, yaw * side, roll * side];
+  pose.camPos = at(from.camera, to.camera);
+  pose.camTarget = [pose.camTarget[0] + target[0], pose.camTarget[1] + target[1], pose.camTarget[2] + target[2]];
+  if (!device.viewport) pose.fovDeg = lerp(from.fovDeg, to.fovDeg, t);
+  return true;
 }
 
 function applyLegacyArchetypePose(
@@ -421,6 +502,7 @@ function applyCommercialShotMotion(
   deviceHeightMeters: number,
   screenSizeMeters?: { widthMeters: number; heightMeters: number },
 ): void {
+  if (applyCameraMove(pose, device, tLinear, deviceHeightMeters)) return;
   const m = device.motion;
   const floatWave = Math.sin(tLinear * Math.PI * 2.0) * m.floatAmplitude;
   if (applyRiseOrTiltMotion(pose, device, tLinear, te, floatWave)) return;
@@ -532,11 +614,12 @@ function computeRigidPose(
     scale: 1.0,
     camPos: useViewport ? [0, 0, camZ] : [0, 0.045, camZ],
     camTarget: useViewport ? [...targetOffset] : [targetOffset[0], -0.008 + targetOffset[1], targetOffset[2]],
+    fovDeg: device.motion.cameraFovDeg,
   };
   applyCommercialShotMotion(pose, device, tLinear, te, deviceOffset, targetOffset, aspectRatio, deviceHeightMeters, screenSizeMeters);
   return {
     devicePosition: pose.pos, deviceRotationDeg: pose.rot, deviceScale: pose.scale,
-    cameraPosition: pose.camPos, cameraTarget: pose.camTarget, cameraFovDeg: device.motion.cameraFovDeg,
+    cameraPosition: pose.camPos, cameraTarget: pose.camTarget, cameraFovDeg: pose.fovDeg,
     shadowScale: Math.max(0.45, 1.0 - (pose.pos[1] - deviceOffset[1]) * 6.0),
     ...(device.shadow.offsetY !== undefined ? { shadowOffsetY: device.shadow.offsetY } : {}),
   };

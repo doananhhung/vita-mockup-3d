@@ -10,6 +10,18 @@ Bắt đầu từ `v2.1`, mỗi phần tử trong `shots[]` có thể chọn `ki
 4. **Cảnh thẻ nổi Pop-out & làm mờ hậu cảnh (`deviceBlurPx`):** Đặt `deviceBlurPx: 10-16` (và `deviceBlurStartSec` nếu muốn máy sắc nét trước rồi mới mờ dần) để tạo chiều sâu trường ảnh (DOF) phía sau thẻ `kind: "callout"` nổi.
 5. **Thẻ số liệu & Endcard (`kind: "graphic"`):** Xen các nhịp 1 giây đếm số `kind: "counter"` đổi màu nền liên hoàn, và kết bằng endcard thuần logo + CTA ở `slot: "center"`.
 
+## Ba Cú Máy Dựng Sẵn
+
+| `motion.preset` | Chuyển động | Dùng khi |
+| :--- | :--- | :--- |
+| `hero_three_quarter` | Cả máy xoay chậm ở góc 3/4 | Mở màn, giới thiệu màn hình chính |
+| `low_angle_pitch_reveal` | Từ sát mép trên của máy, camera lùi ra tới khi thấy cả máy | Chuyển từ cảnh mở sang toàn bộ màn hình |
+| `diagonal_macro_glide` | Cận cảnh nghiêng chéo, trượt dọc thân máy | Khoe cạnh máy và chi tiết giao diện |
+
+- `rollDeg: -1` đảo chiều cú máy. Khi có `viewport`, máy dừng đúng vị trí và kích thước đó ở cuối cảnh.
+- Dùng `cut` giữa hai góc máy của cùng một điện thoại; `crossfade` làm hiện hai thân máy chồng nhau.
+- Tự viết `keyframes` có từ 3 mốc trở lên cho một cú lia: đặt `easing: "smooth_spline"` ở các mốc để camera không khựng lại ở giữa.
+
 ## Chọn `framing` Đúng Tỷ Lệ Khung Hình
 
 | Tỷ lệ video | `framing` khuyên dùng | `slot` chữ đi cặp | Ghi chú |

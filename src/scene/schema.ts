@@ -64,6 +64,7 @@ export const easingSchema = z.enum([
   "ease_out_quint",
   "ease_in_out_sine",
   "ease_out_back",
+  "smooth_spline",
 ]);
 export type EasingId = z.infer<typeof easingSchema>;
 
@@ -482,6 +483,9 @@ export const shotMotionPresetSchema = z.enum([
   "tilt_settle",
   "side_dock",
   "hero_outro",
+  "hero_three_quarter",
+  "low_angle_pitch_reveal",
+  "diagonal_macro_glide",
   "hero_reveal",
   "gentle_float",
   "turntable_360",
