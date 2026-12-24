@@ -148,3 +148,16 @@ test("a few milliseconds past the last frame are ignored by default", () => {
   assert.equal(resolveClipRange({}, source, 2).sourceEndSec, 2);
   assert.equal(resolveClipRange({ sourceEndSec: 2.05 }, source, 2).sourceEndSec, 2.05);
 });
+
+test("bars of up to 2 px per side are cropped instead of padded and not reported", () => {
+  const texture = { width: 360, height: 778 };
+  const aspect = 360 / 778;
+  // A recording 3 px short of the screen's shape in total.
+  const hairline = fitClip({ width: 360, height: 775 }, aspect, texture, "contain");
+  assert.deepEqual(hairline.screenRect, { x: 0, y: 0, ...texture });
+  assert.ok(hairline.visibleSource.width < 360 && hairline.visibleSource.x > 0);
+  const planned = planClip({ options: { endBehavior: "hold" }, timeline: cfr(10, 10), fit: hairline, outputFps: 10, totalFrames: 10 });
+  assert.deepEqual(planned.warnings, []);
+  const bars = fitClip({ width: 360, height: 760 }, aspect, texture, "contain");
+  assert.equal(bars.screenRect.height, 760);
+});

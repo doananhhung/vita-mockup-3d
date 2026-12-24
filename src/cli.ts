@@ -14,20 +14,46 @@ import {
 } from "./index.js";
 import { describeUnknownName } from "./suggest.js";
 
-/** Options each command accepts: `values` take an argument, `switches` do not. */
-const COMMANDS: Record<string, { values?: string[]; switches?: string[]; positionals?: number }> = {
-  preflight: { values: ["--device"] },
-  devices: {},
-  inspect: { positionals: 1 },
-  validate: { positionals: 1 },
-  preview: { values: ["--scene", "--out", "--progress", "--frame", "--transparent"], switches: ["--overwrite"] },
-  "contact-sheet": { values: ["--scene", "--out", "--cols", "--rows", "--cell-width"], switches: ["--overwrite"] },
-  render: { values: ["--scene", "--out"], switches: ["--overwrite"] },
+interface CommandSpec {
+  usage: string;
+  /** Options that take an argument. */
+  values?: string[];
+  /** Options of `values` that may also be given bare, meaning this argument. */
+  bare?: Record<string, string>;
+  /** Options that take none. */
+  switches?: string[];
+  positionals?: number;
+}
+
+const COMMANDS: Record<string, CommandSpec> = {
+  preflight: { usage: "preflight [--device <id>]", values: ["--device"] },
+  devices: { usage: "devices" },
+  inspect: { usage: "inspect <media-file>", positionals: 1 },
+  validate: { usage: "validate <scene.json>", positionals: 1 },
+  preview: {
+    usage: "preview --scene <scene.json> --out <preview.png> [--progress 0.5 | --frame N] [--transparent [true|false]] [--overwrite]",
+    values: ["--scene", "--out", "--progress", "--frame", "--transparent"],
+    bare: { "--transparent": "true" },
+    switches: ["--overwrite"],
+  },
+  "contact-sheet": {
+    usage: "contact-sheet --scene <scene.json> --out <sheet.png> [--cols 3] [--rows 3] [--cell-width 360] [--overwrite]",
+    values: ["--scene", "--out", "--cols", "--rows", "--cell-width"],
+    switches: ["--overwrite"],
+  },
+  render: {
+    usage: "render --scene <scene.json> --out <output.mp4|.mov|.mkv> [--overwrite]",
+    values: ["--scene", "--out"],
+    switches: ["--overwrite"],
+  },
   bench: {
+    usage: "bench [--duration 2] [--fps N] [--width N] [--height N] [--clip-a <f>] [--clip-b <f>] [--out-dir <dir>] [--keep] [--aniso-ab]",
     values: ["--duration", "--fps", "--width", "--height", "--clip-a", "--clip-b", "--out-dir"],
     switches: ["--keep", "--aniso-ab"],
   },
 };
+
+const usage = (command: string): string => `Usage: vita-mockup-3d ${COMMANDS[command]!.usage}`;
 
 /** Rejects unknown, repeated or incomplete options instead of ignoring them. */
 function parseArgs(command: string, args: string[]) {
@@ -42,9 +68,15 @@ function parseArgs(command: string, args: string[]) {
     if (spec.switches?.includes(arg)) {
       switches.add(arg);
     } else if (spec.values?.includes(arg)) {
-      const value = args[++i];
-      if (value === undefined || value.startsWith("--")) throw new Error(`Option ${arg} needs a value.`);
-      values.set(arg, value);
+      const value = args[i + 1];
+      if (value !== undefined && !value.startsWith("--")) {
+        values.set(arg, value);
+        i++;
+      } else {
+        const implied = spec.bare?.[arg];
+        if (implied === undefined) throw new Error(`Option ${arg} needs a value.`);
+        values.set(arg, implied);
+      }
     } else if (arg.startsWith("-")) {
       throw new Error(
         known.length ? describeUnknownName("option", arg, known) : `"${command}" takes no options; got ${arg}.`,
@@ -66,7 +98,12 @@ function parseArgs(command: string, args: string[]) {
 
 async function main(): Promise<void> {
   const [command, ...rest] = process.argv.slice(2);
-  const flags = command !== undefined && Object.hasOwn(COMMANDS, command) ? parseArgs(command, rest) : null;
+  const known = command !== undefined && Object.hasOwn(COMMANDS, command);
+  if (known && rest.some((arg) => arg === "--help" || arg === "-h")) {
+    console.log(usage(command));
+    return;
+  }
+  const flags = known ? parseArgs(command, rest) : null;
   switch (command) {
     case "preflight": {
       const report = await preflight(flags!.values.get("--device") ?? DEFAULT_DEVICE_ID);
@@ -81,14 +118,14 @@ async function main(): Promise<void> {
     }
     case "inspect": {
       const target = flags!.positionals[0];
-      if (!target) throw new Error("Usage: vita-mockup-3d inspect <media-file>");
+      if (!target) throw new Error(usage(command));
       const info = await inspectMedia(target);
       console.log(JSON.stringify(info, null, 2));
       return;
     }
     case "validate": {
       const target = flags!.positionals[0];
-      if (!target) throw new Error("Usage: vita-mockup-3d validate <scene.json>");
+      if (!target) throw new Error(usage(command));
       const raw = JSON.parse(await readFile(target, "utf8")) as unknown;
       const valid = validateScene(raw);
       console.log(JSON.stringify({ ok: true, scene: valid }, null, 2));
@@ -98,13 +135,11 @@ async function main(): Promise<void> {
       const sceneFile = flags!.values.get("--scene");
       const outFile = flags!.values.get("--out");
       if (!sceneFile || !outFile) {
-        throw new Error(
-          "Usage: vita-mockup-3d preview --scene <scene.json> --out <preview.png> [--progress 0.5 | --frame N] [--transparent true|false] [--overwrite]",
-        );
+        throw new Error(usage(command));
       }
       const progress = flags!.number("--progress");
       const frame = flags!.number("--frame");
-      const transparentRaw = flags!.values.get("--transparent");
+      const transparentRaw = flags!.values.get("--transparent")?.toLowerCase();
       if (transparentRaw !== undefined && transparentRaw !== "true" && transparentRaw !== "false") {
         throw new Error(`--transparent must be true or false, got "${transparentRaw}".`);
       }
@@ -128,9 +163,7 @@ async function main(): Promise<void> {
       const sceneFile = flags!.values.get("--scene");
       const outFile = flags!.values.get("--out");
       if (!sceneFile || !outFile) {
-        throw new Error(
-          "Usage: vita-mockup-3d contact-sheet --scene <scene.json> --out <sheet.png> [--cols 3] [--rows 3] [--cell-width 360] [--overwrite]",
-        );
+        throw new Error(usage(command));
       }
       const cols = flags!.number("--cols");
       const rows = flags!.number("--rows");
@@ -151,7 +184,7 @@ async function main(): Promise<void> {
       const sceneFile = flags!.values.get("--scene");
       const outFile = flags!.values.get("--out");
       if (!sceneFile || !outFile) {
-        throw new Error("Usage: vita-mockup-3d render --scene <scene.json> --out <output.mp4> [--overwrite]");
+        throw new Error(usage(command));
       }
       const raw = JSON.parse(await readFile(sceneFile, "utf8")) as unknown;
       const res = await renderVideo({

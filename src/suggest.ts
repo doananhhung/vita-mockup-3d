@@ -13,8 +13,17 @@ function editDistance(a: string, b: string): number {
   return previous[b.length]!;
 }
 
-/** The closest candidate (ignoring case), or the whole list when nothing is close. */
-export function describeUnknownName(kind: string, name: string, candidates: readonly string[]): string {
+/**
+ * The place the name belongs to when it is valid elsewhere, else the closest candidate (ignoring
+ * case), else the whole list.
+ */
+export function describeUnknownName(
+  kind: string,
+  name: string,
+  candidates: readonly string[],
+  elsewhere: readonly string[] = [],
+): string {
+  if (elsewhere.length) return `Unknown ${kind} "${name}" here. It belongs at ${elsewhere.join(" or ")}.`;
   let best: string | undefined;
   let bestDistance = Infinity;
   for (const candidate of candidates) {
@@ -24,8 +33,10 @@ export function describeUnknownName(kind: string, name: string, candidates: read
       bestDistance = distance;
     }
   }
+  // Two edits turn one short name into almost any other.
+  const allowed = name.length < 5 ? 1 : Math.max(2, Math.floor(name.length / 2));
   const hint =
-    best !== undefined && bestDistance <= Math.max(2, Math.floor(name.length / 2))
+    best !== undefined && bestDistance <= allowed
       ? `Did you mean "${best}"?`
       : `Valid ${kind}s: ${candidates.join(", ")}.`;
   return `Unknown ${kind} "${name}". ${hint}`;

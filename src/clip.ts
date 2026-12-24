@@ -194,6 +194,9 @@ export function screenTextureSize(screenAspect: number, maxScreenWidth: number, 
   return { width, height: Math.max(2, Math.round(width / screenAspect) & ~1) };
 }
 
+/** Bars up to this width per side are cropped away instead: a rounding difference, not a choice. */
+const HAIRLINE_PX = 2;
+
 /**
  * Places the clip on the screen without stretching. `screenAspect` is the physical width/height of
  * the device screen. `contain` shows the whole clip and pads; `cover` fills and crops centrally.
@@ -208,7 +211,9 @@ export function fitClip(
   const ratio = source.width / source.height / screenAspect;
   const visibleSource = { x: 0, y: 0, width: source.width, height: source.height };
   const screenRect = { x: 0, y: 0, width: texture.width, height: texture.height };
-  if (fit === "cover") {
+  const bars =
+    ratio > 1 ? texture.height - Math.round(texture.height / ratio) : texture.width - Math.round(texture.width * ratio);
+  if (fit === "cover" || bars <= 2 * HAIRLINE_PX) {
     if (ratio > 1) visibleSource.width = source.width / ratio;
     else visibleSource.height = source.height * ratio;
     visibleSource.x = (source.width - visibleSource.width) / 2;

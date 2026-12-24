@@ -81,3 +81,25 @@ test("CLI rejects unknown, incomplete and non-numeric options", () => {
     assert.match(out, message);
   }
 });
+
+test("a key written at the wrong level is told where it belongs", () => {
+  assert.throws(() => validateScene({ ...base(), fit: "cover" }), /Unknown key "fit" here\. It belongs at screenClip\.fit\./);
+  assert.throws(() => validateScene({ ...base(), motion: { archetype: "keyframes", deviceScale: 2 } }), /motion: Unknown key "deviceScale" here\. It belongs at motion\.keyframes\[\]\.deviceScale\./);
+});
+
+test("a short unknown key is not turned into an unrelated one", () => {
+  assert.throws(() => validateScene({ ...base(), foo: 1 }), /Unknown key "foo"\. Valid keys:/);
+});
+
+test("CLI: help for a command, a bare --transparent, and no repeated options", () => {
+  for (const flag of ["--help", "-h"]) {
+    const { code, out } = cli("render", flag);
+    assert.equal(code, 0);
+    assert.match(out, /Usage: vita-mockup-3d render --scene/);
+  }
+  // Accepted forms get as far as reading the scene file.
+  for (const extra of [["--transparent"], ["--transparent", "--overwrite"], ["--transparent", "TRUE"]]) {
+    assert.match(cli("preview", "--scene", "none.json", "--out", "o.png", ...extra).out, /none\.json/, extra.join(" "));
+  }
+  assert.match(cli("render", "--out", "a.mp4", "--out", "b.mp4").out, /--out is given twice/);
+});

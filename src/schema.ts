@@ -1,6 +1,24 @@
 import { z } from "zod";
 import { describeUnknownName } from "./suggest.js";
 
+/** Every place in a scene where `key` is valid, for keys written at the wrong level. */
+function placesOfKey(key: string): string[] {
+  const places: string[] = [];
+  const walk = (schema: z.ZodTypeAny, prefix: string): void => {
+    if (schema instanceof z.ZodObject) {
+      for (const [name, child] of Object.entries(schema.shape as z.ZodRawShape)) {
+        if (name === key && prefix) places.push(prefix + name);
+        walk(child, `${prefix}${name}.`);
+      }
+    } else if (schema instanceof z.ZodOptional) walk(schema.unwrap() as z.ZodTypeAny, prefix);
+    else if (schema instanceof z.ZodDefault) walk(schema.removeDefault() as z.ZodTypeAny, prefix);
+    else if (schema instanceof z.ZodEffects) walk(schema.innerType() as z.ZodTypeAny, prefix);
+    else if (schema instanceof z.ZodArray) walk(schema.element as z.ZodTypeAny, `${prefix.slice(0, -1)}[].`);
+  };
+  walk(sceneConfigSchema, "");
+  return places;
+}
+
 /** `z.object` that rejects unknown keys and suggests the closest valid one. */
 function strictObject<T extends z.ZodRawShape>(shape: T) {
   const keys = Object.keys(shape);
@@ -9,7 +27,7 @@ function strictObject<T extends z.ZodRawShape>(shape: T) {
       errorMap: (issue, context) => ({
         message:
           issue.code === z.ZodIssueCode.unrecognized_keys
-            ? issue.keys.map((key) => describeUnknownName("key", key, keys)).join(" ")
+            ? issue.keys.map((key) => describeUnknownName("key", key, keys, placesOfKey(key))).join(" ")
             : context.defaultError,
       }),
     })
