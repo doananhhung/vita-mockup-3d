@@ -165,3 +165,7 @@ Identical poses share one Pass 1 body render within a video. The screen still up
 | iphone-18-pro-max | iPhone 18 Pro Max by Ranguel | 1320 × 2868 |
 
 These unofficial models are supplied under CC BY 4.0. See [credits and modifications](./CREDITS.md).
+
+### iPhone Duo Concept
+
+Use `iphone-duo` for the open inner display (2048 × 1442 input) or `iphone-duo-folded` for the closed cover display (1080 × 1610). These are fixed hinge poses. Choose one per shot. The cover is dark when open. Use a landscape canvas for the open phone, or increase cameraDistance to about 0.56 for 9:16 framing.

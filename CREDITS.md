@@ -25,3 +25,5 @@ All three models below are licensed under [CC BY 4.0](https://creativecommons.or
 - [Samsung S26 Ultra](https://sketchfab.com/3d-models/samsung-s26-ultra-7ff228963ea446f39f46a5541f71e352) by Sagar Modi (@modis1761), with credit to Samsung. Adjusted camera glass for the CPU renderer.
 - [Galaxy-s23-ultra-green](https://sketchfab.com/3d-models/galaxy-s23-ultra-green-53b8afbb68b84b35b17001013adaf9de) by Cllli (ossssn in the downloaded GLB metadata).
 - [iPhone 18 Pro Max](https://sketchfab.com/3d-models/iphone-18-pro-max-00c7189b1cb84cc79dc4d919400f3f03) by Ranguel. Reoriented the phone, separated the OLED, removed the front overlay and wallpaper, simplified texture maps and adjusted camera and aluminum materials.
+
+- [iPhone Duo Concept](https://sketchfab.com/3d-models/iphone-duo-concept-aa49878c364f434f839ecd783e2f980c) by Ranguel, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Unofficial concept adapted into open and folded poses with centered geometry, mapped inner or outer display, simplified texture maps, adjusted glass and inactive cover. Original rig and animation omitted.

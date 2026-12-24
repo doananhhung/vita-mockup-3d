@@ -1,0 +1,27 @@
+{
+  "deviceId": "iphone-duo-folded",
+  "displayName": "iPhone Duo Concept (Folded)",
+  "version": "1.0.0",
+  "dimensionsMeters": {
+    "width": 0.0856796019104318,
+    "height": 0.12118,
+    "depth": 0.015507643257397128
+  },
+  "triangleCount": 47832,
+  "glbSizeBytes": 3605724,
+  "dracoCompressed": false,
+  "screens": [
+    {
+      "id": 0,
+      "nodeName": "SCREEN_0",
+      "materialName": "SCREEN_0_display",
+      "widthMeters": 0.07720079069484824,
+      "heightMeters": 0.11510123433224204,
+      "aspectRatio": 0.670720788901417,
+      "recommendedResolutionPx": [
+        1080,
+        1610
+      ]
+    }
+  ]
+}
