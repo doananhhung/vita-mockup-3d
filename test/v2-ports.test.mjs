@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { compareVideos, probeSceneFrame, renderContactSheet, renderPreview, renderVideo, validateSceneAny as validateScene } from "../dist/index.js";
+import { compareVideos, probeSceneFrame, renderContactSheet, renderPreview, renderVideo, validateSceneAny as validateScene, renderBackgroundFrameRgb24 } from "../dist/index.js";
 import { decodeFrames, ffmpeg, ffprobeJson, freshDir, frontalScene, makeClip, pixel } from "./helpers.mjs";
 
 const dir = freshDir("v2-ports");
@@ -253,4 +253,16 @@ test("a cut-off body frame in the cache is rendered again", { timeout: 120000 },
   assert.equal(again.pass1RenderedFrames, 1);
   assert.ok(readFileSync(damaged).length > 200);
   assert.deepEqual(cached().filter((entry) => entry.includes(".tmp-")), []);
+});
+
+test("a soft gradient is dithered instead of rounded into bands, and flat colours stay exact", () => {
+  const solid = renderBackgroundFrameRgb24({ type: "solid", rgb: [12, 34, 56] }, 16, 16, [], 0);
+  assert.ok(solid.every((value, i) => value === [12, 34, 56][i % 3]));
+  const gradient = renderBackgroundFrameRgb24({ type: "linear_gradient", topRgb: [10, 10, 10], bottomRgb: [12, 12, 12] }, 64, 256, [], 0);
+  for (let top = 0; top < 256; top += 8) {
+    let sum = 0;
+    for (let y = top; y < top + 8; y++) for (let x = 0; x < 64; x++) sum += gradient[(y * 64 + x) * 3];
+    const wanted = 10 + (2 * (top + 3.5)) / 255;
+    assert.ok(Math.abs(sum / 512 - wanted) < 0.05, `rows from ${top}: mean ${sum / 512}, wanted ${wanted}`);
+  }
 });

@@ -139,7 +139,7 @@ export interface ComputeStep2CacheKeyParams {
  */
 export function computeStep2CacheKey(params: ComputeStep2CacheKeyParams): string {
   const payload = {
-    v: 4,
+    v: 5,
     maxScreenWidth: params.runtime.maxScreenWidth,
     step1Keys: params.step1Keys,
     resolution: params.timeline.resolution,

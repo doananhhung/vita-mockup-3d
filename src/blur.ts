@@ -327,6 +327,32 @@ export function applyOpticalBlurRgba(
   return blurred;
 }
 
+// Soft gradients rounded straight to bytes show as rings after encoding, so they are computed unrounded
+// and turned into bytes once, with a fixed 8x8 ordered dither. Whole numbers come through unchanged.
+const DITHER = Float32Array.from(
+  [
+    0, 32, 8, 40, 2, 34, 10, 42, 48, 16, 56, 24, 50, 18, 58, 26, 12, 44, 4, 36, 14, 46, 6, 38, 60, 28, 52, 20, 62, 30, 54, 22,
+    3, 35, 11, 43, 1, 33, 9, 41, 51, 19, 59, 27, 49, 17, 57, 25, 15, 47, 7, 39, 13, 45, 5, 37, 63, 31, 55, 23, 61, 29, 53, 21,
+  ],
+  (step) => (step + 0.5) / 64,
+);
+
+let unrounded = new Float32Array(0);
+
+function ditherToRgb24(src: Float32Array, width: number): Uint8Array {
+  const out = new Uint8Array(src.length);
+  for (let y = 0, start = 0; start < src.length; y++, start += width * 3) {
+    for (let x = 0, i = start; x < width; x++, i += 3) {
+      // One threshold for all three channels, so the pattern is in brightness, which 4:2:0 keeps.
+      const threshold = DITHER[((y & 7) << 3) | (x & 7)]!;
+      out[i] = src[i]! + threshold;
+      out[i + 1] = src[i + 1]! + threshold;
+      out[i + 2] = src[i + 2]! + threshold;
+    }
+  }
+  return out;
+}
+
 function writeSolidRgb24(out: Uint8Array, rgb: [number, number, number]): void {
   const [r, g, b] = rgb;
   for (let i = 0; i < out.byteLength; i += 3) {
@@ -337,7 +363,7 @@ function writeSolidRgb24(out: Uint8Array, rgb: [number, number, number]): void {
 }
 
 function writeLinearGradientRgb24(
-  out: Uint8Array,
+  out: Float32Array,
   width: number,
   height: number,
   topRgb: [number, number, number],
@@ -346,9 +372,9 @@ function writeLinearGradientRgb24(
   const denom = Math.max(1, height - 1);
   for (let y = 0; y < height; y++) {
     const t = y / denom;
-    const r = clampByte(topRgb[0] + (bottomRgb[0] - topRgb[0]) * t);
-    const g = clampByte(topRgb[1] + (bottomRgb[1] - topRgb[1]) * t);
-    const b = clampByte(topRgb[2] + (bottomRgb[2] - topRgb[2]) * t);
+    const r = topRgb[0] + (bottomRgb[0] - topRgb[0]) * t;
+    const g = topRgb[1] + (bottomRgb[1] - topRgb[1]) * t;
+    const b = topRgb[2] + (bottomRgb[2] - topRgb[2]) * t;
     const rowOff = y * width * 3;
     for (let x = 0; x < width; x++) {
       const idx = rowOff + x * 3;
@@ -360,7 +386,7 @@ function writeLinearGradientRgb24(
 }
 
 function writeRadialGradientRgb24(
-  out: Uint8Array,
+  out: Float32Array,
   width: number,
   height: number,
   bg: Extract<BackgroundConfigV2, { type: "radial_gradient" }>,
@@ -377,15 +403,15 @@ function writeRadialGradientRgb24(
       const dist = Math.min(1, Math.hypot(dx, dy) * invRad);
       const t = dist * dist * (3 - 2 * dist);
       const idx = rowOff + x * 3;
-      out[idx] = clampByte(bg.innerRgb[0] + (bg.outerRgb[0] - bg.innerRgb[0]) * t);
-      out[idx + 1] = clampByte(bg.innerRgb[1] + (bg.outerRgb[1] - bg.innerRgb[1]) * t);
-      out[idx + 2] = clampByte(bg.innerRgb[2] + (bg.outerRgb[2] - bg.innerRgb[2]) * t);
+      out[idx] = bg.innerRgb[0] + (bg.outerRgb[0] - bg.innerRgb[0]) * t;
+      out[idx + 1] = bg.innerRgb[1] + (bg.outerRgb[1] - bg.innerRgb[1]) * t;
+      out[idx + 2] = bg.innerRgb[2] + (bg.outerRgb[2] - bg.innerRgb[2]) * t;
     }
   }
 }
 
 function writeMeshGradientRgb24(
-  out: Uint8Array,
+  out: Float32Array,
   width: number,
   height: number,
   bg: Extract<BackgroundConfigV2, { type: "mesh_gradient" }>,
@@ -401,7 +427,7 @@ function writeMeshGradientRgb24(
       for (let c = 0; c < 3; c++) {
         const top = bg.topLeftRgb[c]! + (bg.topRightRgb[c]! - bg.topLeftRgb[c]!) * u;
         const bot = bg.bottomLeftRgb[c]! + (bg.bottomRightRgb[c]! - bg.bottomLeftRgb[c]!) * u;
-        out[idx + c] = clampByte(top + (bot - top) * v);
+        out[idx + c] = top + (bot - top) * v;
       }
     }
   }
@@ -439,6 +465,37 @@ function assertValidGraphicDimensions(width: number, height: number): void {
   }
 }
 
+function composeBackground(
+  bg: BackgroundConfigV2,
+  width: number,
+  height: number,
+  orbs: readonly AmbientOrbConfig[],
+  timeSec: number,
+  decodedImageRgb?: Buffer,
+): Uint8Array {
+  assertValidGraphicDimensions(width, height);
+  if (!Number.isFinite(timeSec)) throw new Error(`Invalid background time (${String(timeSec)})`);
+  const length = width * height * 3;
+  if (bg.type === "transparent") return new Uint8Array(length);
+  if (bg.type === "image" && decodedImageRgb?.byteLength !== length) {
+    throw new Error(`Graphic shot image background "${bg.path}" requires decoded RGB24 buffer (${length} bytes)`);
+  }
+  const visible = orbs.filter((orb) => orb.opacity > 0);
+  const gradient = bg.type !== "solid" && bg.type !== "image";
+  const flat = gradient ? null : new Uint8Array(length);
+  if (bg.type === "solid") writeSolidRgb24(flat!, bg.rgb);
+  if (bg.type === "image") writeImageBgRgb24(flat!, width, height, decodedImageRgb!, bg.dim, bg.vignette);
+  if (flat && visible.length === 0) return flat;
+
+  if (unrounded.length !== length) unrounded = new Float32Array(length);
+  if (flat) unrounded.set(flat);
+  if (bg.type === "linear_gradient") writeLinearGradientRgb24(unrounded, width, height, bg.topRgb, bg.bottomRgb);
+  if (bg.type === "radial_gradient") writeRadialGradientRgb24(unrounded, width, height, bg);
+  if (bg.type === "mesh_gradient") writeMeshGradientRgb24(unrounded, width, height, bg);
+  for (const orb of visible) blendSingleOrbRgb24(unrounded, width, height, orb, timeSec);
+  return ditherToRgb24(unrounded, width);
+}
+
 /**
  * Renders a static v2 background directly to an RGB24 buffer for `graphic` shots
  * without invoking the 3D Rust/WASM Step 1 pipeline.
@@ -449,30 +506,7 @@ export function renderGraphicBackgroundRgb24(
   height: number,
   decodedImageRgb?: Buffer,
 ): Uint8Array {
-  assertValidGraphicDimensions(width, height);
-  const out = new Uint8Array(width * height * 3);
-  switch (bg.type) {
-    case "transparent":
-      return out;
-    case "solid":
-      writeSolidRgb24(out, bg.rgb);
-      return out;
-    case "linear_gradient":
-      writeLinearGradientRgb24(out, width, height, bg.topRgb, bg.bottomRgb);
-      return out;
-    case "radial_gradient":
-      writeRadialGradientRgb24(out, width, height, bg);
-      return out;
-    case "mesh_gradient":
-      writeMeshGradientRgb24(out, width, height, bg);
-      return out;
-    case "image":
-      if (!decodedImageRgb || decodedImageRgb.byteLength !== out.byteLength) {
-        throw new Error(`Graphic shot image background "${bg.path}" requires decoded RGB24 buffer (${out.byteLength} bytes)`);
-      }
-      writeImageBgRgb24(out, width, height, decodedImageRgb, bg.dim, bg.vignette);
-      return out;
-  }
+  return composeBackground(bg, width, height, [], 0, decodedImageRgb);
 }
 
 /**
@@ -498,7 +532,7 @@ export function renderGraphicBackgroundRgba(
 }
 
 function blendSingleOrbRgb24(
-  dstRgb24: Uint8Array,
+  dstRgb24: Float32Array,
   width: number,
   height: number,
   orb: AmbientOrbConfig,
@@ -524,9 +558,9 @@ function blendSingleOrbRgb24(
       const alpha = orb.opacity * falloff * falloff * (3 - 2 * falloff);
       const invA = 1 - alpha;
       const idx = rowOff + x * 3;
-      dstRgb24[idx] = Math.round(dstRgb24[idx]! * invA + or * alpha);
-      dstRgb24[idx + 1] = Math.round(dstRgb24[idx + 1]! * invA + og * alpha);
-      dstRgb24[idx + 2] = Math.round(dstRgb24[idx + 2]! * invA + ob * alpha);
+      dstRgb24[idx] = dstRgb24[idx]! * invA + or * alpha;
+      dstRgb24[idx + 1] = dstRgb24[idx + 1]! * invA + og * alpha;
+      dstRgb24[idx + 2] = dstRgb24[idx + 2]! * invA + ob * alpha;
     }
   }
 }
@@ -549,10 +583,12 @@ export function applyAmbientOrbsRgb24(
   if (dstRgb24.byteLength !== expected) {
     throw new Error(`Orb buffer size mismatch: expected ${expected} bytes, got ${dstRgb24.byteLength}`);
   }
+  const blended = Float32Array.from(dstRgb24);
   for (const orb of orbs) {
     if (orb.opacity <= 0) continue;
-    blendSingleOrbRgb24(dstRgb24, width, height, orb, timeSec);
+    blendSingleOrbRgb24(blended, width, height, orb, timeSec);
   }
+  for (let i = 0; i < expected; i++) dstRgb24[i] = Math.round(blended[i]!);
 }
 
 /**
@@ -566,11 +602,7 @@ export function renderBackgroundFrameRgb24(
   timeSec: number,
   decodedImageRgb?: Buffer,
 ): Uint8Array {
-  const rgb = renderGraphicBackgroundRgb24(bg, width, height, decodedImageRgb);
-  if (orbs.length > 0 && bg.type !== "transparent") {
-    applyAmbientOrbsRgb24(rgb, width, height, orbs, timeSec);
-  }
-  return rgb;
+  return composeBackground(bg, width, height, orbs, timeSec, decodedImageRgb);
 }
 
 /**
