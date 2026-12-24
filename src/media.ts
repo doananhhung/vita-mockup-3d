@@ -148,7 +148,12 @@ export async function verifyOutput(
   check("width", video?.width, expected.width);
   check("height", video?.height, expected.height);
   check("decoded frame count", Number(video?.nb_read_frames ?? 0), expected.frames);
-  if (expected.fps !== undefined) check("frame rate", parseRationalFps(video?.r_frame_rate), expected.fps);
+  // One frame has no interval to measure; containers then report whatever they guess.
+  if (expected.fps !== undefined && expected.frames > 1) {
+    // The average rate: for Matroska the base rate is a guess (1 fps reads back as 2).
+    const fps = parseRationalFps(video?.avg_frame_rate);
+    if (Math.abs(fps - expected.fps) > expected.fps * 0.01) problems.push(`frame rate is ${fps}, expected ${expected.fps}`);
+  }
   if (expected.hasAudio !== undefined) {
     check("audio", parsed.streams.some((s) => s.codec_type === "audio"), expected.hasAudio);
   }

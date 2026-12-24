@@ -76,6 +76,12 @@ test("a one-frame video passes verification", async () => {
   assert.equal(ffprobeJson(f.path("out.mp4"), ["-count_frames"]).streams[0].nb_read_frames, "1");
 });
 
+test("a one-frame Matroska file passes verification although it reports another frame rate", async () => {
+  const f = folder("one-frame-mkv");
+  await renderVideo(video(f.path("out.mkv"), { scene: small({ fps: 1, durationSec: 1 }) }));
+  assert.deepEqual(f.list(), ["out.mkv"]);
+});
+
 test("a failed render leaves the old file untouched and no temporary file", async () => {
   const f = folder("failed", { "out.mp4": OLD });
   // A turning phone, so the composite loop reads a new Pass 1 frame each time.
