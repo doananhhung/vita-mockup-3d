@@ -77,7 +77,7 @@ npx vita-mockup-3d bench --v2 --duration 8
 
 ## Version 1.0 scenes: checked output and exact clips
 
-The rules in this section hold for `schemaVersion: "1.0"` scenes rendered without draft mode or safe-zone guides. Version 2.0 scenes do not have all of them yet: they replace existing files, write untagged colour and ignore unknown keys.
+The rules in this section hold for `schemaVersion: "1.0"` scenes rendered without draft mode or safe-zone guides. Version 2.0 scenes do not have all of them yet: they write untagged colour and ignore unknown keys. Their output files follow the same rules as below.
 
 Clips are mapped the same way in both. In a version 2.0 scene a `screenSegment` takes `fit`, `padRgb`, `startSec`, `endSec` (source seconds), `playbackRate`, `holdEndFrame` and `keepAudio`, and its times count from the start of the shot.
 
@@ -85,7 +85,7 @@ Unknown keys in a version 1.0 scene, at any depth, are errors that suggest the c
 
 ### Output files
 
-`render`, `preview` and `contact-sheet` write to a temporary `.vita-*.tmp.*` file next to the destination, decode it to check size, frame count, frame rate and audio, and only then give it the requested name. An existing file is an error unless you pass `--overwrite` (API: `overwrite: true`). A failed render leaves an existing file untouched. Killing the process may leave the temporary file behind.
+`render`, `preview`, `contact-sheet`, `probe`, `compare`, `analyze-ref` and `compose --out` write to a temporary `.vita-*.tmp.*` file next to the destination, decode it to check size, frame count, frame rate and audio, and only then give it the requested name. An existing file is an error unless you pass `--overwrite` (API: `overwrite: true`). A failed render leaves an existing file untouched. Killing the process may leave the temporary file behind.
 
 Refused even with `--overwrite`: a directory (or a link to one), and the screen clip used as the output, under any name that reaches the same file. A symbolic link to a file is replaced by the new file, and what it pointed to is left alone; a hard link is detached the same way. A file that is read-only or open in another program may refuse to be replaced.
 

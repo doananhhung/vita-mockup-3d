@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { readFile, writeFile } from "node:fs/promises";
+import { publishOutput } from "./publish.js";
 import {
   analyzeReferenceVideo,
   compareVideos,
@@ -251,6 +252,7 @@ async function handleAnalyzeRef(rest: string[]): Promise<void> {
   const cellWidth = parseFiniteNumberFlag(rest, "--cell-width");
   const report = await analyzeReferenceVideo({
     videoPath,
+    overwrite: rest.includes("--overwrite"),
     ...(outStoryboardPath ? { outStoryboardPath } : {}),
     ...(sceneThreshold !== undefined ? { sceneThreshold } : {}),
     ...(minShotSec !== undefined ? { minShotSec } : {}),
@@ -284,6 +286,7 @@ async function handleCompare(rest: string[]): Promise<void> {
   const rightLabel = parseFlag(rest, "--right-label");
   const report = await compareVideos({
     leftPath, rightPath, outputPath,
+    overwrite: rest.includes("--overwrite"),
     ...(timesSec && timesSec.length > 0 ? { timesSec } : {}),
     ...(sampleCount !== undefined ? { sampleCount } : {}),
     ...(cellWidth !== undefined ? { cellWidth } : {}),
@@ -306,6 +309,7 @@ async function handleProbe(rest: string[]): Promise<void> {
   const safeZone = parseSafeZoneFlag(rest);
   const report = await probeSceneFrame({
     scene, outputPath,
+    overwrite: rest.includes("--overwrite"),
     ...(timeSec !== undefined ? { timeSec } : {}),
     ...(shotId ? { shotId } : {}),
     grid: !rest.includes("--no-grid"),
@@ -334,7 +338,9 @@ async function handleCompose(rest: string[]): Promise<void> {
   const outFile = parseFlag(rest, "--out");
   const scene = composeSceneBlueprint({ theme, blueprint, aspectRatio, ...(safeZone ? { safeZone } : {}) });
   if (outFile) {
-    await writeFile(outFile, JSON.stringify(scene, null, 2), "utf8");
+    await publishOutput(outFile, rest.includes("--overwrite"), [], (tempPath) =>
+      writeFile(tempPath, JSON.stringify(scene, null, 2), "utf8"),
+    );
     console.log(JSON.stringify({ ok: true, outputPath: outFile, theme, blueprint, aspectRatio, shots: scene.shots.length }, null, 2));
     return;
   }

@@ -69,7 +69,7 @@ function planPass1(
 const VIDEO_EXTENSIONS = [".mp4", ".mov", ".mkv"];
 
 /** Rejects a video that could only fail after rendering, before anything is created. */
-function assertEncodable(scene: SceneConfig, outputPath: string): void {
+export function assertEncodable(scene: { resolution: SceneConfig["resolution"] }, outputPath: string): void {
   if (!VIDEO_EXTENSIONS.includes(path.extname(outputPath).toLowerCase())) {
     throw new Error(`outputPath: "${outputPath}" must end in .mp4, .mov or .mkv.`);
   }

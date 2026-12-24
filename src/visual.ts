@@ -1,12 +1,12 @@
 import { execFile, spawn } from "node:child_process";
-import { mkdir, writeFile } from "node:fs/promises";
-import path from "node:path";
+import { writeFile } from "node:fs/promises";
 import { promisify } from "node:util";
 import { createRequire } from "node:module";
-import { inspectMedia, type MediaInfo } from "./media.js";
+import { inspectMedia, verifyOutput, type MediaInfo } from "./media.js";
 import { measureOverlayRectsAtTime, type PixelRect } from "./overlay.js";
 import { computeReferenceScale } from "./presets.js";
-import { projectSceneCheckpoints, renderPreview } from "./renderer.js";
+import { publishOutput } from "./publish.js";
+import { projectSceneCheckpoints, renderPreview, sceneInputs } from "./renderer.js";
 import {
   normalizeScene,
   type AnySceneConfigInput,
@@ -43,6 +43,8 @@ interface VisualCanvasContext2D {
 }
 
 interface VisualCanvasInstance {
+  readonly width: number;
+  readonly height: number;
   getContext(type: "2d"): VisualCanvasContext2D;
   toBuffer(mime: "image/png"): Buffer;
 }
@@ -86,6 +88,8 @@ export interface AnalyzeReferenceOptions {
   minShotSec?: number;
   maxScenes?: number;
   cellWidth?: number;
+  /** Replace an existing file at `outStoryboardPath`, which is otherwise an error. */
+  overwrite?: boolean;
 }
 
 export interface AnalyzeReferenceReport {
@@ -100,6 +104,8 @@ export interface CompareVideosOptions {
   leftPath: string;
   rightPath: string;
   outputPath: string;
+  /** Replace an existing file at `outputPath`, which is otherwise an error. */
+  overwrite?: boolean;
   timesSec?: number[];
   sampleCount?: number;
   cellWidth?: number;
@@ -128,6 +134,8 @@ export interface CompareVideosReport {
 export interface ProbeSceneOptions {
   scene: AnySceneConfigInput;
   outputPath: string;
+  /** Replace an existing file at `outputPath`, which is otherwise an error. */
+  overwrite?: boolean;
   timeSec?: number;
   shotId?: string;
   grid?: boolean;
@@ -318,7 +326,21 @@ function buildSceneIntervals(cuts: number[], durationSec: number, maxScenes: num
   return split.slice(0, maxScenes);
 }
 
+/** Writes a drawn sheet through a temporary file, checked like every other output. */
+async function publishPng(
+  outputPath: string,
+  overwrite: boolean | undefined,
+  inputs: string[],
+  canvas: { width: number; height: number; toBuffer(type: "image/png"): Buffer },
+): Promise<void> {
+  await publishOutput(outputPath, overwrite, inputs, async (tempPath) => {
+    await writeFile(tempPath, canvas.toBuffer("image/png"));
+    await verifyOutput(tempPath, { width: canvas.width, height: canvas.height, frames: 1 });
+  });
+}
+
 async function renderReferenceStoryboardPng(
+  source: Pick<AnalyzeReferenceOptions, "videoPath" | "overwrite">,
   outPath: string,
   frames: Array<{ seg: ReferenceSceneSegment; rgb: Buffer }>,
   cellW: number,
@@ -350,8 +372,7 @@ async function renderReferenceStoryboardPng(
     ctx.fillText(`#${item.seg.index} ${item.seg.startSec.toFixed(2)}-${item.seg.endSec.toFixed(2)}s (${item.seg.mood})`, x + 8, y + headerH / 2);
     putRgb24OnCanvas(ctx, item.rgb, x, y + headerH, cellW, cellH);
   }
-  await mkdir(path.dirname(path.resolve(outPath)), { recursive: true });
-  await writeFile(outPath, canvas.toBuffer("image/png"));
+  await publishPng(outPath, source.overwrite, [source.videoPath], canvas);
 }
 
 /**
@@ -386,7 +407,7 @@ export async function analyzeReferenceVideo(options: AnalyzeReferenceOptions): P
     });
   }
   if (options.outStoryboardPath) {
-    await renderReferenceStoryboardPng(options.outStoryboardPath, frames, cellW, cellH);
+    await renderReferenceStoryboardPng(options, options.outStoryboardPath, frames, cellW, cellH);
   }
   const avgLum = frames.reduce((acc, f) => acc + f.seg.avgLuminance, 0) / Math.max(1, frames.length);
   const overallMood = avgLum < 0.28 ? "dark" : avgLum > 0.65 ? "light" : "mid";
@@ -528,8 +549,7 @@ export async function compareVideos(options: CompareVideosOptions): Promise<Comp
       putRgb24OnCanvas(ctx, metrics.diffRgb, x + (cellW + gap) * 2, y + headerH, cellW, cellH);
     }
   }
-  await mkdir(path.dirname(path.resolve(options.outputPath)), { recursive: true });
-  await writeFile(options.outputPath, canvas.toBuffer("image/png"));
+  await publishPng(options.outputPath, options.overwrite, [options.leftPath, options.rightPath], canvas);
   const n = Math.max(1, pairs.length);
   return {
     outputPath: options.outputPath,
@@ -621,10 +641,11 @@ function resolveProbeTarget(timeline: NormalizedTimeline, shotId?: string, timeS
 export async function probeSceneFrame(options: ProbeSceneOptions): Promise<ProbeSceneReport> {
   const timeline = normalizeScene(options.scene);
   const { shot, frameIndex, timeSec } = resolveProbeTarget(timeline, options.shotId, options.timeSec);
+  // The grid is drawn over the preview, so both happen on the temporary file.
+  return publishOutput(options.outputPath, options.overwrite, sceneInputs(timeline), async (tempPath) => {
   const preview = await renderPreview({
     scene: options.scene,
-    outputPath: options.outputPath,
-    overwrite: true,
+    outputPath: tempPath,
     frameIndex,
     transparent: false,
     ...(options.draft !== undefined ? { draft: options.draft } : {}),
@@ -668,12 +689,13 @@ export async function probeSceneFrame(options: ProbeSceneOptions): Promise<Probe
   const drawBoxes = options.boxes ?? true;
   if (drawGrid || drawBoxes) {
     const mod = await requireVisualCanvas();
-    const baseImg = await mod.loadImage(options.outputPath);
+    const baseImg = await mod.loadImage(tempPath);
     const canvas = mod.createCanvas(preview.width, preview.height);
     const ctx = canvas.getContext("2d");
     ctx.drawImage(baseImg, 0, 0, preview.width, preview.height);
     drawProbeDiagnostics(ctx, preview.width, preview.height, drawGrid, drawBoxes, deviceScreenBoxes, activeOverlays);
-    await writeFile(options.outputPath, canvas.toBuffer("image/png"));
+    await writeFile(tempPath, canvas.toBuffer("image/png"));
+    await verifyOutput(tempPath, { width: preview.width, height: preview.height, frames: 1 });
   }
   return {
     outputPath: options.outputPath,
@@ -685,6 +707,7 @@ export async function probeSceneFrame(options: ProbeSceneOptions): Promise<Probe
     deviceScreenBoxes,
     activeOverlays,
   };
+  });
 }
 
 const INVALIDATION_RANK: Readonly<Record<InvalidationLevel, number>> = {

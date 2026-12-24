@@ -102,6 +102,26 @@ export async function commitFile(
 }
 
 /**
+ * One output file: `write` fills the temporary file it is given, and only when it has succeeded
+ * does the file get the destination's name. The arguments are those of `prepareOutput`.
+ */
+export async function publishOutput<T>(
+  outputPath: string,
+  overwrite: boolean | undefined,
+  inputs: string[],
+  write: (tempPath: string) => Promise<T>,
+): Promise<T> {
+  const output = await prepareOutput(outputPath, overwrite, inputs);
+  try {
+    const result = await write(output.tempPath);
+    await output.publish();
+    return result;
+  } finally {
+    await output.discard();
+  }
+}
+
+/**
  * Checks the destination before any rendering work and reserves a temporary name beside it.
  * `inputs` are files the output must not replace, even with `overwrite`.
  */

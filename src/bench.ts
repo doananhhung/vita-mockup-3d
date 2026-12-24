@@ -460,7 +460,7 @@ async function executeTimedV2Run(
   cacheDir: string,
   runtime: RuntimeConfig,
 ): Promise<{ renderRes: RenderVideoResult; peakRssBytes: number; outputBytes: number; pixelFormat: string; hasAudio: boolean }> {
-  const measured = await measurePeakRss(() => renderVideo({ scene, outputPath, cacheDir, runtime }));
+  const measured = await measurePeakRss(() => renderVideo({ scene, outputPath, cacheDir, runtime, overwrite: true }));
   const [fileStat, mediaInfo] = await Promise.all([stat(outputPath), inspectMedia(outputPath)]);
   return {
     renderRes: measured.value,

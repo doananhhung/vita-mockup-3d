@@ -1,8 +1,9 @@
 // Version 2.0 scenes must treat clips, sound, output files and colour as version 1.0 scenes do.
 import assert from "node:assert/strict";
+import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { renderVideo } from "../dist/index.js";
+import { compareVideos, probeSceneFrame, renderContactSheet, renderPreview, renderVideo } from "../dist/index.js";
 import { decodeFrames, ffmpeg, ffprobeJson, freshDir, frontalScene, makeClip, pixel } from "./helpers.mjs";
 
 const dir = freshDir("v2-ports");
@@ -124,8 +125,8 @@ const near = (actual, expected, label) => {
 test("clip sound follows its shot, speed and end, and never shortens the video", { timeout: 120000 }, async () => {
   // Short sound, on the path without a mixing step.
   const short = toneClip("short.mp4", { videoSec: 3, audioSec: 0.5, from: 0, to: 0.5 });
-  await render("short", sceneV2([shot("only", { path: short }, { durationSec: 3 })]));
-  const only = sound("short");
+  await render("short-out", sceneV2([shot("only", { path: short }, { durationSec: 3 })]));
+  const only = sound("short-out");
   assert.equal(only.frames, 30);
   assert.ok(Math.abs(only.seconds - 3) <= 0.08, `sound lasts ${only.seconds} s`);
   near(only.loud, [[0, 0.5]], "short");
@@ -149,4 +150,37 @@ test("clip sound follows its shot, speed and end, and never shortens the video",
     near(mixed.loud, [[0.5, 1], [1.5, 1.75]], name);
     assert.ok(mixed.peak < 22000, `${name} peaks at ${mixed.peak}: the shared clip is heard twice`);
   }
+});
+
+test("a version 2.0 scene replaces nothing unless asked, and never one of its inputs", { timeout: 120000 }, async () => {
+  const clip = toneClip("kept.mp4", { videoSec: 1, audioSec: 1, from: 0, to: 1 });
+  const scene = sceneV2([shot("only", { path: clip })]);
+  const before = readFileSync(clip);
+  const writers = {
+    video: (outputPath, extra) => renderVideo({ scene, outputPath, cacheDir: file("cache"), ...extra }),
+    preview: (outputPath, extra) => renderPreview({ scene, outputPath, ...extra }),
+    sheet: (outputPath, extra) => renderContactSheet({ scene, outputPath, cols: 1, rows: 1, ...extra }),
+    probe: (outputPath, extra) => probeSceneFrame({ scene, outputPath, ...extra }),
+    compare: (outputPath, extra) => compareVideos({ leftPath: clip, rightPath: clip, outputPath, sampleCount: 1, ...extra }),
+  };
+  for (const [name, write] of Object.entries(writers)) {
+    const outputPath = file(`theirs-${name}${name === "video" ? ".mp4" : ".png"}`);
+    writeFileSync(outputPath, "not ours");
+    await assert.rejects(write(outputPath, {}), /already exists/, name);
+    assert.equal(readFileSync(outputPath, "utf8"), "not ours", name);
+    await write(outputPath, { overwrite: true });
+    assert.notEqual(readFileSync(outputPath, "utf8"), "not ours", name);
+  }
+  await assert.rejects(writers.video(clip, { overwrite: true }), /is also an input/);
+  assert.ok(readFileSync(clip).equals(before));
+
+  // The second render serves the cached video; a damaged entry is rendered again, not published.
+  const cacheDir = file("damaged-cache");
+  const first = await renderVideo({ scene, outputPath: file("first.mp4"), cacheDir });
+  const step2 = readdirSync(cacheDir, { recursive: true }).find((entry) => String(entry).endsWith(`${first.step2CacheKey}.mp4`));
+  writeFileSync(path.join(cacheDir, String(step2)), "cut off");
+  const second = await renderVideo({ scene, outputPath: file("second.mp4"), cacheDir });
+  assert.equal(second.step2CacheHit, false);
+  assert.equal(sound("second").frames, 10);
+  assert.deepEqual(readdirSync(dir).filter((entry) => entry.startsWith(".vita-")), []);
 });

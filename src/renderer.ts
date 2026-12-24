@@ -33,8 +33,10 @@ import {
   validateBackgroundImage,
   type MediaInfo,
   type VideoEncoderPipe,
+  verifyOutput,
 } from "./media.js";
 import { renderClipSoundBed } from "./clip-sound.js";
+import { prepareOutput, publishOutput } from "./publish.js";
 import { createLayerClips, openScreenFrames, type LayerClip, type ScreenFrames } from "./screen.js";
 import {
   blendRgbaOverRgba,
@@ -62,7 +64,7 @@ import {
   type SceneConfig,
   type ScreenSegmentConfig,
 } from "./schema.js";
-import { renderSingleContactSheet, renderSinglePreview, renderSingleVideo } from "./single-scene.js";
+import { assertEncodable, renderSingleContactSheet, renderSinglePreview, renderSingleVideo } from "./single-scene.js";
 import {
   createInlineStep3Compositor,
   hasStep3Work,
@@ -838,6 +840,19 @@ export async function renderMissingPass1GroupsInWorkers(params: {
   }
 }
 
+/** The files a multi-shot scene reads, which the output must never replace. */
+export function sceneInputs(timeline: NormalizedTimeline): string[] {
+  const { audio } = timeline;
+  return [
+    ...timeline.shots.flatMap((shot) => [
+      ...shot.devices.flatMap((device) => (device.screenSegment ? [device.screenSegment.path] : [])),
+      ...(shot.background.type === "image" ? [shot.background.path] : []),
+    ]),
+    ...timeline.overlays.flatMap((overlay) => (overlay.imagePath ? [overlay.imagePath] : [])),
+    ...[audio?.bgm, audio?.voiceover, ...(audio?.sfx ?? [])].flatMap((track) => (track ? [track.path] : [])),
+  ];
+}
+
 function clipLabel(shot: ResolvedShot, device: ResolvedDeviceLayer): string {
   return `shot "${shot.id}", device "${device.id}" screen clip`;
 }
@@ -870,8 +885,7 @@ function asSingleScene(
 export interface RenderPreviewOptions {
   scene: AnySceneConfigInput;
   outputPath: string;
-  /** Replace an existing file at `outputPath`. Only for version 1.0 scenes, where an existing file is
-   * otherwise an error; version 2.0 scenes always replace it. */
+  /** Replace an existing file at `outputPath`, which is otherwise an error. */
   overwrite?: boolean;
   progress?: number;
   frameIndex?: number;
@@ -1184,6 +1198,7 @@ export async function renderPreview(options: RenderPreviewOptions): Promise<Rend
     ? Math.max(0, Math.min(timeline.outputTotalFrames - 1, Math.round(options.frameIndex)))
     : Math.round(Math.max(0, Math.min(1, options.progress ?? 0.5)) * (timeline.outputTotalFrames - 1));
   const { shot, localFrameIndex } = locateShotForOutputFrame(timeline, frameIndex);
+  return publishOutput(options.outputPath, options.overwrite, sceneInputs(timeline), async (tempPath) => {
   await validateOverlayAssets(timeline.overlays);
   const [modelAssetsById, hdrMap, overlaySession] = await Promise.all([
     loadModelAssetsForShots(timeline.deviceId, [shot]),
@@ -1194,10 +1209,12 @@ export async function renderPreview(options: RenderPreviewOptions): Promise<Rend
   const bgRgb = !transparentBg && shot.background.type === "image"
     ? await decodeBackgroundImageRgb24({ imagePath: shot.background.path, width: timeline.resolution.width, height: timeline.resolution.height, blur: shot.background.blur })
     : undefined;
-  if (shot.kind === "graphic") {
-    return renderGraphicPreviewPng({ timeline, shot, frameIndex, localFrameIndex, transparentBg, ...(bgRgb ? { bgRgb } : {}), overlaySession, outputPath: options.outputPath, draftMode });
-  }
-  return renderDevicePreviewPng({ timeline, shot, frameIndex, localFrameIndex, transparentBg, ...(bgRgb ? { bgRgb } : {}), modelAssetsById, hdrMap, overlaySession, runtime, outputPath: options.outputPath, draftMode });
+  const result = shot.kind === "graphic"
+    ? await renderGraphicPreviewPng({ timeline, shot, frameIndex, localFrameIndex, transparentBg, ...(bgRgb ? { bgRgb } : {}), overlaySession, outputPath: tempPath, draftMode })
+    : await renderDevicePreviewPng({ timeline, shot, frameIndex, localFrameIndex, transparentBg, ...(bgRgb ? { bgRgb } : {}), modelAssetsById, hdrMap, overlaySession, runtime, outputPath: tempPath, draftMode });
+  await verifyOutput(tempPath, { ...timeline.resolution, frames: 1 });
+  return { ...result, outputPath: options.outputPath };
+  });
 }
 
 export interface RenderContactSheetOptions {
@@ -1389,6 +1406,7 @@ export async function renderContactSheet(
   const sampledFrameIndices = Array.from({ length: cellCount }, (_, idx) =>
     Math.round((cellCount <= 1 ? 0.5 : idx / (cellCount - 1)) * Math.max(0, cellTimeline.outputTotalFrames - 1)),
   );
+  return publishOutput(options.outputPath, options.overwrite, sceneInputs(cellTimeline), async (tempPath) => {
   await validateOverlayAssets(cellTimeline.overlays);
   const [modelAssetsById, hdrMap, overlaySession] = await Promise.all([
     loadModelAssetsForShots(cellTimeline.deviceId, cellTimeline.shots),
@@ -1401,16 +1419,16 @@ export async function renderContactSheet(
   const sheetH = rows * cellHeight + (rows + 1) * gapPx;
   const canvas = createSheetCanvas(sheetW, sheetH);
   await renderContactSheetCells({ wasm: loadWasmBindings(), cellTimeline, sampledFrameIndices, modelAssetsById, hdrMap, screenFrames, overlaySession, runtime, canvas, sheetW, cols, gapPx });
-  await mkdir(path.dirname(path.resolve(options.outputPath)), { recursive: true });
-  await encodeRgbaToPng(canvas, sheetW, sheetH, options.outputPath);
+  await encodeRgbaToPng(canvas, sheetW, sheetH, tempPath);
+  await verifyOutput(tempPath, { width: sheetW, height: sheetH, frames: 1 });
   return { outputPath: options.outputPath, width: sheetW, height: sheetH, cols, rows, cellWidth, cellHeight, sampledFrameIndices, elapsedMs: performance.now() - t0, warnings };
+  });
 }
 
 export interface RenderVideoOptions {
   scene: AnySceneConfigInput;
   outputPath: string;
-  /** Replace an existing file at `outputPath`. Only for version 1.0 scenes, where an existing file is
-   * otherwise an error; version 2.0 scenes always replace it. */
+  /** Replace an existing file at `outputPath`, which is otherwise an error. */
   overwrite?: boolean;
   cacheDir?: string;
   cache?: Pass1Cache;
@@ -1870,19 +1888,18 @@ function openStep2OrInlineEncoder(params: Step2PipelineParams, tempStep2Path?: s
 async function runStep2EncodePipeline(
   params: Step2PipelineParams,
 ): Promise<{ extraPass1ReadMs: number; pass2AndEncodeMs: number; step3Ms: number; step3Applied: boolean }> {
-  await mkdir(path.dirname(path.resolve(params.outputPath)), { recursive: true });
   let tempStep2Path: string | undefined;
   if (params.step2CacheKey) {
     await params.step2Cache.ensureDir();
     tempStep2Path = params.step2Cache.tempPathFor(params.step2CacheKey);
   }
   const { encoder, useInlineStep3 } = openStep2OrInlineEncoder(params, tempStep2Path);
-  const inlineStep3 = useInlineStep3 ? await createInlineStep3Compositor({ timeline: params.timeline, encoder }) : undefined;
   let extraPass1ReadMs = 0;
   let pass2AndEncodeMs = 0;
   let step3Ms = 0;
   let step3Applied = useInlineStep3;
   try {
+    const inlineStep3 = useInlineStep3 ? await createInlineStep3Compositor({ timeline: params.timeline, encoder }) : undefined;
     for (let sIdx = 0; sIdx < params.timeline.shots.length; sIdx++) {
       const shotTiming = await encodeShotStep2Frames({ wasm: params.wasm, timeline: params.timeline, shot: params.timeline.shots[sIdx]!, deviceStep1Keys: params.shotDeviceStep1Keys[sIdx]!, cache: params.cache, clips: params.clips, modelAssetsById: params.modelAssetsById, runtime: params.runtime, encoder, ...(inlineStep3 ? { inlineStep3 } : {}) });
       extraPass1ReadMs += shotTiming.readMs;
@@ -1904,9 +1921,10 @@ async function runStep2EncodePipeline(
 }
 
 interface Step2HitParams {
+  /** Checks the finished file; a cached video that fails it is dropped and rendered again. */
+  verify: () => Promise<void>;
   step2Cache: Step2Cache;
   step2CacheKey?: string;
-  shotStep1Keys: string[];
   primaryCacheKey: string;
   timeline: NormalizedTimeline;
   runtime: RuntimeConfig;
@@ -1922,10 +1940,10 @@ async function tryServeStep2CacheHit(params: Step2HitParams): Promise<RenderVide
   if (!params.step2CacheKey) return null;
   const cachedStep2Path = await params.step2Cache.get(params.step2CacheKey);
   if (!cachedStep2Path) return null;
-  await mkdir(path.dirname(path.resolve(params.outputPath)), { recursive: true });
   let pass2AndEncodeMs = 0;
   let step3Ms = 0;
   let step3Applied = false;
+  try {
   if (hasStep3Work(params.timeline)) {
     const step3Res = await runStep3FromStep2File({
       step2VideoPath: cachedStep2Path,
@@ -1945,7 +1963,11 @@ async function tryServeStep2CacheHit(params: Step2HitParams): Promise<RenderVide
     });
     pass2AndEncodeMs = performance.now() - tRemux;
   }
-  await params.step2Cache.touchAndEnforceBudget(params.step2CacheKey, new Set(params.shotStep1Keys));
+    await params.verify();
+  } catch {
+    await rm(cachedStep2Path, { force: true });
+    return null;
+  }
   return {
     outputPath: params.outputPath, cacheKey: params.primaryCacheKey, step2CacheKey: params.step2CacheKey, step2CacheHit: true,
     step3Applied, draftMode: params.draftMode, shotCount: params.timeline.shots.length, totalFrames: params.timeline.totalFrames,
@@ -1989,6 +2011,10 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
   const draftMode = Boolean(options.draft);
   const { timeline, runtime } = applyDraftTransform(normalizeScene(options.scene), resolveRuntimeConfig(options.runtime), draftMode);
   const warnings: string[] = [];
+  assertEncodable(timeline, options.outputPath);
+  // Refuses a bad destination before any rendering.
+  const output = await prepareOutput(options.outputPath, options.overwrite, sceneInputs(timeline));
+  try {
   await Promise.all([validateSceneAudioInputs(timeline), validateOverlayAssets(timeline.overlays)]);
   const [modelAssetsById, hdrMap, bgImageHashes] = await Promise.all([
     loadModelAssetsForShots(timeline.deviceId, timeline.shots), loadHdrAssetsForShots(timeline.shots),
@@ -2006,12 +2032,24 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
 
   const bed = await renderClipSoundBed(timeline, screenProbe.clips);
   const clipSound = bed ? { clipSound: bed.path } : {};
+  const { audio } = timeline;
+  const hasAudio = Boolean(bed || audio?.bgm || audio?.voiceover || audio?.sfx?.length);
+  const verify = () =>
+    verifyOutput(output.tempPath, { ...timeline.resolution, frames: timeline.outputTotalFrames, fps: timeline.fps, hasAudio });
+  const publish = async () => {
+    await output.publish();
+    // The video is in place; failing to trim the cache must not report it as failed.
+    await step2Cache.touchAndEnforceBudget(step2CacheKey, new Set(flatStep1Keys)).catch(() => {});
+  };
   try {
   const hitResult = await tryServeStep2CacheHit({
-    ...clipSound,
-    step2Cache, ...(step2CacheKey ? { step2CacheKey } : {}), shotStep1Keys: flatStep1Keys, primaryCacheKey, timeline, runtime, draftMode, outputPath: options.outputPath, screenProbe, wallStart, warnings,
+    ...clipSound, verify,
+    step2Cache, ...(step2CacheKey ? { step2CacheKey } : {}), primaryCacheKey, timeline, runtime, draftMode, outputPath: output.tempPath, screenProbe, wallStart, warnings,
   });
-  if (hitResult) return hitResult;
+  if (hitResult) {
+    await publish();
+    return { ...hitResult, outputPath: options.outputPath };
+  }
 
   await validateAllBackgroundImages(timeline);
   const wasm = loadWasmBindings();
@@ -2019,14 +2057,18 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
   const step2Timing = await runStep2EncodePipeline({
     wasm, timeline, shotDeviceStep1Keys, cache, step2Cache, ...(step2CacheKey ? { step2CacheKey } : {}),
     clips: screenProbe.clips, modelAssetsById,
-    ...clipSound, outputPath: options.outputPath, runtime,
+    ...clipSound, outputPath: output.tempPath, runtime,
   });
-  await step2Cache.touchAndEnforceBudget(step2CacheKey, new Set(flatStep1Keys));
+  await verify();
+  await publish();
   return buildRenderVideoResult({
     outputPath: options.outputPath, primaryCacheKey, ...(step2CacheKey ? { step2CacheKey } : {}), draftMode, timeline, step1Stats, step2Timing, wallStart,
     ...(screenProbe.inputMediaInfo ? { inputMediaInfo: screenProbe.inputMediaInfo } : {}), warnings,
   });
   } finally {
     await bed?.dispose();
+  }
+  } finally {
+    await output.discard();
   }
 }

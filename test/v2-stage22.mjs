@@ -418,7 +418,7 @@ async function runEndToEndRenderChecks(scene, critique) {
   assert.equal(mediaInfo.width, 360);
   assert.equal(mediaInfo.height, 640);
   assert.equal(mediaInfo.pixelFormat, "yuv420p");
-  const warm = await renderVideo({ scene, outputPath: mp4Path, cacheDir: CACHE_DIR });
+  const warm = await renderVideo({ scene, outputPath: mp4Path, cacheDir: CACHE_DIR, overwrite: true });
   assert.equal(warm.step2CacheHit, true);
   assert.equal(warm.pass1RenderedFrames, 0);
   console.log(JSON.stringify({ ok: true, stage: "v2.2", critiqueErrors: critique.errorCount, critiqueWarnings: critique.warningCount, coldPass1Frames: cold.pass1RenderedFrames, coldWallMs: Math.round(cold.totalWallMs), warmStep2Hit: warm.step2CacheHit, warmWallMs: Math.round(warm.totalWallMs), mp4Path, sheetPath, previewPath }, null, 2));
