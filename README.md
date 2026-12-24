@@ -1,75 +1,87 @@
 # vita-mockup-3d
 
-CPU-only 3D device mockup video renderer built in Rust (compiled to WebAssembly SIMD `v128`) and TypeScript for GPU-free sandboxes such as Vita Dream (Linux ARM64, 2 vCPU).
+CPU-only 3-step 3D device mockup commercial video renderer built in Rust (WebAssembly SIMD `v128`) and TypeScript for GPU-free sandboxes such as Vita Dream (Linux ARM64, 2 vCPU).
 
-## Core Architecture
+## Core 3-Step Architecture (`v2.3.0`)
 
-`vita-mockup-3d` splits rendering into two passes so screen video swaps and background edits avoid re-rendering 3D geometry:
+`vita-mockup-3d` separates rendering into three cache-aware steps so screen swaps, background tweaks, copy edits, transitions, and music changes never re-render 3D geometry unnecessarily:
 
-1. **Pass 1 (3D Body & Projection, Cached):** Rasterizes the device body, 2.5D curved glass bevel, shadows, exact 4x RGSS MSAA screen coverage mask, unscaled clear-glass Fresnel reflections, and exact planar 3x3 screen homography. Outputs are cropped to a tight bounding box and stored deflate-compressed (`VP1C` v3) in RAM LRU and disk cache under a 7-factor SHA-256 key.
-2. **Pass 2 (Linear Screen Composite & Encode):** Samples the screen video frame in linear light using clamped anisotropic filtering via the analytical homography Jacobian, adds optical clear-glass reflection, bypasses ACES tone mapping on UI pixels so brand hex colors stay exact, composites over `transparent`, `solid`, or `linear_gradient` backgrounds, and pipes raw RGB24 frames directly into FFmpeg (`libx264 yuv420p +faststart`, BT.709 limited range and tagged as such, + AAC audio).
+1. **Step 1 (3D Body, Lighting & Projection, Cached):** Reuses prepared Rust `Scene` and baked shadow textures across frames inside `MockupSession`. Supports `schemaVersion: "2.0"` multi-shot storyboards (`shots[]` up to `32`, `kind: "device"` or zero-cost `kind: "graphic"`), multi-device layers (`shot.devices[]`, 1-4 devices sorted by `zIndex`), normalized `viewport` camera solving, `framing`, `focusRect`, `beatSync`, 6 calibrated studio lighting presets plus spherical custom lights, exact 4x RGSS MSAA screen masks, and 3x3 planar homographies stored per device in RAM/disk LRU cache.
+2. **Step 2 (Linear Screen Composite, DOF & Backgrounds, Cached):** Trims and normalizes VFR/CFR screen clips in source time (`screenSegment`), filters UI pixels in linear light via clamped anisotropic filtering without ACES tone-mapping distortion, applies per-device optical premultiplied bokeh curves (`blurKeyframes`, `opacityKeyframes`), composites over `transparent`, `solid`, `linear_gradient`, `radial_gradient`, `mesh_gradient`, or `image` backgrounds layered with ambient `backgroundOrbs[]`, and commits a lightweight intermediate MP4 (`Step2Cache`) sharing the global disk LRU budget.
+3. **Step 3 (Kinetic Typography, Data Graphics, Transitions & Audio):** Dynamically loads `@napi-rs/canvas` (reusing Sandbox `NODE_PATH` installations), renders anti-slop Vietnamese typography (`editorial_clean`, `minimal_keynote`, `editorial_serif`, `bold_campaign`), 2D keyframes (`OverlayKeyframe2D`), `char_blur_in` / `word_stagger` / `blur_in` / `spring_pop`, animated `donut_chart`, hero `counter` (`fontSizePx <= 420`, `staggerSec`), wide iOS `callout` cards (`minWidthRatio`, `metaRightText`), logos with `glow`, `edgeScrims`, and 7 `xfade` shot transitions in a single FFmpeg pass with zero temporary PNGs on disk, while mixing `clipAudio`, `bgm`, `voiceover` (with automatic `sidechaincompress` ducking), and up to `32` `sfx[]` cues.
 
-## v1.2.0 rendering
+For version 1.0 scenes, a video keeps the current body and screen mipmaps in WASM. Unchanged poses with identical decoded RGB reuse the final frame. Partial changes update a contiguous band of texture rows and its mip levels. The compositor still samples the full projected screen when content changes. Hidden screens continue to advance on the decoder timeline. Render results report `pass2ReusedFrames` and `screenRowsUploaded`. See [Windows comparison](./BENCHMARK_V120.md).
 
-A video keeps the current body and screen mipmaps in WASM. Unchanged poses with identical decoded RGB reuse the final frame. Partial changes update a contiguous band of texture rows and its mip levels. The compositor still samples the full projected screen when content changes. Hidden screens continue to advance on the decoder timeline. Render results report `pass2ReusedFrames` and `screenRowsUploaded`. See [Windows comparison](./BENCHMARK_V120.md).
-
-The download example below installs v1.2.0. The published 1.2.0 tarball does not yet include screen-clip `fit` and source ranges, `--overwrite`, strict scene keys or BT.709 output; build from source for those.
+Full backwards compatibility is preserved for `schemaVersion: "1.0"` scenes and v1 APIs.
 
 ## Requirements
 
 - Node.js `>= 20.0.0` with WebAssembly SIMD support.
-- `ffmpeg` and `ffprobe` available in `PATH` (FFmpeg 5.1+ with `-fps_mode`).
+- `ffmpeg` and `ffprobe` available in `PATH` (FFmpeg 5.1+ with `-fps_mode cfr`).
+- Optional `@napi-rs/canvas` `>= 1.0.0` (peer dependency, preinstalled in Vita Dream Sandbox via `NODE_PATH`) for Step 3 overlays and safe-zone guides.
 - No GPU, Chromium, or C/C++/Rust toolchain required at runtime.
 
 ## Installation
 
-Standard registry or local tarball install:
+Standard install:
 
 ```bash
 npm install vita-mockup-3d
 ```
 
-In restricted sandboxes where `npm install https://...tgz` is blocked with `EALLOWREMOTE` (such as Vita Dream Sandbox), download the release tarball first and install from the local file:
+Restricted sandboxes (`EALLOWREMOTE`):
 
 ```bash
-curl -fsSL -o vita-mockup-3d.tgz https://github.com/doananhhung/vita-mockup-3d/releases/download/v1.2.0/vita-mockup-3d-1.2.0.tgz
-npm install ./vita-mockup-3d.tgz
+curl -fsSL -o vita-mockup-3d.tgz https://github.com/doananhhung/vita-mockup-3d/releases/download/v2.3.0/vita-mockup-3d-2.3.0.tgz
+npm install --no-audit --no-fund ./vita-mockup-3d.tgz
 rm -f ./vita-mockup-3d.tgz
 ```
 
 ## CLI Quick Start
 
 ```bash
-# 1. Verify runtime, WASM SIMD, FFmpeg, models, and HDRI presets
+# 1. Verify runtime, WASM SIMD, FFmpeg, Canvas fonts, and bundled assets
 npx vita-mockup-3d preflight
 
-# 2. List bundled devices and environment lighting presets
+# 2. List bundled devices, lighting/typography presets, recipes, and guide topics
 npx vita-mockup-3d devices
 
-# 3. Inspect a screen recording (resolution, VFR detection, audio)
+# 3. Read concise domain theory by topic (workflow | lighting | camera-and-shots | color-and-background | typography | audio-and-music | recipes)
+npx vita-mockup-3d guide typography
+
+# 4. Inspect a screen recording (resolution, VFR detection, audio)
 npx vita-mockup-3d inspect ./recording.mp4
 
-# 4. Validate a scene JSON file
-npx vita-mockup-3d validate ./scene.v1.json
+# 5. Validate schema AND run aesthetic critique with platform safe-zone checks
+npx vita-mockup-3d validate ./scene.v2.json --critique --safe-zone tiktok
+npx vita-mockup-3d critique ./scene.v2.json --safe-zone tiktok
 
-# 5. Render a fast 3x3 contact sheet to review motion and framing
-npx vita-mockup-3d contact-sheet --scene ./scene.v1.json --out ./sheet.png
+# 6. Render a 3x3 3-step contact sheet with dashed TikTok/Reels/Shorts safe-zone guides
+npx vita-mockup-3d contact-sheet --scene ./scene.v2.json --out ./sheet.png --safe-zone tiktok
 
-# 6. Render a single preview PNG (transparent by default)
-npx vita-mockup-3d preview --scene ./scene.v1.json --out ./preview.png --progress 0.5 --transparent true
+# 7. Render fast draft MP4 or final 1080p H.264 MP4
+npx vita-mockup-3d render --scene ./scene.v2.json --out ./draft.mp4 --draft
+npx vita-mockup-3d render --scene ./scene.v2.json --out ./final.mp4
 
-# 7. Render the final H.264 MP4 video
-npx vita-mockup-3d render --scene ./scene.v1.json --out ./mockup.mp4
+# 8. Visual Self-Correction & Reference Verification (v2.3.0)
+npx vita-mockup-3d analyze-ref ./reference.mp4 --out ./ref-storyboard.png
+npx vita-mockup-3d probe --scene ./scene.v2.json --time 10.6 --out ./probe.png
+npx vita-mockup-3d diff-scene ./scene.v1.json ./scene.v2.json
+npx vita-mockup-3d compare ./v1.mp4 ./v2.mp4 --out ./compare.png --diff-mask
+npx vita-mockup-3d compose --theme midnight_dark --blueprint launch_multi_act --aspect 9:16 --out ./scene.v1.json
 
-# 8. Run a fast single-command benchmark (1 Cold + 1 Warm Disk pair, auto-cleaned)
-npx vita-mockup-3d bench --duration 2
+# 9. Run standardized benchmarks (v1 GS-1 or v2 3-shot commercial)
+npx vita-mockup-3d bench --duration 5 --aniso-ab
+npx vita-mockup-3d bench --v2 --duration 8
 ```
 
-Pass `--duration 5` to match the full 150-frame GS-1 benchmark, `--aniso-ab` to also measure steep-yaw Aniso 8x vs Bilinear 1x previews, and `--out-dir <dir>` to retain generated outputs.
+## Version 1.0 scenes: checked output and exact clips
 
-Scene files are strict: an unknown key at any depth, or an unknown CLI option, is an error that names it and suggests the closest valid one.
+The rules in this section hold for `schemaVersion: "1.0"` scenes rendered without draft mode or safe-zone guides. Version 2.0 scenes do not have them yet: they replace existing files, stretch a clip whose shape differs from the screen, resample it to the output frame rate, write untagged colour and ignore unknown keys.
 
-## Output files
+Unknown keys in a version 1.0 scene, at any depth, are errors that suggest the closest valid name.
+
+### Output files
 
 `render`, `preview` and `contact-sheet` write to a temporary `.vita-*.tmp.*` file next to the destination, decode it to check size, frame count, frame rate and audio, and only then give it the requested name. An existing file is an error unless you pass `--overwrite` (API: `overwrite: true`). A failed render leaves an existing file untouched. Killing the process may leave the temporary file behind.
 
@@ -79,7 +91,7 @@ Video output must be `.mp4`, `.mov` or `.mkv`, with an even width and height.
 
 FFmpeg or ffprobe that stops making progress is stopped and the render fails: after two minutes while encoding (longer above 1080p) or decoding, and after one minute for a question to ffprobe.
 
-## Screen recordings (`screenClip`)
+### Screen recordings (`screenClip`)
 
 | Field | Default | Meaning |
 | :--- | :--- | :--- |
@@ -112,63 +124,45 @@ Results carry `warnings` (text) and `warningDetails` (`{ code, message }`). Code
 
 ```ts
 import {
-  listDevices,
-  listEnvPresets,
+  critiqueScene,
+  getRecipeTemplate,
   preflight,
+  readGuideTopic,
   renderContactSheet,
-  renderPreview,
   renderVideo,
-  runBenchmark,
 } from "vita-mockup-3d";
 
 const check = await preflight();
 if (!check.ok) throw new Error(check.errors.join("; "));
 
-const sheet = await renderContactSheet({
-  scene: {
-    schemaVersion: "1.0",
-    deviceId: "iphone-15-pro-max",
-    materialMode: "realistic",
-    resolution: { width: 1080, height: 1920 },
-    fps: 30,
-    durationSec: 5,
-    motion: { archetype: "hero_reveal", yawStartDeg: -24, yawEndDeg: 18 },
-    lighting: { envPreset: "studio" },
-    shadow: { mode: "floating", opacity: 0.52 },
-    background: { type: "linear_gradient", topRgb: [10, 14, 24], bottomRgb: [26, 34, 52] },
-    screenClip: { path: "./recording.mp4", keepAudio: true },
-  },
-  outputPath: "./out/sheet.png",
-});
+const lightingGuide = await readGuideTopic("lighting");
+const scene = getRecipeTemplate("fintech_trust");
+scene.screenClip = { path: "./recording.mp4", keepAudio: false };
 
-const result = await renderVideo({
-  scene: {
-    schemaVersion: "1.0",
-    deviceId: "iphone-15-pro-max",
-    durationSec: 5,
-    motion: { archetype: "hero_reveal" },
-    screenClip: { path: "./recording.mp4", keepAudio: true },
-  },
-  outputPath: "./out/mockup.mp4",
-});
+const report = await critiqueScene({ scene, safeZone: "tiktok" });
+if (!report.ok) console.log(report.issues);
+
+await renderContactSheet({ scene, outputPath: "./out/sheet.png", safeZone: "tiktok" });
+const video = await renderVideo({ scene, outputPath: "./out/final.mp4" });
 ```
 
 ## Runtime Configuration (`VITA_*` Env Vars)
 
-Every quality, concurrency, and cache limit is configurable via `runtime` options or environment variables:
-
 | Env Variable | Default | Purpose |
 | :--- | :--- | :--- |
-| `VITA_MSAA_SAMPLES` | `4` | Pass 1 MSAA samples (`4` for 4x RGSS MSAA, `1` for fast draft). |
-| `VITA_ANISO_MAX_TAPS` | `8` | Maximum anisotropic taps in Pass 2 (`1` disables anisotropy for A/B tests). |
+| `VITA_MSAA_SAMPLES` | `4` | Step 1 MSAA samples (`4` for 4x RGSS MSAA, `1` for fast draft). |
+| `VITA_ANISO_MAX_TAPS` | `8` | Maximum anisotropic taps in Step 2 (`1` disables anisotropy for A/B tests). |
 | `VITA_TILE_SIZE` | `32` | Rasterizer tile size in pixels (`8` to `128`). |
-| `VITA_WORKER_COUNT` | `min(cpus, 8)` | Worker threads used for parallel Pass 1 rendering. |
+| `VITA_WORKER_COUNT` | `min(cpus, 8)` | Worker threads used for parallel Step 1 rendering. |
 | `VITA_GLASS_REFLECTION` | `0.04` | Default optical clear-glass reflection intensity over the screen. |
-| `VITA_CACHE_DIR` | `<cwd>/.cache/vita-mockup-3d` | Directory for compressed Pass 1 disk cache (stored outside `node_modules`). |
-| `VITA_MAX_CACHE_RAM_BYTES` | `536870912` | Max bytes kept in Pass 1 RAM LRU cache (`512 MiB`). |
-| `VITA_MAX_CACHE_DISK_BYTES` | `402653184` | Max bytes kept in Pass 1 disk cache (`384 MiB`). |
+| `VITA_CACHE_DIR` | `<cwd>/.cache/vita-mockup-3d` | Shared root directory for Step 1 and Step 2 caches (outside `node_modules`). |
+| `VITA_MAX_CACHE_RAM_BYTES` | `536870912` | Max bytes kept in Step 1 RAM LRU cache (`512 MiB`). |
+| `VITA_MAX_CACHE_DISK_BYTES` | `402653184` | Shared max disk bytes across Step 1 and Step 2 caches (`384 MiB`). |
+| `VITA_STEP2_CACHE` | `true` | Enables lightweight Step 2 intermediate MP4 cache for fast Step 3 edits. |
+| `VITA_STEP2_CACHE_CRF` | `15` | H.264 CRF used for Step 2 intermediate cache MP4 (`10` to `23`). |
+| `VITA_DRAFT_SCALE` | `0.5` | Resolution scale factor used when `--draft` is enabled (`0.25` to `1.0`). |
 | `VITA_MIN_SCREEN_PX` | `320` | Projected screen width threshold for readability warnings. |
-| `VITA_VIDEO_CRF` | `20` | H.264 x264 CRF quality factor. |
+| `VITA_VIDEO_CRF` | `20` | Final H.264 x264 CRF quality factor. |
 | `VITA_VIDEO_PRESET` | `veryfast` | H.264 x264 encoding preset. |
 
 ## Bundled Assets, Benchmarks & Licenses
@@ -186,13 +180,11 @@ Set `deviceId` in the scene to one of these original, unofficial models.
 | `android-ultra` | Graphite, individual lens rings | 1440 × 3056 |
 | `android-orbit` | Cobalt, circular camera island | 1440 × 3140 |
 
-Use `node scripts/generate-android.mjs` to regenerate the four GLBs and metadata. Dimensions and details are approximate. For close-ups set `VITA_MAX_SCREEN_WIDTH=1440` or pass `runtime: { maxScreenWidth: 1440 }` to renderVideo or renderPreview. The default is 720. Higher values cost memory and CPU. Contact sheets keep their own draft resolution.
+Use `node scripts/generate-android.mjs` to regenerate the four GLBs and metadata. Dimensions and details are approximate. For close-ups in version 1.0 scenes set `VITA_MAX_SCREEN_WIDTH=1440` or pass `runtime: { maxScreenWidth: 1440 }` to renderVideo or renderPreview. The default is 720. Higher values cost memory and CPU. Contact sheets keep their own draft resolution.
 
-Identical poses share one Pass 1 body render within a video. The screen still updates on every frame. `pass1ReusedFrames` counts duplicates separately from cache hits.
+In version 1.0 scenes, identical poses share one Pass 1 body render within a video. The screen still updates on every frame. `pass1ReusedFrames` counts duplicates separately from cache hits.
 
-### References
-
-- Recorded Linux ARM64 2-vCPU benchmark vs Chromium Three.js and Remotion: [BENCHMARK_ARM64.md](./BENCHMARK_ARM64.md).
+- Linux ARM64 2-vCPU benchmark report: [BENCHMARK_ARM64.md](./BENCHMARK_ARM64.md).
 - AI Agent operational playbook: [AGENT_GUIDE.md](./AGENT_GUIDE.md).
 - Package code (`src/`, `bindings/`, `core/`): MIT License ([LICENSE](./LICENSE)).
 - Bundled 3D device model (`assets/models/iphone-15-pro-max.glb`): CC BY 4.0 ([CREDITS.md](./CREDITS.md)).

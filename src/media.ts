@@ -1,5 +1,5 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { stat } from "node:fs/promises";
+import { access, stat } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
@@ -446,41 +446,69 @@ export interface DecodedFrameStream {
   close(): Promise<void>;
 }
 
+export interface ScreenDecodeSegmentOptions {
+  startSec?: number;
+  endSec?: number;
+  playbackRate?: number;
+}
+
 /**
- * Opens an FFmpeg decode pipe that passes source frames through one by one (no frame-rate
- * conversion) and outputs tightly packed RGB24 frames without temporary files.
+ * Pure builder for FFmpeg decode filtergraph and arguments.
+ * Applies `trim` in exact SOURCE time BEFORE `setpts=(PTS-STARTPTS)/playbackRate` and `fps=`.
+ */
+export function buildScreenDecodeArgs(
+  clipPath: string,
+  targetFps: number,
+  targetWidth: number,
+  targetHeight: number,
+  segment?: ScreenDecodeSegmentOptions,
+): string[] {
+  const startSec = segment?.startSec ?? 0;
+  const endSec = segment?.endSec;
+  const playbackRate = segment?.playbackRate ?? 1.0;
+  const filters: string[] = [];
+  if (startSec > 0 || endSec !== undefined) {
+    const trimParts = [
+      ...(startSec > 0 ? [`start=${startSec.toFixed(6)}`] : []),
+      ...(endSec !== undefined ? [`end=${endSec.toFixed(6)}`] : []),
+    ];
+    filters.push(`trim=${trimParts.join(":")}`);
+  }
+  if (Math.abs(playbackRate - 1.0) > 1e-4) {
+    filters.push(`setpts=(PTS-STARTPTS)/${playbackRate.toFixed(6)}`);
+  } else if (startSec > 0 || endSec !== undefined) {
+    filters.push("setpts=PTS-STARTPTS");
+  }
+  filters.push(`fps=${targetFps}`, `scale=${targetWidth}:${targetHeight}:flags=lanczos`, "format=rgb24");
+  return ["-v", "error", "-i", clipPath, "-vf", filters.join(","), "-fps_mode", "cfr", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"];
+}
+
+function buildPassthroughDecodeArgs(clipPath: string, filters: string[], copyTimestamps: boolean): string[] {
+  return [
+    "-v", "error", ...(copyTimestamps ? ["-copyts"] : []), "-i", clipPath, "-map", "0:v:0", "-vf", filters.join(","),
+    "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1",
+  ];
+}
+
+/**
+ * Opens an FFmpeg decode pipe that outputs tightly packed RGB24 frames without temporary files.
+ * Given a frame rate it resamples the clip (cut and sped up by `options`) to that rate; given a filter list it
+ * passes the source frames through one by one, without frame-rate conversion.
  */
 export function openScreenDecodePipe(
   clipPath: string,
-  filters: string[],
+  fpsOrFilters: number | string[],
   targetWidth: number,
   targetHeight: number,
-  /** Keep the input's timestamps, so that filters can select by them. */
-  copyTimestamps = false,
+  /** `copyTimestamps`, for a filter list, keeps the input's timestamps so that filters can select by them. */
+  options?: ScreenDecodeSegmentOptions & { copyTimestamps?: boolean },
 ): DecodedFrameStream {
   const frameBytes = targetWidth * targetHeight * 3;
-  const proc = spawn(
-    "ffmpeg",
-    [
-      "-v",
-      "error",
-      ...(copyTimestamps ? ["-copyts"] : []),
-      "-i",
-      clipPath,
-      "-map",
-      "0:v:0",
-      "-vf",
-      filters.join(","),
-      "-fps_mode",
-      "passthrough",
-      "-f",
-      "rawvideo",
-      "-pix_fmt",
-      "rgb24",
-      "pipe:1",
-    ],
-    { stdio: ["ignore", "pipe", "pipe"] },
-  );
+  const args =
+    typeof fpsOrFilters === "number"
+      ? buildScreenDecodeArgs(clipPath, fpsOrFilters, targetWidth, targetHeight, options)
+      : buildPassthroughDecodeArgs(clipPath, fpsOrFilters, options?.copyTimestamps ?? false);
+  const proc = spawn("ffmpeg", args, { stdio: ["ignore", "pipe", "pipe"] });
 
   let stderrBuf = "";
   proc.stderr.on("data", (chunk: Buffer) => {
@@ -630,7 +658,7 @@ export function openSourceFrameReader(
     ? indices.map((n) => `eq(${variable},${at(n)})`).join("+")
     : `between(${variable},${at(first)},${at(last)})`;
   const chain = [...(framePts ? ["settb=AVTB"] : []), `select='${select}'`, ...filters];
-  const pipe = openScreenDecodePipe(clipPath, chain, width, height, framePts !== null);
+  const pipe = openScreenDecodePipe(clipPath, chain, width, height, { copyTimestamps: framePts !== null });
   let read = 0;
   let index = -1;
   let current: Buffer | null = null;
@@ -814,6 +842,14 @@ export function openVideoEncodePipe(options: {
   audio?: AudioTrack;
   /** Overrides `timeLimits.stallMs`. */
   stallMs?: number;
+  /** `false` keeps FFmpeg's untagged default matrix, which Step 3's overlay pass still assumes. */
+  bt709?: boolean;
+  /** Audio of a multi-shot scene: a whole file from `audioStartSec`, or a prepared filter graph. */
+  audioSourcePath?: string;
+  audioStartSec?: number;
+  extraAudioInputArgs?: string[];
+  audioFilterParts?: string[];
+  audioMapLabel?: string;
 }): VideoEncoderPipe {
   const args: string[] = [
     "-y",
@@ -836,13 +872,19 @@ export function openVideoEncodePipe(options: {
   if (options.audio) {
     // Input timestamps as stored, so MPEG-TS and other late-starting files are cut at the right time.
     args.push("-copyts", "-vn", "-i", options.audio.path);
+  } else if (options.extraAudioInputArgs && options.audioMapLabel) {
+    args.push(...options.extraAudioInputArgs);
+    if (options.audioFilterParts?.length) args.push("-filter_complex", options.audioFilterParts.join(";"));
+  } else if (options.audioSourcePath) {
+    if (options.audioStartSec) args.push("-ss", options.audioStartSec.toFixed(6));
+    args.push("-i", options.audioSourcePath);
   }
 
   args.push(
     "-map",
     "0:v:0",
     "-vf",
-    BT709_FILTER,
+    options.bt709 === false ? "format=yuv420p" : BT709_FILTER,
     "-c:v",
     "libx264",
     "-preset",
@@ -856,6 +898,10 @@ export function openVideoEncodePipe(options: {
   if (options.audio) {
     args.push("-filter_complex", audioFilter(options.audio), "-map", "[audio]");
     args.push("-c:a", "aac", "-b:a", String(audioBitRate(options.audio)));
+  } else if (options.extraAudioInputArgs && options.audioMapLabel) {
+    args.push("-map", options.audioMapLabel, "-c:a", "aac", "-b:a", "192k", "-shortest");
+  } else if (options.audioSourcePath) {
+    args.push("-map", "1:a:0?", "-c:a", "aac", "-b:a", "192k", "-shortest");
   }
 
   args.push(options.outputPath);
@@ -940,4 +986,131 @@ export async function encodeRgbaToPng(
     throw new Error(`FFmpeg PNG encode failed (${noProgress(limitMs)})`);
   }
   if (sink.proc.exitCode !== 0) throw await sink.failure("PNG encode");
+}
+
+function buildBackgroundImageArgs(options: {
+  imagePath: string;
+  width: number;
+  height: number;
+  blur: number;
+}): string[] {
+  const filters = [
+    `scale=${options.width}:${options.height}:force_original_aspect_ratio=increase:flags=lanczos`,
+    `crop=${options.width}:${options.height}`,
+  ];
+  if (options.blur > 0) {
+    filters.push(`gblur=sigma=${options.blur.toFixed(2)}`);
+  }
+  filters.push("format=rgb24");
+  return [
+    "-v",
+    "error",
+    "-i",
+    options.imagePath,
+    "-frames:v",
+    "1",
+    "-vf",
+    filters.join(","),
+    "-f",
+    "rawvideo",
+    "-pix_fmt",
+    "rgb24",
+    "pipe:1",
+  ];
+}
+
+/**
+ * Validates that a background image exists and is 100% decodable by FFmpeg without retaining
+ * any decoded pixel buffer in RAM (used for fail-fast validation prior to Step 1).
+ */
+export async function validateBackgroundImage(imagePath: string): Promise<void> {
+  try {
+    await access(imagePath);
+  } catch {
+    throw new Error(`Background image file not found or unreadable: "${imagePath}"`);
+  }
+  const proc = spawn("ffmpeg", ["-v", "error", "-i", imagePath, "-frames:v", "1", "-f", "null", "-"], {
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  let stderrBuf = "";
+  proc.stderr.on("data", (chunk: Buffer) => {
+    stderrBuf += chunk.toString("utf8");
+  });
+  const code = await new Promise<number | null>((resolve, reject) => {
+    proc.on("error", reject);
+    proc.on("close", resolve);
+  });
+  if (code !== 0) {
+    throw new Error(
+      `Background image "${imagePath}" could not be decoded (ffmpeg code ${code}): ${stderrBuf.trim()}`,
+    );
+  }
+}
+
+/**
+ * Decodes, aspect-fill crops, optionally Gaussian-blurs, and outputs an exact `width * height * 3`
+ * RGB24 buffer for a static image background in Step 2 using FFmpeg.
+ */
+export async function decodeBackgroundImageRgb24(options: {
+  imagePath: string;
+  width: number;
+  height: number;
+  blur: number;
+}): Promise<Buffer> {
+  try {
+    await access(options.imagePath);
+  } catch {
+    throw new Error(`Background image file not found or unreadable: "${options.imagePath}"`);
+  }
+  const proc = spawn("ffmpeg", buildBackgroundImageArgs(options), {
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const chunks: Buffer[] = [];
+  let stderrBuf = "";
+  proc.stdout.on("data", (chunk: Buffer) => chunks.push(chunk));
+  proc.stderr.on("data", (chunk: Buffer) => {
+    stderrBuf += chunk.toString("utf8");
+  });
+  const code = await new Promise<number | null>((resolve, reject) => {
+    proc.on("error", reject);
+    proc.on("close", resolve);
+  });
+  if (code !== 0) {
+    throw new Error(
+      `Failed to decode background image "${options.imagePath}" (ffmpeg code ${code}): ${stderrBuf.trim()}`,
+    );
+  }
+  const decoded = Buffer.concat(chunks);
+  const expected = options.width * options.height * 3;
+  if (decoded.byteLength !== expected) {
+    throw new Error(
+      `Decoded background image "${options.imagePath}" produced ${decoded.byteLength} bytes, expected ${expected} (${options.width}x${options.height}x3)`,
+    );
+  }
+  return decoded;
+}
+
+/**
+ * Stream-copies a cached Step 2 intermediate H.264 video to `outputPath`, optionally muxing
+ * audio from `audioSourcePath` (seeking to `audioStartSec` and transcoding to AAC 192k).
+ */
+export async function remuxStep2Video(options: {
+  step2VideoPath: string;
+  outputPath: string;
+  audioSourcePath?: string;
+  audioStartSec?: number;
+}): Promise<void> {
+  const args: string[] = ["-y", "-v", "error", "-i", options.step2VideoPath];
+  if (options.audioSourcePath) {
+    if (options.audioStartSec && options.audioStartSec > 0) {
+      args.push("-ss", options.audioStartSec.toFixed(6));
+    }
+    args.push("-i", options.audioSourcePath);
+  }
+  args.push("-map", "0:v:0", "-c:v", "copy", "-movflags", "+faststart");
+  if (options.audioSourcePath) {
+    args.push("-map", "1:a:0?", "-c:a", "aac", "-b:a", "192k", "-shortest");
+  }
+  args.push(options.outputPath);
+  await execFileAsync("ffmpeg", args, { maxBuffer: 4 * 1024 * 1024 });
 }

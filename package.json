@@ -1,7 +1,7 @@
 {
   "name": "vita-mockup-3d",
-  "version": "1.2.0",
-  "description": "CPU-only 3D device mockup video renderer with 2-pass split, compressed Pass 1 cache, and WASM SIMD for Vita Dream Sandbox",
+  "version": "2.3.0",
+  "description": "CPU-only 3-step 3D device mockup commercial renderer (WASM SIMD + Canvas typography + 3-track FFmpeg audio + aesthetic critique) for Vita Dream Sandbox",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -37,12 +37,27 @@
     "test:temporal": "node test/temporal.mjs",
     "test:android": "node test/android.mjs",
     "test:clip": "node --test test/pkg.test.mjs test/simd.test.mjs test/encoder.test.mjs test/colour.test.mjs test/schema.test.mjs test/clip-plan.test.mjs test/clip-render.test.mjs test/audio.test.mjs test/publish.test.mjs test/probe.test.mjs test/limits.test.mjs test/compose.test.mjs",
+    "test:v2a": "node test/v2-stage2a.mjs",
+    "test:v2b": "node test/v2-stage2b.mjs",
+    "test:v2c": "node test/v2-stage2c.mjs",
+    "test:v21": "node test/v2-stage21.mjs",
+    "test:v22": "node test/v2-stage22.mjs",
+    "test:v23": "node test/v2-stage23.mjs",
     "bench": "node dist/cli.js bench"
   },
   "dependencies": {
     "zod": "^3.24.2"
   },
+  "peerDependencies": {
+    "@napi-rs/canvas": ">=1.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@napi-rs/canvas": {
+      "optional": true
+    }
+  },
   "devDependencies": {
+    "@napi-rs/canvas": "^1.0.13",
     "@types/node": "^22.13.10",
     "typescript": "^5.8.2"
   },

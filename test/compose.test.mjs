@@ -82,7 +82,7 @@ const turning = {
 };
 
 for (const [name, job, message] of [
-  ["a compositor that traps", { shortBody: true }, /unreachable/],
+  ["a compositor that fails", { shortBody: true }, /body_rgba length/],
   ["a compositor that cannot be created", { runtime: { anisoMaxTaps: "many" } }, /Pass 2 params/],
 ]) {
   test(`${name} reports its own error and leaves no FFmpeg or output`, { timeout: 60000 }, async () => {

@@ -31,13 +31,43 @@ fn encode_srgb_u8(linear: f32, lut: &[u8]) -> u8 {
     lut[idx]
 }
 
-/// Supported v1 background modes composited in Pass 2 without invalidating Pass 1 cache.
+fn default_center() -> f32 {
+    0.5
+}
+
+fn default_radius() -> f32 {
+    0.85
+}
+
+/// Supported v1/v2 background modes composited in Pass 2 without invalidating Pass 1 cache.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum BackgroundSpec {
     Transparent,
     Solid { rgb: [u8; 3] },
     LinearGradient { top_rgb: [u8; 3], bottom_rgb: [u8; 3] },
+    RadialGradient {
+        inner_rgb: [u8; 3],
+        outer_rgb: [u8; 3],
+        #[serde(default = "default_center")]
+        center_x: f32,
+        #[serde(default = "default_center")]
+        center_y: f32,
+        #[serde(default = "default_radius")]
+        radius: f32,
+    },
+    MeshGradient {
+        top_left_rgb: [u8; 3],
+        top_right_rgb: [u8; 3],
+        bottom_left_rgb: [u8; 3],
+        bottom_right_rgb: [u8; 3],
+    },
+    Image {
+        #[serde(default)]
+        dim: f32,
+        #[serde(default)]
+        vignette: f32,
+    },
 }
 
 /// Configurable Pass 2 compositing parameters.
@@ -58,9 +88,360 @@ impl Default for Pass2Config {
     }
 }
 
-/// Composites Pass 1 buffers, optional screen texture, and background into either:
-/// - `rgba_output = true`: straight RGBA8 (`width * height * 4`), suitable for transparent PNGs.
-/// - `rgba_output = false`: opaque RGB24 (`width * height * 3`), optimal for FFmpeg rawvideo pipe.
+fn validate_pass1_buffers(pass1: &Pass1Frame) -> Result<(), String> {
+    let fw = pass1.frame_width as usize;
+    let fh = pass1.frame_height as usize;
+    let bx1 = (pass1.bbox.x as usize).saturating_add(pass1.bbox.w as usize);
+    let by1 = (pass1.bbox.y as usize).saturating_add(pass1.bbox.h as usize);
+    if bx1 > fw || by1 > fh {
+        return Err(format!(
+            "Pass 1 bbox ({},{} + {}x{}) exceeds frame {}x{}",
+            pass1.bbox.x, pass1.bbox.y, pass1.bbox.w, pass1.bbox.h, fw, fh
+        ));
+    }
+    let pixels = (pass1.bbox.w as usize).saturating_mul(pass1.bbox.h as usize);
+    if pass1.body_rgba.len() != pixels * 4 {
+        return Err(format!(
+            "Pass 1 body_rgba length {} != expected {}",
+            pass1.body_rgba.len(),
+            pixels * 4
+        ));
+    }
+    if pass1.screen_alpha.len() != pixels {
+        return Err(format!(
+            "Pass 1 screen_alpha length {} != expected {}",
+            pass1.screen_alpha.len(),
+            pixels
+        ));
+    }
+    if pass1.glass_spec.len() != pixels * 3 {
+        return Err(format!(
+            "Pass 1 glass_spec length {} != expected {}",
+            pass1.glass_spec.len(),
+            pixels * 3
+        ));
+    }
+    Ok(())
+}
+
+#[inline]
+fn write_opaque_pixel(buf: &mut [u8], dst: usize, rgb: [u8; 3], rgba_output: bool) {
+    buf[dst] = rgb[0];
+    buf[dst + 1] = rgb[1];
+    buf[dst + 2] = rgb[2];
+    if rgba_output {
+        buf[dst + 3] = 255;
+    }
+}
+
+fn fill_solid(out: &mut [u8], rgb: [u8; 3], rgba_output: bool) {
+    let ch = if rgba_output { 4 } else { 3 };
+    for px in out.chunks_exact_mut(ch) {
+        write_opaque_pixel(px, 0, rgb, rgba_output);
+    }
+}
+
+fn fill_linear_gradient(
+    out: &mut [u8],
+    w: usize,
+    h: usize,
+    top: [u8; 3],
+    bottom: [u8; 3],
+    rgba_output: bool,
+) {
+    let ch = if rgba_output { 4 } else { 3 };
+    let denom = h.saturating_sub(1).max(1) as f32;
+    for y in 0..h {
+        let t = y as f32 / denom;
+        let rgb = [
+            (f32::from(top[0]) * (1.0 - t) + f32::from(bottom[0]) * t).round() as u8,
+            (f32::from(top[1]) * (1.0 - t) + f32::from(bottom[1]) * t).round() as u8,
+            (f32::from(top[2]) * (1.0 - t) + f32::from(bottom[2]) * t).round() as u8,
+        ];
+        let row = &mut out[y * w * ch..(y + 1) * w * ch];
+        for px in row.chunks_exact_mut(ch) {
+            write_opaque_pixel(px, 0, rgb, rgba_output);
+        }
+    }
+}
+
+fn fill_radial_gradient(
+    out: &mut [u8],
+    w: usize,
+    h: usize,
+    inner: [u8; 3],
+    outer: [u8; 3],
+    center: (f32, f32),
+    radius: f32,
+    rgba_output: bool,
+) {
+    let ch = if rgba_output { 4 } else { 3 };
+    let denom_x = w.saturating_sub(1).max(1) as f32;
+    let denom_y = h.saturating_sub(1).max(1) as f32;
+    let aspect = w as f32 / h.max(1) as f32;
+    let inv_r = 1.0 / radius.max(1e-4);
+    for y in 0..h {
+        let dy = y as f32 / denom_y - center.1;
+        let row = &mut out[y * w * ch..(y + 1) * w * ch];
+        for x in 0..w {
+            let dx = (x as f32 / denom_x - center.0) * aspect;
+            let d = ((dx * dx + dy * dy).sqrt() * inv_r).clamp(0.0, 1.0);
+            let t = d * d * (3.0 - 2.0 * d);
+            let inv_t = 1.0 - t;
+            let rgb = [
+                (f32::from(inner[0]) * inv_t + f32::from(outer[0]) * t).round().clamp(0.0, 255.0) as u8,
+                (f32::from(inner[1]) * inv_t + f32::from(outer[1]) * t).round().clamp(0.0, 255.0) as u8,
+                (f32::from(inner[2]) * inv_t + f32::from(outer[2]) * t).round().clamp(0.0, 255.0) as u8,
+            ];
+            write_opaque_pixel(row, x * ch, rgb, rgba_output);
+        }
+    }
+}
+
+fn fill_mesh_gradient(
+    out: &mut [u8],
+    w: usize,
+    h: usize,
+    corners: [[u8; 3]; 4],
+    rgba_output: bool,
+) {
+    let ch = if rgba_output { 4 } else { 3 };
+    let denom_x = w.saturating_sub(1).max(1) as f32;
+    let denom_y = h.saturating_sub(1).max(1) as f32;
+    let [tl, tr, bl, br] = corners;
+    for y in 0..h {
+        let v = y as f32 / denom_y;
+        let sv = v * v * (3.0 - 2.0 * v);
+        let inv_sv = 1.0 - sv;
+        let left = [
+            f32::from(tl[0]) * inv_sv + f32::from(bl[0]) * sv,
+            f32::from(tl[1]) * inv_sv + f32::from(bl[1]) * sv,
+            f32::from(tl[2]) * inv_sv + f32::from(bl[2]) * sv,
+        ];
+        let right = [
+            f32::from(tr[0]) * inv_sv + f32::from(br[0]) * sv,
+            f32::from(tr[1]) * inv_sv + f32::from(br[1]) * sv,
+            f32::from(tr[2]) * inv_sv + f32::from(br[2]) * sv,
+        ];
+        let row = &mut out[y * w * ch..(y + 1) * w * ch];
+        for x in 0..w {
+            let u = x as f32 / denom_x;
+            let su = u * u * (3.0 - 2.0 * u);
+            let inv_su = 1.0 - su;
+            let rgb = [
+                (left[0] * inv_su + right[0] * su).round().clamp(0.0, 255.0) as u8,
+                (left[1] * inv_su + right[1] * su).round().clamp(0.0, 255.0) as u8,
+                (left[2] * inv_su + right[2] * su).round().clamp(0.0, 255.0) as u8,
+            ];
+            write_opaque_pixel(row, x * ch, rgb, rgba_output);
+        }
+    }
+}
+
+fn apply_image_row(
+    row: &mut [u8],
+    src_row: &[u8],
+    w: usize,
+    denom_x: f32,
+    dy2: f32,
+    dim_gain: f32,
+    vig_strength: f32,
+    rgba_output: bool,
+) {
+    let ch = if rgba_output { 4 } else { 3 };
+    for x in 0..w {
+        let dx = (x as f32 / denom_x - 0.5) * 2.0;
+        let r2 = ((dx * dx + dy2) * 0.5).clamp(0.0, 1.0);
+        let gain = dim_gain * (1.0 - vig_strength * r2).clamp(0.0, 1.0);
+        let s3 = x * 3;
+        let rgb = [
+            (f32::from(src_row[s3]) * gain).round().clamp(0.0, 255.0) as u8,
+            (f32::from(src_row[s3 + 1]) * gain).round().clamp(0.0, 255.0) as u8,
+            (f32::from(src_row[s3 + 2]) * gain).round().clamp(0.0, 255.0) as u8,
+        ];
+        write_opaque_pixel(row, x * ch, rgb, rgba_output);
+    }
+}
+
+fn fill_image_background(
+    out: &mut [u8],
+    w: usize,
+    h: usize,
+    bg_rgb24: Option<&[u8]>,
+    dim: f32,
+    vignette: f32,
+    rgba_output: bool,
+) -> Result<(), String> {
+    let expected = w * h * 3;
+    let src = bg_rgb24.ok_or_else(|| "BackgroundSpec::Image requires bg_rgb24 buffer".to_string())?;
+    if src.len() != expected {
+        return Err(format!("BackgroundSpec::Image bg_rgb24 length {} != expected {}", src.len(), expected));
+    }
+    let ch = if rgba_output { 4 } else { 3 };
+    let dim_gain = (1.0 - dim.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+    let vig_strength = vignette.clamp(0.0, 1.0);
+    let denom_x = w.saturating_sub(1).max(1) as f32;
+    let denom_y = h.saturating_sub(1).max(1) as f32;
+    for y in 0..h {
+        let dy = (y as f32 / denom_y - 0.5) * 2.0;
+        apply_image_row(&mut out[y * w * ch..(y + 1) * w * ch], &src[y * w * 3..(y + 1) * w * 3], w, denom_x, dy * dy, dim_gain, vig_strength, rgba_output);
+    }
+    Ok(())
+}
+
+fn fill_background(
+    out: &mut [u8],
+    w: usize,
+    h: usize,
+    background: &BackgroundSpec,
+    bg_rgb24: Option<&[u8]>,
+    rgba_output: bool,
+) -> Result<(), String> {
+    match background {
+        BackgroundSpec::Transparent => Ok(()),
+        BackgroundSpec::Solid { rgb } => {
+            fill_solid(out, *rgb, rgba_output);
+            Ok(())
+        }
+        BackgroundSpec::LinearGradient { top_rgb, bottom_rgb } => {
+            fill_linear_gradient(out, w, h, *top_rgb, *bottom_rgb, rgba_output);
+            Ok(())
+        }
+        BackgroundSpec::RadialGradient { inner_rgb, outer_rgb, center_x, center_y, radius } => {
+            fill_radial_gradient(out, w, h, *inner_rgb, *outer_rgb, (*center_x, *center_y), *radius, rgba_output);
+            Ok(())
+        }
+        BackgroundSpec::MeshGradient { top_left_rgb, top_right_rgb, bottom_left_rgb, bottom_right_rgb } => {
+            fill_mesh_gradient(out, w, h, [*top_left_rgb, *top_right_rgb, *bottom_left_rgb, *bottom_right_rgb], rgba_output);
+            Ok(())
+        }
+        BackgroundSpec::Image { dim, vignette } => {
+            fill_image_background(out, w, h, bg_rgb24, *dim, *vignette, rgba_output)
+        }
+    }
+}
+
+fn sample_screen_linear(
+    screen_tex: Option<&Texture>,
+    homography: Option<[f32; 9]>,
+    fx: f32,
+    fy: f32,
+    aniso_taps: f32,
+) -> Vec3 {
+    let (Some(tex), Some(hm)) = (screen_tex, homography) else {
+        return Vec3::splat(0.015);
+    };
+    let qx = hm[0] * fx + hm[1] * fy + hm[2];
+    let qy = hm[3] * fx + hm[4] * fy + hm[5];
+    let qz = hm[6] * fx + hm[7] * fy + hm[8];
+    if qz.abs() <= 1e-8 {
+        return Vec3::ZERO;
+    }
+    let inv_z = 1.0 / qz;
+    let u = qx * inv_z;
+    let v = qy * inv_z;
+    let du_dx = (hm[0] - u * hm[6]) * inv_z;
+    let dv_dx = (hm[3] - v * hm[6]) * inv_z;
+    let du_dy = (hm[1] - u * hm[7]) * inv_z;
+    let dv_dy = (hm[4] - v * hm[7]) * inv_z;
+    tex.sample_grad_clamped(Vec2::new(u, v), Vec2::new(du_dx, dv_dx), Vec2::new(du_dy, dv_dy), aniso_taps)
+        .truncate()
+}
+
+fn blend_foreground_pixel(
+    out: &mut [u8],
+    dst: usize,
+    fg: [f32; 4],
+    rgba_output: bool,
+    is_transparent_bg: bool,
+) {
+    if rgba_output && is_transparent_bg {
+        if fg[3] > 1e-5 {
+            let inv_a = 1.0 / fg[3];
+            out[dst] = ((fg[0] * inv_a).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            out[dst + 1] = ((fg[1] * inv_a).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            out[dst + 2] = ((fg[2] * inv_a).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            out[dst + 3] = (fg[3].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+        }
+        return;
+    }
+    let inv = 1.0 - fg[3];
+    out[dst] = ((fg[0] + f32::from(out[dst]) / 255.0 * inv).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+    out[dst + 1] = ((fg[1] + f32::from(out[dst + 1]) / 255.0 * inv).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+    out[dst + 2] = ((fg[2] + f32::from(out[dst + 2]) / 255.0 * inv).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+    if rgba_output {
+        out[dst + 3] = 255;
+    }
+}
+
+fn add_screen_pixel_contribution(
+    fg: &mut [f32; 4],
+    pass1: &Pass1Frame,
+    local_idx: usize,
+    sa_u8: u8,
+    screen_tex: Option<&Texture>,
+    homography: Option<[f32; 9]>,
+    fx: f32,
+    fy: f32,
+    aniso_taps: f32,
+    spec_scale: f32,
+    lut: &[u8],
+) {
+    let a_s = f32::from(sa_u8) / 255.0;
+    let s3 = local_idx * 3;
+    let spec_lin = Vec3::new(
+        f32::from(pass1.glass_spec[s3]),
+        f32::from(pass1.glass_spec[s3 + 1]),
+        f32::from(pass1.glass_spec[s3 + 2]),
+    ) * spec_scale;
+    let total_lin = sample_screen_linear(screen_tex, homography, fx, fy, aniso_taps) + spec_lin;
+    fg[0] += f32::from(encode_srgb_u8(total_lin.x, lut)) / 255.0 * a_s;
+    fg[1] += f32::from(encode_srgb_u8(total_lin.y, lut)) / 255.0 * a_s;
+    fg[2] += f32::from(encode_srgb_u8(total_lin.z, lut)) / 255.0 * a_s;
+    fg[3] = (fg[3] + a_s).min(1.0);
+}
+
+fn composite_bbox_pixels(
+    out: &mut [u8],
+    pass1: &Pass1Frame,
+    screen_tex: Option<&Texture>,
+    config: &Pass2Config,
+    rgba_output: bool,
+    is_transparent_bg: bool,
+) {
+    let w = pass1.frame_width as usize;
+    let ch = if rgba_output { 4 } else { 3 };
+    let lut = LINEAR_TO_SRGB_LUT.as_slice();
+    let homography = pass1.screens.first().filter(|s| s.visible).map(|s| s.homography_px_to_uv);
+    let spec_scale = (GLASS_SPEC_MAX / 255.0) * config.glass_reflection_intensity.max(0.0);
+    let aniso_taps = config.aniso_max_taps.max(1.0);
+    let (bx0, by0, bw, bh) = (pass1.bbox.x as usize, pass1.bbox.y as usize, pass1.bbox.w as usize, pass1.bbox.h as usize);
+
+    for ly in 0..bh {
+        let y = by0 + ly;
+        let fy = y as f32 + 0.5;
+        for lx in 0..bw {
+            let local_idx = ly * bw + lx;
+            let b4 = local_idx * 4;
+            let sa_u8 = pass1.screen_alpha[local_idx];
+            if pass1.body_rgba[b4 + 3] == 0 && sa_u8 == 0 {
+                continue;
+            }
+            let mut fg = [
+                f32::from(pass1.body_rgba[b4]) / 255.0,
+                f32::from(pass1.body_rgba[b4 + 1]) / 255.0,
+                f32::from(pass1.body_rgba[b4 + 2]) / 255.0,
+                f32::from(pass1.body_rgba[b4 + 3]) / 255.0,
+            ];
+            if sa_u8 > 0 {
+                add_screen_pixel_contribution(&mut fg, pass1, local_idx, sa_u8, screen_tex, homography, (bx0 + lx) as f32 + 0.5, fy, aniso_taps, spec_scale, lut);
+            }
+            blend_foreground_pixel(out, (y * w + bx0 + lx) * ch, fg, rgba_output, is_transparent_bg);
+        }
+    }
+}
+
+/// Backwards-compatible v1 compositor wrapper for non-image backgrounds.
 pub fn composite_pass2(
     pass1: &Pass1Frame,
     screen_tex: Option<&Texture>,
@@ -68,173 +449,31 @@ pub fn composite_pass2(
     config: &Pass2Config,
     rgba_output: bool,
 ) -> Vec<u8> {
+    composite_pass2_with_bg(pass1, screen_tex, background, None, config, rgba_output)
+        .expect("composite_pass2 requires valid non-image buffers; use composite_pass2_with_bg for fallible inputs")
+}
+
+/// Fallible Pass 2 compositor validating all Pass 1 and optional RGB24 background image buffers.
+pub fn composite_pass2_with_bg(
+    pass1: &Pass1Frame,
+    screen_tex: Option<&Texture>,
+    background: &BackgroundSpec,
+    bg_rgb24: Option<&[u8]>,
+    config: &Pass2Config,
+    rgba_output: bool,
+) -> Result<Vec<u8>, String> {
+    validate_pass1_buffers(pass1)?;
     let w = pass1.frame_width as usize;
     let h = pass1.frame_height as usize;
     let channels = if rgba_output { 4 } else { 3 };
     let mut out = vec![0u8; w * h * channels];
-
-    // Step 1: Fill background across the full canvas.
-    match background {
-        BackgroundSpec::Transparent => {
-            // Buffer is already zeroed (alpha = 0 for RGBA, black for RGB).
-        }
-        BackgroundSpec::Solid { rgb } => {
-            if rgba_output {
-                for px in out.chunks_exact_mut(4) {
-                    px[0] = rgb[0];
-                    px[1] = rgb[1];
-                    px[2] = rgb[2];
-                    px[3] = 255;
-                }
-            } else {
-                for px in out.chunks_exact_mut(3) {
-                    px[0] = rgb[0];
-                    px[1] = rgb[1];
-                    px[2] = rgb[2];
-                }
-            }
-        }
-        BackgroundSpec::LinearGradient { top_rgb, bottom_rgb } => {
-            let denom = (h.saturating_sub(1)).max(1) as f32;
-            for y in 0..h {
-                let t = y as f32 / denom;
-                let r = (f32::from(top_rgb[0]) * (1.0 - t) + f32::from(bottom_rgb[0]) * t).round() as u8;
-                let g = (f32::from(top_rgb[1]) * (1.0 - t) + f32::from(bottom_rgb[1]) * t).round() as u8;
-                let b = (f32::from(top_rgb[2]) * (1.0 - t) + f32::from(bottom_rgb[2]) * t).round() as u8;
-                let row = &mut out[y * w * channels..(y + 1) * w * channels];
-                if rgba_output {
-                    for px in row.chunks_exact_mut(4) {
-                        px[0] = r;
-                        px[1] = g;
-                        px[2] = b;
-                        px[3] = 255;
-                    }
-                } else {
-                    for px in row.chunks_exact_mut(3) {
-                        px[0] = r;
-                        px[1] = g;
-                        px[2] = b;
-                    }
-                }
-            }
-        }
+    fill_background(&mut out, w, h, background, bg_rgb24, rgba_output)?;
+    if pass1.bbox.w == 0 || pass1.bbox.h == 0 {
+        return Ok(out);
     }
-
-    let bbox = pass1.bbox;
-    if bbox.w == 0 || bbox.h == 0 {
-        return out;
-    }
-
-    let lut = LINEAR_TO_SRGB_LUT.as_slice();
-    let screen0 = pass1.screens.first().filter(|s| s.visible);
-    let h_mat = screen0.map(|s| s.homography_px_to_uv);
-    let spec_scale = (GLASS_SPEC_MAX / 255.0) * config.glass_reflection_intensity.max(0.0);
-    let aniso_taps = config.aniso_max_taps.max(1.0);
     let is_transparent_bg = matches!(background, BackgroundSpec::Transparent);
-
-    let bx0 = bbox.x as usize;
-    let by0 = bbox.y as usize;
-    let bw = bbox.w as usize;
-    let bh = bbox.h as usize;
-
-    // Step 2: Composite ONLY inside Pass 1's tight bounding box.
-    for ly in 0..bh {
-        let y = by0 + ly;
-        let fy = y as f32 + 0.5;
-        for lx in 0..bw {
-            let x = bx0 + lx;
-            let local_idx = ly * bw + lx;
-            let b4 = local_idx * 4;
-            let body_r = f32::from(pass1.body_rgba[b4]) / 255.0;
-            let body_g = f32::from(pass1.body_rgba[b4 + 1]) / 255.0;
-            let body_b = f32::from(pass1.body_rgba[b4 + 2]) / 255.0;
-            let body_a = f32::from(pass1.body_rgba[b4 + 3]) / 255.0;
-            let sa_u8 = pass1.screen_alpha[local_idx];
-
-            if pass1.body_rgba[b4 + 3] == 0 && sa_u8 == 0 {
-                continue;
-            }
-
-            let mut fg_r = body_r;
-            let mut fg_g = body_g;
-            let mut fg_b = body_b;
-            let mut fg_a = body_a;
-
-            if sa_u8 > 0 {
-                let a_s = f32::from(sa_u8) / 255.0;
-                let s3 = local_idx * 3;
-                let spec_lin = Vec3::new(
-                    f32::from(pass1.glass_spec[s3]),
-                    f32::from(pass1.glass_spec[s3 + 1]),
-                    f32::from(pass1.glass_spec[s3 + 2]),
-                ) * spec_scale;
-
-                let screen_lin = if let (Some(tex), Some(hm)) = (screen_tex, h_mat) {
-                    let fx = x as f32 + 0.5;
-                    let qx = hm[0] * fx + hm[1] * fy + hm[2];
-                    let qy = hm[3] * fx + hm[4] * fy + hm[5];
-                    let qz = hm[6] * fx + hm[7] * fy + hm[8];
-                    if qz.abs() > 1e-8 {
-                        let inv_z = 1.0 / qz;
-                        let u = qx * inv_z;
-                        let v = qy * inv_z;
-                        // Exact analytical Jacobian of planar homography via quotient rule.
-                        let du_dx = (hm[0] - u * hm[6]) * inv_z;
-                        let dv_dx = (hm[3] - v * hm[6]) * inv_z;
-                        let du_dy = (hm[1] - u * hm[7]) * inv_z;
-                        let dv_dy = (hm[4] - v * hm[7]) * inv_z;
-                        tex.sample_grad_clamped(
-                            Vec2::new(u, v),
-                            Vec2::new(du_dx, dv_dx),
-                            Vec2::new(du_dy, dv_dy),
-                            aniso_taps,
-                        )
-                        .truncate()
-                    } else {
-                        Vec3::ZERO
-                    }
-                } else {
-                    // Fallback dark OLED glass when no clip is provided.
-                    Vec3::splat(0.015)
-                };
-
-                // Direct linear -> sRGB (no tone mapping on UI pixels).
-                let total_lin = screen_lin + spec_lin;
-                let sr = f32::from(encode_srgb_u8(total_lin.x, lut)) / 255.0;
-                let sg = f32::from(encode_srgb_u8(total_lin.y, lut)) / 255.0;
-                let sb = f32::from(encode_srgb_u8(total_lin.z, lut)) / 255.0;
-
-                fg_r += sr * a_s;
-                fg_g += sg * a_s;
-                fg_b += sb * a_s;
-                fg_a = (fg_a + a_s).min(1.0);
-            }
-
-            let dst = (y * w + x) * channels;
-            if rgba_output && is_transparent_bg {
-                if fg_a > 1e-5 {
-                    let inv_a = 1.0 / fg_a;
-                    out[dst] = ((fg_r * inv_a).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                    out[dst + 1] = ((fg_g * inv_a).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                    out[dst + 2] = ((fg_b * inv_a).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                    out[dst + 3] = (fg_a.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                }
-            } else {
-                let bg_r = f32::from(out[dst]) / 255.0;
-                let bg_g = f32::from(out[dst + 1]) / 255.0;
-                let bg_b = f32::from(out[dst + 2]) / 255.0;
-                let inv = 1.0 - fg_a;
-                out[dst] = ((fg_r + bg_r * inv).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                out[dst + 1] = ((fg_g + bg_g * inv).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                out[dst + 2] = ((fg_b + bg_b * inv).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                if rgba_output {
-                    out[dst + 3] = 255;
-                }
-            }
-        }
-    }
-
-    out
+    composite_bbox_pixels(&mut out, pass1, screen_tex, config, rgba_output, is_transparent_bg);
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -244,7 +483,6 @@ mod tests {
 
     #[test]
     fn pass2_preserves_exact_ui_color_without_tonemapping() {
-        // Pure brand green sRGB (24, 200, 110) must survive Pass 2 with glass reflection = 0.
         let tex = Texture::from_rgba8(2, 2, &[24, 200, 110, 255].repeat(4), true);
         let pass1 = Pass1Frame {
             frame_width: 4,
@@ -256,7 +494,6 @@ mod tests {
             screens: vec![ScreenProjection {
                 screen_id: 0,
                 visible: true,
-                // Maps (x, y) in [1..3] -> UV [0..1]
                 homography_px_to_uv: [0.5, 0.0, -0.5, 0.0, 0.5, -0.5, 0.0, 0.0, 1.0],
                 screen_bbox: Bbox { x: 1, y: 1, w: 2, h: 2 },
                 projected_width_px: 2.0,
@@ -267,18 +504,55 @@ mod tests {
             &pass1,
             Some(&tex),
             &BackgroundSpec::Solid { rgb: [10, 10, 10] },
-            &Pass2Config {
-                aniso_max_taps: 8.0,
-                glass_reflection_intensity: 0.0,
-            },
+            &Pass2Config { aniso_max_taps: 8.0, glass_reflection_intensity: 0.0 },
             false,
         );
-        // Pixel (1, 1) must match input brand color within +/-1 LSB.
         let p = (1 * 4 + 1) * 3;
-        assert!((i16::from(out[p]) - 24).abs() <= 1, "r={}", out[p]);
-        assert!((i16::from(out[p + 1]) - 200).abs() <= 1, "g={}", out[p + 1]);
-        assert!((i16::from(out[p + 2]) - 110).abs() <= 1, "b={}", out[p + 2]);
-        // Pixel (0, 0) outside bbox keeps solid background.
+        assert!((i16::from(out[p]) - 24).abs() <= 1);
+        assert!((i16::from(out[p + 1]) - 200).abs() <= 1);
+        assert!((i16::from(out[p + 2]) - 110).abs() <= 1);
         assert_eq!(&out[0..3], &[10, 10, 10]);
+    }
+
+    fn make_empty_frame(w: u32, h: u32) -> Pass1Frame {
+        Pass1Frame { frame_width: w, frame_height: h, bbox: Bbox::default(), body_rgba: vec![], screen_alpha: vec![], glass_spec: vec![], screens: vec![] }
+    }
+
+    #[test]
+    fn pass2_renders_radial_and_mesh_gradients() {
+        let empty = make_empty_frame(5, 5);
+        let radial = composite_pass2(
+            &empty,
+            None,
+            &BackgroundSpec::RadialGradient { inner_rgb: [200, 100, 50], outer_rgb: [10, 20, 30], center_x: 0.5, center_y: 0.5, radius: 0.5 },
+            &Pass2Config::default(),
+            false,
+        );
+        let center = (2 * 5 + 2) * 3;
+        assert_eq!(&radial[center..center + 3], &[200, 100, 50]);
+        assert_eq!(&radial[0..3], &[10, 20, 30]);
+        let mesh = composite_pass2(
+            &empty,
+            None,
+            &BackgroundSpec::MeshGradient { top_left_rgb: [255, 0, 0], top_right_rgb: [0, 255, 0], bottom_left_rgb: [0, 0, 255], bottom_right_rgb: [255, 255, 255] },
+            &Pass2Config::default(),
+            false,
+        );
+        assert_eq!(&mesh[0..3], &[255, 0, 0]);
+        assert_eq!(&mesh[4 * 3..4 * 3 + 3], &[0, 255, 0]);
+        assert_eq!(&mesh[4 * 5 * 3..4 * 5 * 3 + 3], &[0, 0, 255]);
+        assert_eq!(&mesh[(4 * 5 + 4) * 3..(4 * 5 + 4) * 3 + 3], &[255, 255, 255]);
+    }
+
+    #[test]
+    fn pass2_renders_image_and_rejects_invalid_buffers() {
+        let empty = make_empty_frame(4, 4);
+        let bg = vec![200u8; 4 * 4 * 3];
+        let out = composite_pass2_with_bg(&empty, None, &BackgroundSpec::Image { dim: 0.5, vignette: 0.5 }, Some(&bg), &Pass2Config::default(), false)
+            .expect("valid image background should succeed");
+        assert_eq!(&out[0..3], &[50, 50, 50]);
+        assert!(composite_pass2_with_bg(&empty, None, &BackgroundSpec::Image { dim: 0.0, vignette: 0.0 }, None, &Pass2Config::default(), false).is_err());
+        let bad_bbox = Pass1Frame { bbox: Bbox { x: 3, y: 3, w: 2, h: 2 }, ..empty };
+        assert!(composite_pass2_with_bg(&bad_bbox, None, &BackgroundSpec::Transparent, None, &Pass2Config::default(), true).is_err());
     }
 }

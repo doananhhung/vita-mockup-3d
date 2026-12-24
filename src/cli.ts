@@ -1,227 +1,416 @@
 #!/usr/bin/env node
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import {
+  analyzeReferenceVideo,
+  compareVideos,
+  composeSceneBlueprint,
+  critiqueScene,
   DEFAULT_DEVICE_ID,
+  diffScenes,
   inspectMedia,
   listDevices,
   listEnvPresets,
+  listGuideTopics,
+  listLightingPresets,
+  listMotionPresets,
+  listPacingBlueprints,
+  listRecipeTemplates,
+  listThemePresets,
+  listTypographyPresets,
   preflight,
+  probeSceneFrame,
+  readGuideTopic,
   renderContactSheet,
   renderPreview,
   renderVideo,
   runBenchmark,
-  validateScene,
+  runBenchmarkV2,
+  safeZonePresetSchema,
+  validateSceneAny,
+  type AnySceneConfig,
+  type AspectRatioId,
+  type PacingBlueprintId,
+  type SafeZonePresetId,
+  type ThemePresetId,
 } from "./index.js";
-import { describeUnknownName } from "./suggest.js";
 
-interface CommandSpec {
-  usage: string;
-  /** Options that take an argument. */
-  values?: string[];
-  /** Options of `values` that may also be given bare, meaning this argument. */
-  bare?: Record<string, string>;
-  /** Options that take none. */
-  switches?: string[];
-  positionals?: number;
+function parseFlag(args: string[], flag: string): string | undefined {
+  const idx = args.indexOf(flag);
+  if (idx < 0) return undefined;
+  const value = args[idx + 1];
+  if (value === undefined || value.trim() === "" || value.startsWith("--")) {
+    throw new Error(`Missing value for flag ${flag}`);
+  }
+  return value;
 }
 
-const COMMANDS: Record<string, CommandSpec> = {
-  preflight: { usage: "preflight [--device <id>]", values: ["--device"] },
-  devices: { usage: "devices" },
-  inspect: { usage: "inspect <media-file>", positionals: 1 },
-  validate: { usage: "validate <scene.json>", positionals: 1 },
-  preview: {
-    usage: "preview --scene <scene.json> --out <preview.png> [--progress 0.5 | --frame N] [--transparent [true|false]] [--overwrite]",
-    values: ["--scene", "--out", "--progress", "--frame", "--transparent"],
-    bare: { "--transparent": "true" },
-    switches: ["--overwrite"],
-  },
-  "contact-sheet": {
-    usage: "contact-sheet --scene <scene.json> --out <sheet.png> [--cols 3] [--rows 3] [--cell-width 360] [--overwrite]",
-    values: ["--scene", "--out", "--cols", "--rows", "--cell-width"],
-    switches: ["--overwrite"],
-  },
-  render: {
-    usage: "render --scene <scene.json> --out <output.mp4|.mov|.mkv> [--overwrite]",
-    values: ["--scene", "--out"],
-    switches: ["--overwrite"],
-  },
-  bench: {
-    usage: "bench [--duration 2] [--fps N] [--width N] [--height N] [--clip-a <f>] [--clip-b <f>] [--out-dir <dir>] [--keep] [--aniso-ab]",
-    values: ["--duration", "--fps", "--width", "--height", "--clip-a", "--clip-b", "--out-dir"],
-    switches: ["--keep", "--aniso-ab"],
-  },
-};
-
-const usage = (command: string): string => `Usage: vita-mockup-3d ${COMMANDS[command]!.usage}`;
-
-/** Rejects unknown, repeated or incomplete options instead of ignoring them. */
-function parseArgs(command: string, args: string[]) {
-  const spec = COMMANDS[command]!;
-  const values = new Map<string, string>();
-  const switches = new Set<string>();
-  const positionals: string[] = [];
-  const known = [...(spec.values ?? []), ...(spec.switches ?? [])];
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i]!;
-    if (values.has(arg) || switches.has(arg)) throw new Error(`Option ${arg} is given twice.`);
-    if (spec.switches?.includes(arg)) {
-      switches.add(arg);
-    } else if (spec.values?.includes(arg)) {
-      const value = args[i + 1];
-      if (value !== undefined && !value.startsWith("--")) {
-        values.set(arg, value);
-        i++;
-      } else {
-        const implied = spec.bare?.[arg];
-        if (implied === undefined) throw new Error(`Option ${arg} needs a value.`);
-        values.set(arg, implied);
-      }
-    } else if (arg.startsWith("-")) {
-      throw new Error(
-        known.length ? describeUnknownName("option", arg, known) : `"${command}" takes no options; got ${arg}.`,
-      );
-    } else {
-      if (positionals.length >= (spec.positionals ?? 0)) throw new Error(`Unexpected argument "${arg}".`);
-      positionals.push(arg);
-    }
+function parseFiniteNumberFlag(args: string[], flag: string): number | undefined {
+  const raw = parseFlag(args, flag);
+  if (raw === undefined) return undefined;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) {
+    throw new Error(`Invalid numeric value for ${flag}: "${raw}"`);
   }
-  const number = (flag: string): number | undefined => {
-    const raw = values.get(flag);
-    if (raw === undefined) return undefined;
-    const parsed = Number(raw);
-    if (!Number.isFinite(parsed)) throw new Error(`${flag} must be a number, got "${raw}".`);
-    return parsed;
-  };
-  return { values, switches, positionals, number };
+  return parsed;
+}
+
+function parseSafeZoneFlag(args: string[]): SafeZonePresetId | undefined {
+  const raw = parseFlag(args, "--safe-zone");
+  if (raw === undefined) return undefined;
+  return safeZonePresetSchema.parse(raw);
+}
+
+function findPositionalArg(args: string[], valueFlags: ReadonlySet<string>): string | undefined {
+  for (let i = 0; i < args.length; i++) {
+    const token = args[i]!;
+    if (valueFlags.has(token)) {
+      i += 1;
+      continue;
+    }
+    if (!token.startsWith("--")) return token;
+  }
+  return undefined;
+}
+
+async function readAndValidateScene(sceneFile: string): Promise<AnySceneConfig> {
+  const raw = JSON.parse(await readFile(sceneFile, "utf8")) as unknown;
+  return validateSceneAny(raw);
+}
+
+async function handlePreflight(rest: string[]): Promise<void> {
+  const report = await preflight(parseFlag(rest, "--device") ?? DEFAULT_DEVICE_ID);
+  console.log(JSON.stringify(report, null, 2));
+  if (!report.ok) process.exitCode = 1;
+}
+
+async function handleDevices(): Promise<void> {
+  const [devices, envPresets] = await Promise.all([listDevices(), listEnvPresets()]);
+  console.log(
+    JSON.stringify(
+      {
+        defaultDeviceId: DEFAULT_DEVICE_ID,
+        devices,
+        envPresets,
+        lightingPresets: listLightingPresets().map((preset) => ({
+          id: preset.id,
+          displayName: preset.displayName,
+        })),
+        motionPresets: listMotionPresets(),
+        typographyPresets: listTypographyPresets().map((preset) => ({
+          id: preset.id,
+          displayName: preset.displayName,
+        })),
+        themes: listThemePresets().map((t) => ({ id: t.id, displayName: t.displayName })),
+        blueprints: listPacingBlueprints(),
+        recipes: listRecipeTemplates(),
+        guideTopics: listGuideTopics().map((topic) => topic.id),
+        safeZonePresets: ["none", "tiktok", "reels", "shorts"],
+      },
+      null,
+      2,
+    ),
+  );
+}
+
+async function handleInspect(rest: string[]): Promise<void> {
+  const target = rest[0];
+  if (!target) throw new Error("Usage: vita-mockup-3d inspect <media-file>");
+  console.log(JSON.stringify(await inspectMedia(target), null, 2));
+}
+
+async function handleGuide(rest: string[]): Promise<void> {
+  const wantJson = rest.includes("--json");
+  const topicArg = rest.find((arg) => !arg.startsWith("--"));
+  if (!topicArg) {
+    const topics = listGuideTopics();
+    if (wantJson) {
+      console.log(JSON.stringify({ topics }, null, 2));
+      return;
+    }
+    for (const item of topics) {
+      console.log(`- ${item.id}: ${item.title} (${item.summary})`);
+    }
+    return;
+  }
+  const guide = await readGuideTopic(topicArg);
+  if (wantJson) {
+    console.log(JSON.stringify(guide, null, 2));
+  } else {
+    console.log(guide.markdown);
+  }
+}
+
+const CRITIQUE_VALUE_FLAGS: ReadonlySet<string> = new Set(["--safe-zone"]);
+
+async function handleCritique(rest: string[]): Promise<void> {
+  const target = findPositionalArg(rest, CRITIQUE_VALUE_FLAGS);
+  if (!target) throw new Error("Usage: vita-mockup-3d critique <scene.json> [--safe-zone none|tiktok|reels|shorts] [--strict]");
+  const scene = await readAndValidateScene(target);
+  const safeZone = parseSafeZoneFlag(rest);
+  const report = await critiqueScene({ scene, ...(safeZone ? { safeZone } : {}) });
+  console.log(JSON.stringify(report, null, 2));
+  if (!report.ok || (rest.includes("--strict") && report.warningCount > 0)) {
+    process.exitCode = 1;
+  }
+}
+
+async function handleValidate(rest: string[]): Promise<void> {
+  const target = findPositionalArg(rest, CRITIQUE_VALUE_FLAGS);
+  if (!target) throw new Error("Usage: vita-mockup-3d validate <scene.json> [--critique] [--safe-zone none|tiktok|reels|shorts] [--strict]");
+  const valid = await readAndValidateScene(target);
+  if (rest.includes("--critique")) {
+    const safeZone = parseSafeZoneFlag(rest);
+    const critique = await critiqueScene({ scene: valid, ...(safeZone ? { safeZone } : {}) });
+    console.log(JSON.stringify({ ok: critique.ok, schemaVersion: valid.schemaVersion, critique }, null, 2));
+    if (!critique.ok || (rest.includes("--strict") && critique.warningCount > 0)) {
+      process.exitCode = 1;
+    }
+    return;
+  }
+  console.log(JSON.stringify({ ok: true, schemaVersion: valid.schemaVersion, scene: valid }, null, 2));
+}
+
+async function handlePreview(rest: string[]): Promise<void> {
+  const sceneFile = parseFlag(rest, "--scene");
+  const outFile = parseFlag(rest, "--out");
+  if (!sceneFile || !outFile) {
+    throw new Error(
+      "Usage: vita-mockup-3d preview --scene <scene.json> --out <preview.png> [--progress 0.5 | --frame N] [--transparent true|false] [--draft] [--safe-zone none|tiktok|reels|shorts] [--overwrite]",
+    );
+  }
+  const scene = await readAndValidateScene(sceneFile);
+  const progress = parseFiniteNumberFlag(rest, "--progress");
+  const frameIndex = parseFiniteNumberFlag(rest, "--frame");
+  const transparentRaw = parseFlag(rest, "--transparent");
+  const safeZone = parseSafeZoneFlag(rest);
+  const previewResult = await renderPreview({
+    scene,
+    outputPath: outFile,
+    overwrite: rest.includes("--overwrite"),
+    transparent: transparentRaw !== undefined ? transparentRaw !== "false" : true,
+    draft: rest.includes("--draft"),
+    ...(safeZone ? { safeZone } : {}),
+    ...(frameIndex !== undefined ? { frameIndex } : { progress: progress ?? 0.5 }),
+  });
+  console.log(JSON.stringify(previewResult, null, 2));
+}
+
+async function handleContactSheet(rest: string[]): Promise<void> {
+  const sceneFile = parseFlag(rest, "--scene");
+  const outFile = parseFlag(rest, "--out");
+  if (!sceneFile || !outFile) {
+    throw new Error(
+      "Usage: vita-mockup-3d contact-sheet --scene <scene.json> --out <sheet.png> [--cols 3] [--rows 3] [--cell-width 360] [--safe-zone none|tiktok|reels|shorts] [--overwrite]",
+    );
+  }
+  const scene = await readAndValidateScene(sceneFile);
+  const cols = parseFiniteNumberFlag(rest, "--cols");
+  const rows = parseFiniteNumberFlag(rest, "--rows");
+  const cellWidth = parseFiniteNumberFlag(rest, "--cell-width");
+  const safeZone = parseSafeZoneFlag(rest);
+  const sheetResult = await renderContactSheet({
+    scene,
+    outputPath: outFile,
+    overwrite: rest.includes("--overwrite"),
+    ...(cols !== undefined ? { cols } : {}),
+    ...(rows !== undefined ? { rows } : {}),
+    ...(cellWidth !== undefined ? { cellWidth } : {}),
+    ...(safeZone ? { safeZone } : {}),
+  });
+  console.log(JSON.stringify(sheetResult, null, 2));
+}
+
+async function handleRender(rest: string[]): Promise<void> {
+  const sceneFile = parseFlag(rest, "--scene");
+  const outFile = parseFlag(rest, "--out");
+  if (!sceneFile || !outFile) {
+    throw new Error("Usage: vita-mockup-3d render --scene <scene.json> --out <output.mp4> [--cache-dir <dir>] [--draft] [--overwrite]");
+  }
+  const scene = await readAndValidateScene(sceneFile);
+  const cacheDir = parseFlag(rest, "--cache-dir");
+  const renderResult = await renderVideo({
+    scene,
+    outputPath: outFile,
+    overwrite: rest.includes("--overwrite"),
+    draft: rest.includes("--draft"),
+    ...(cacheDir ? { cacheDir } : {}),
+  });
+  console.log(JSON.stringify(renderResult, null, 2));
+}
+
+async function handleAnalyzeRef(rest: string[]): Promise<void> {
+  const valueFlags = new Set(["--out", "--threshold", "--min-shot", "--max-scenes", "--cell-width"]);
+  const videoPath = findPositionalArg(rest, valueFlags);
+  if (!videoPath) {
+    throw new Error("Usage: vita-mockup-3d analyze-ref <ref.mp4> [--out <storyboard.png>] [--threshold 12] [--max-scenes 16]");
+  }
+  const outStoryboardPath = parseFlag(rest, "--out");
+  const sceneThreshold = parseFiniteNumberFlag(rest, "--threshold");
+  const minShotSec = parseFiniteNumberFlag(rest, "--min-shot");
+  const maxScenes = parseFiniteNumberFlag(rest, "--max-scenes");
+  const cellWidth = parseFiniteNumberFlag(rest, "--cell-width");
+  const report = await analyzeReferenceVideo({
+    videoPath,
+    ...(outStoryboardPath ? { outStoryboardPath } : {}),
+    ...(sceneThreshold !== undefined ? { sceneThreshold } : {}),
+    ...(minShotSec !== undefined ? { minShotSec } : {}),
+    ...(maxScenes !== undefined ? { maxScenes } : {}),
+    ...(cellWidth !== undefined ? { cellWidth } : {}),
+  });
+  console.log(JSON.stringify(report, null, 2));
+}
+
+async function handleCompare(rest: string[]): Promise<void> {
+  const valueFlags = new Set(["--out", "--times", "--samples", "--cell-width", "--left-label", "--right-label"]);
+  const positionals: string[] = [];
+  for (let i = 0; i < rest.length; i++) {
+    const tok = rest[i]!;
+    if (valueFlags.has(tok)) {
+      i += 1;
+      continue;
+    }
+    if (!tok.startsWith("--")) positionals.push(tok);
+  }
+  const [leftPath, rightPath] = positionals;
+  const outputPath = parseFlag(rest, "--out");
+  if (!leftPath || !rightPath || !outputPath) {
+    throw new Error("Usage: vita-mockup-3d compare <a.mp4> <b.mp4> --out <grid.png> [--times 0.25,2.2] [--samples 6] [--diff-mask]");
+  }
+  const timesRaw = parseFlag(rest, "--times");
+  const timesSec = timesRaw ? timesRaw.split(",").map((s) => Number(s.trim())).filter((n) => Number.isFinite(n)) : undefined;
+  const sampleCount = parseFiniteNumberFlag(rest, "--samples");
+  const cellWidth = parseFiniteNumberFlag(rest, "--cell-width");
+  const leftLabel = parseFlag(rest, "--left-label");
+  const rightLabel = parseFlag(rest, "--right-label");
+  const report = await compareVideos({
+    leftPath, rightPath, outputPath,
+    ...(timesSec && timesSec.length > 0 ? { timesSec } : {}),
+    ...(sampleCount !== undefined ? { sampleCount } : {}),
+    ...(cellWidth !== undefined ? { cellWidth } : {}),
+    diffMask: rest.includes("--diff-mask"),
+    ...(leftLabel ? { leftLabel } : {}),
+    ...(rightLabel ? { rightLabel } : {}),
+  });
+  console.log(JSON.stringify(report, null, 2));
+}
+
+async function handleProbe(rest: string[]): Promise<void> {
+  const sceneFile = parseFlag(rest, "--scene");
+  const outputPath = parseFlag(rest, "--out");
+  if (!sceneFile || !outputPath) {
+    throw new Error("Usage: vita-mockup-3d probe --scene <s.json> --out <probe.png> [--time 10.6 | --shot <id>] [--no-grid] [--no-boxes] [--draft]");
+  }
+  const scene = await readAndValidateScene(sceneFile);
+  const timeSec = parseFiniteNumberFlag(rest, "--time");
+  const shotId = parseFlag(rest, "--shot");
+  const safeZone = parseSafeZoneFlag(rest);
+  const report = await probeSceneFrame({
+    scene, outputPath,
+    ...(timeSec !== undefined ? { timeSec } : {}),
+    ...(shotId ? { shotId } : {}),
+    grid: !rest.includes("--no-grid"),
+    boxes: !rest.includes("--no-boxes"),
+    ...(safeZone ? { safeZone } : {}),
+    draft: rest.includes("--draft"),
+  });
+  console.log(JSON.stringify(report, null, 2));
+}
+
+async function handleDiffScene(rest: string[]): Promise<void> {
+  const positionals = rest.filter((t) => !t.startsWith("--"));
+  const [beforeFile, afterFile] = positionals;
+  if (!beforeFile || !afterFile) {
+    throw new Error("Usage: vita-mockup-3d diff-scene <v1.json> <v2.json>");
+  }
+  const [beforeScene, afterScene] = await Promise.all([readAndValidateScene(beforeFile), readAndValidateScene(afterFile)]);
+  console.log(JSON.stringify(diffScenes(beforeScene, afterScene), null, 2));
+}
+
+async function handleCompose(rest: string[]): Promise<void> {
+  const theme = (parseFlag(rest, "--theme") ?? "apple_light") as ThemePresetId;
+  const blueprint = (parseFlag(rest, "--blueprint") ?? "launch_multi_act") as PacingBlueprintId;
+  const aspectRatio = (parseFlag(rest, "--aspect") ?? "9:16") as AspectRatioId;
+  const safeZone = parseSafeZoneFlag(rest);
+  const outFile = parseFlag(rest, "--out");
+  const scene = composeSceneBlueprint({ theme, blueprint, aspectRatio, ...(safeZone ? { safeZone } : {}) });
+  if (outFile) {
+    await writeFile(outFile, JSON.stringify(scene, null, 2), "utf8");
+    console.log(JSON.stringify({ ok: true, outputPath: outFile, theme, blueprint, aspectRatio, shots: scene.shots.length }, null, 2));
+    return;
+  }
+  console.log(JSON.stringify(scene, null, 2));
+}
+
+async function handleBench(rest: string[]): Promise<void> {
+  const durationSec = parseFiniteNumberFlag(rest, "--duration");
+  const fps = parseFiniteNumberFlag(rest, "--fps");
+  const width = parseFiniteNumberFlag(rest, "--width");
+  const height = parseFiniteNumberFlag(rest, "--height");
+  const workDir = parseFlag(rest, "--out-dir");
+  if (rest.includes("--v2")) {
+    const benchV2 = await runBenchmarkV2({
+      ...(durationSec !== undefined ? { durationSec } : {}),
+      ...(fps !== undefined ? { fps } : {}),
+      ...(width !== undefined ? { width } : {}),
+      ...(height !== undefined ? { height } : {}),
+      ...(workDir !== undefined ? { workDir } : {}),
+      keepArtifacts: rest.includes("--keep") || workDir !== undefined,
+    });
+    console.log(JSON.stringify(benchV2, null, 2));
+    return;
+  }
+  const clipAPath = parseFlag(rest, "--clip-a");
+  const clipBPath = parseFlag(rest, "--clip-b");
+  const benchResult = await runBenchmark({
+    ...(durationSec !== undefined ? { durationSec } : {}),
+    ...(fps !== undefined ? { fps } : {}),
+    ...(width !== undefined ? { width } : {}),
+    ...(height !== undefined ? { height } : {}),
+    ...(clipAPath !== undefined ? { clipAPath } : {}),
+    ...(clipBPath !== undefined ? { clipBPath } : {}),
+    ...(workDir !== undefined ? { workDir } : {}),
+    keepArtifacts: rest.includes("--keep") || workDir !== undefined,
+    anisoAb: rest.includes("--aniso-ab"),
+  });
+  console.log(JSON.stringify(benchResult, null, 2));
 }
 
 async function main(): Promise<void> {
   const [command, ...rest] = process.argv.slice(2);
-  const known = command !== undefined && Object.hasOwn(COMMANDS, command);
-  if (known && rest.some((arg) => arg === "--help" || arg === "-h")) {
-    console.log(usage(command));
-    return;
-  }
-  const flags = known ? parseArgs(command, rest) : null;
   switch (command) {
-    case "preflight": {
-      const report = await preflight(flags!.values.get("--device") ?? DEFAULT_DEVICE_ID);
-      console.log(JSON.stringify(report, null, 2));
-      if (!report.ok) process.exitCode = 1;
-      return;
-    }
-    case "devices": {
-      const [devices, envPresets] = await Promise.all([listDevices(), listEnvPresets()]);
-      console.log(JSON.stringify({ defaultDeviceId: DEFAULT_DEVICE_ID, devices, envPresets }, null, 2));
-      return;
-    }
-    case "inspect": {
-      const target = flags!.positionals[0];
-      if (!target) throw new Error(usage(command));
-      const info = await inspectMedia(target);
-      console.log(JSON.stringify(info, null, 2));
-      return;
-    }
-    case "validate": {
-      const target = flags!.positionals[0];
-      if (!target) throw new Error(usage(command));
-      const raw = JSON.parse(await readFile(target, "utf8")) as unknown;
-      const valid = validateScene(raw);
-      console.log(JSON.stringify({ ok: true, scene: valid }, null, 2));
-      return;
-    }
-    case "preview": {
-      const sceneFile = flags!.values.get("--scene");
-      const outFile = flags!.values.get("--out");
-      if (!sceneFile || !outFile) {
-        throw new Error(usage(command));
-      }
-      const progress = flags!.number("--progress");
-      const frame = flags!.number("--frame");
-      const transparentRaw = flags!.values.get("--transparent")?.toLowerCase();
-      if (transparentRaw !== undefined && transparentRaw !== "true" && transparentRaw !== "false") {
-        throw new Error(`--transparent must be true or false, got "${transparentRaw}".`);
-      }
-      const raw = JSON.parse(await readFile(sceneFile, "utf8")) as unknown;
-      const opts: Parameters<typeof renderPreview>[0] = {
-        scene: raw as Parameters<typeof renderPreview>[0]["scene"],
-        outputPath: outFile,
-        transparent: transparentRaw !== undefined ? transparentRaw !== "false" : true,
-        overwrite: flags!.switches.has("--overwrite"),
-      };
-      if (frame !== undefined) {
-        opts.frameIndex = frame;
-      } else {
-        opts.progress = progress ?? 0.5;
-      }
-      const res = await renderPreview(opts);
-      console.log(JSON.stringify(res, null, 2));
-      return;
-    }
-    case "contact-sheet": {
-      const sceneFile = flags!.values.get("--scene");
-      const outFile = flags!.values.get("--out");
-      if (!sceneFile || !outFile) {
-        throw new Error(usage(command));
-      }
-      const cols = flags!.number("--cols");
-      const rows = flags!.number("--rows");
-      const cellWidth = flags!.number("--cell-width");
-      const raw = JSON.parse(await readFile(sceneFile, "utf8")) as unknown;
-      const res = await renderContactSheet({
-        scene: raw as Parameters<typeof renderContactSheet>[0]["scene"],
-        outputPath: outFile,
-        overwrite: flags!.switches.has("--overwrite"),
-        ...(cols !== undefined ? { cols } : {}),
-        ...(rows !== undefined ? { rows } : {}),
-        ...(cellWidth !== undefined ? { cellWidth } : {}),
-      });
-      console.log(JSON.stringify(res, null, 2));
-      return;
-    }
-    case "render": {
-      const sceneFile = flags!.values.get("--scene");
-      const outFile = flags!.values.get("--out");
-      if (!sceneFile || !outFile) {
-        throw new Error(usage(command));
-      }
-      const raw = JSON.parse(await readFile(sceneFile, "utf8")) as unknown;
-      const res = await renderVideo({
-        scene: raw as Parameters<typeof renderVideo>[0]["scene"],
-        outputPath: outFile,
-        overwrite: flags!.switches.has("--overwrite"),
-      });
-      console.log(JSON.stringify(res, null, 2));
-      return;
-    }
-    case "bench": {
-      const duration = flags!.number("--duration");
-      const fps = flags!.number("--fps");
-      const width = flags!.number("--width");
-      const height = flags!.number("--height");
-      const clipA = flags!.values.get("--clip-a");
-      const clipB = flags!.values.get("--clip-b");
-      const workDir = flags!.values.get("--out-dir");
-      const keepArtifacts = flags!.switches.has("--keep") || workDir !== undefined;
-      const anisoAb = flags!.switches.has("--aniso-ab");
-      const res = await runBenchmark({
-        ...(duration !== undefined ? { durationSec: duration } : {}),
-        ...(fps !== undefined ? { fps } : {}),
-        ...(width !== undefined ? { width } : {}),
-        ...(height !== undefined ? { height } : {}),
-        ...(clipA !== undefined ? { clipAPath: clipA } : {}),
-        ...(clipB !== undefined ? { clipBPath: clipB } : {}),
-        ...(workDir !== undefined ? { workDir } : {}),
-        keepArtifacts,
-        anisoAb,
-      });
-      console.log(JSON.stringify(res, null, 2));
-      return;
-    }
+    case "preflight":
+      return handlePreflight(rest);
+    case "devices":
+      return handleDevices();
+    case "guide":
+      return handleGuide(rest);
+    case "inspect":
+      return handleInspect(rest);
+    case "validate":
+      return handleValidate(rest);
+    case "critique":
+      return handleCritique(rest);
+    case "preview":
+      return handlePreview(rest);
+    case "contact-sheet":
+      return handleContactSheet(rest);
+    case "render":
+      return handleRender(rest);
+    case "analyze-ref":
+      return handleAnalyzeRef(rest);
+    case "compare":
+      return handleCompare(rest);
+    case "probe":
+      return handleProbe(rest);
+    case "diff-scene":
+      return handleDiffScene(rest);
+    case "compose":
+      return handleCompose(rest);
+    case "bench":
+      return handleBench(rest);
     default:
       console.error(
-        "Commands: preflight | devices | inspect <file> | validate <scene.json> | preview --scene <f> --out <png> [--overwrite] | contact-sheet --scene <f> --out <png> [--overwrite] | render --scene <f> --out <mp4> [--overwrite] | bench [--duration 2] [--aniso-ab] [--out-dir <dir>]",
+        "Commands: preflight | devices | guide [topic] [--json] | compose [--theme ...] [--blueprint ...] [--aspect 9:16|4:5|1:1|16:9] [--out <f>] | inspect <file> | analyze-ref <ref.mp4> [--out <png>] | compare <a.mp4> <b.mp4> --out <png> [--times ...] [--diff-mask] | probe --scene <f> --out <png> [--time N | --shot id] | diff-scene <v1.json> <v2.json> | validate <scene.json> [--critique] | critique <scene.json> | preview --scene <f> --out <png> | contact-sheet --scene <f> --out <png> | render --scene <f> --out <mp4> [--draft] | bench [--v2]",
       );
       process.exitCode = 1;
   }

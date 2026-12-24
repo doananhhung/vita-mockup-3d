@@ -2,6 +2,7 @@
   "deviceId": "iphone-15-pro-max",
   "displayName": "iPhone 15 Pro Max (Polyman_3D, CC-BY-4.0)",
   "version": "1.0.0",
+  "bodyLuminance": 0.03,
   "dimensionsMeters": {
     "width": 0.07788,
     "height": 0.1599,
