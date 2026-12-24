@@ -141,6 +141,19 @@ fn fill_solid(out: &mut [u8], rgb: [u8; 3], rgba_output: bool) {
     }
 }
 
+// Soft gradients rounded straight to bytes show as rings after encoding. The same 8x8 ordered dither as
+// `src/blur.ts`; whole numbers come through unchanged.
+const DITHER_8X8: [u8; 64] = [
+    0, 32, 8, 40, 2, 34, 10, 42, 48, 16, 56, 24, 50, 18, 58, 26, 12, 44, 4, 36, 14, 46, 6, 38, 60, 28, 52, 20, 62, 30, 54, 22,
+    3, 35, 11, 43, 1, 33, 9, 41, 51, 19, 59, 27, 49, 17, 57, 25, 15, 47, 7, 39, 13, 45, 5, 37, 63, 31, 55, 23, 61, 29, 53, 21,
+];
+
+#[inline]
+fn dithered(rgb: [f32; 3], x: usize, y: usize) -> [u8; 3] {
+    let threshold = (f32::from(DITHER_8X8[(y & 7) * 8 + (x & 7)]) + 0.5) / 64.0;
+    rgb.map(|value| (value + threshold).clamp(0.0, 255.0) as u8)
+}
+
 fn fill_linear_gradient(
     out: &mut [u8],
     w: usize,
@@ -153,14 +166,12 @@ fn fill_linear_gradient(
     let denom = h.saturating_sub(1).max(1) as f32;
     for y in 0..h {
         let t = y as f32 / denom;
-        let rgb = [
-            (f32::from(top[0]) * (1.0 - t) + f32::from(bottom[0]) * t).round() as u8,
-            (f32::from(top[1]) * (1.0 - t) + f32::from(bottom[1]) * t).round() as u8,
-            (f32::from(top[2]) * (1.0 - t) + f32::from(bottom[2]) * t).round() as u8,
-        ];
+        let rgb = [0, 1, 2].map(|c| f32::from(top[c]) * (1.0 - t) + f32::from(bottom[c]) * t);
+        // A row has one colour, so its pixels repeat every eight.
+        let pattern: [[u8; 3]; 8] = std::array::from_fn(|x| dithered(rgb, x, y));
         let row = &mut out[y * w * ch..(y + 1) * w * ch];
-        for px in row.chunks_exact_mut(ch) {
-            write_opaque_pixel(px, 0, rgb, rgba_output);
+        for (x, px) in row.chunks_exact_mut(ch).enumerate() {
+            write_opaque_pixel(px, 0, pattern[x & 7], rgba_output);
         }
     }
 }
@@ -188,12 +199,8 @@ fn fill_radial_gradient(
             let d = ((dx * dx + dy * dy).sqrt() * inv_r).clamp(0.0, 1.0);
             let t = d * d * (3.0 - 2.0 * d);
             let inv_t = 1.0 - t;
-            let rgb = [
-                (f32::from(inner[0]) * inv_t + f32::from(outer[0]) * t).round().clamp(0.0, 255.0) as u8,
-                (f32::from(inner[1]) * inv_t + f32::from(outer[1]) * t).round().clamp(0.0, 255.0) as u8,
-                (f32::from(inner[2]) * inv_t + f32::from(outer[2]) * t).round().clamp(0.0, 255.0) as u8,
-            ];
-            write_opaque_pixel(row, x * ch, rgb, rgba_output);
+            let rgb = [0, 1, 2].map(|c| f32::from(inner[c]) * inv_t + f32::from(outer[c]) * t);
+            write_opaque_pixel(row, x * ch, dithered(rgb, x, y), rgba_output);
         }
     }
 }
@@ -228,12 +235,8 @@ fn fill_mesh_gradient(
             let u = x as f32 / denom_x;
             let su = u * u * (3.0 - 2.0 * u);
             let inv_su = 1.0 - su;
-            let rgb = [
-                (left[0] * inv_su + right[0] * su).round().clamp(0.0, 255.0) as u8,
-                (left[1] * inv_su + right[1] * su).round().clamp(0.0, 255.0) as u8,
-                (left[2] * inv_su + right[2] * su).round().clamp(0.0, 255.0) as u8,
-            ];
-            write_opaque_pixel(row, x * ch, rgb, rgba_output);
+            let rgb = [0, 1, 2].map(|c| left[c] * inv_su + right[c] * su);
+            write_opaque_pixel(row, x * ch, dithered(rgb, x, y), rgba_output);
         }
     }
 }
@@ -542,6 +545,17 @@ mod tests {
         assert_eq!(&mesh[4 * 3..4 * 3 + 3], &[0, 255, 0]);
         assert_eq!(&mesh[4 * 5 * 3..4 * 5 * 3 + 3], &[0, 0, 255]);
         assert_eq!(&mesh[(4 * 5 + 4) * 3..(4 * 5 + 4) * 3 + 3], &[255, 255, 255]);
+    }
+
+    #[test]
+    fn pass2_dithers_a_soft_gradient_instead_of_banding_it() {
+        let background = BackgroundSpec::LinearGradient { top_rgb: [10, 10, 10], bottom_rgb: [12, 12, 12] };
+        let out = composite_pass2(&make_empty_frame(64, 256), None, &background, &Pass2Config::default(), false);
+        for top in (0..256).step_by(8) {
+            let sum: u32 = out[top * 64 * 3..(top + 8) * 64 * 3].iter().step_by(3).map(|&v| u32::from(v)).sum();
+            let wanted = 10.0 + 2.0 * (top as f32 + 3.5) / 255.0;
+            assert!((sum as f32 / 512.0 - wanted).abs() < 0.05, "rows from {top}: {}", sum as f32 / 512.0);
+        }
     }
 
     #[test]
