@@ -1,0 +1,509 @@
+import { resolveRuntimeConfig, type RuntimeConfig } from "./config.js";
+import {
+  createOverlayMeasurer,
+  getSafeZoneRects,
+  type MeasuredOverlayPlacement,
+  type PixelRect,
+} from "./overlay.js";
+import { computeReferenceScale } from "./presets.js";
+import { listDevices, projectSceneCheckpoints, type ProjectedCheckpoint } from "./renderer.js";
+import {
+  normalizeScene,
+  type AmbientOrbConfig,
+  type AnySceneConfigInput,
+  type BackgroundConfigV2,
+  type EdgeScrimConfig,
+  type NormalizedTimeline,
+  type ResolvedOverlay,
+  type ResolvedShot,
+  type SafeZonePresetId,
+} from "./schema.js";
+
+export type CritiqueIssueCode =
+  | "TEXT_OVERLAPS_SCREEN"
+  | "TEXT_OVERLAPS_FOCUS_RECT"
+  | "SAFE_ZONE_VIOLATION"
+  | "LOW_TEXT_CONTRAST"
+  | "DARK_PHONE_ON_DARK_BG"
+  | "LOW_DEVICE_SEPARATION"
+  | "STEEP_VIEWING_ANGLE"
+  | "SMALL_PROJECTED_SCREEN"
+  | "HEADLINE_TOO_LONG"
+  | "TEXT_READING_SPEED_HIGH";
+
+export interface CritiqueIssue {
+  code: CritiqueIssueCode;
+  severity: "error" | "warning";
+  shotId?: string;
+  overlayId?: string;
+  timeSec?: number;
+  measuredValue: string;
+  threshold: string;
+  message: string;
+  suggestedFix: string;
+}
+
+export interface CritiqueSceneOptions {
+  scene: AnySceneConfigInput;
+  safeZone?: SafeZonePresetId;
+  runtime?: Partial<RuntimeConfig>;
+}
+
+export interface CritiqueReport {
+  ok: boolean;
+  schemaVersion: "1.0" | "2.0";
+  safeZoneChecked: SafeZonePresetId;
+  sampledCheckpoints: number;
+  elapsedMs: number;
+  errorCount: number;
+  warningCount: number;
+  issues: CritiqueIssue[];
+}
+
+function srgbToLinearChannel(channel8: number): number {
+  const norm = Math.max(0, Math.min(255, channel8)) / 255;
+  return norm <= 0.03928 ? norm / 12.92 : Math.pow((norm + 0.055) / 1.055, 2.4);
+}
+
+function relativeLuminance(rgb: [number, number, number]): number {
+  return (
+    0.2126 * srgbToLinearChannel(rgb[0]) +
+    0.7152 * srgbToLinearChannel(rgb[1]) +
+    0.0722 * srgbToLinearChannel(rgb[2])
+  );
+}
+
+export function computeWcagContrastRatio(
+  fg: [number, number, number],
+  bg: [number, number, number],
+): number {
+  const lumA = relativeLuminance(fg);
+  const lumB = relativeLuminance(bg);
+  const lighter = Math.max(lumA, lumB);
+  const darker = Math.min(lumA, lumB);
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
+function lerpRgb(
+  a: [number, number, number],
+  b: [number, number, number],
+  t: number,
+): [number, number, number] {
+  const u = Math.max(0, Math.min(1, t));
+  return [
+    Math.round(a[0] + (b[0] - a[0]) * u),
+    Math.round(a[1] + (b[1] - a[1]) * u),
+    Math.round(a[2] + (b[2] - a[2]) * u),
+  ];
+}
+
+function blendOrbsAtPoint(
+  baseRgb: [number, number, number],
+  normX: number,
+  normY: number,
+  orbs: readonly AmbientOrbConfig[] | undefined,
+  aspectRatio = 1,
+  timeSec = 0,
+): [number, number, number] {
+  if (!orbs || orbs.length === 0) return baseRgb;
+  const safeAspect = Number.isFinite(aspectRatio) && aspectRatio > 0 ? aspectRatio : 1;
+  const safeTime = Number.isFinite(timeSec) ? timeSec : 0;
+  const scaleX = safeAspect >= 1 ? 1 : safeAspect;
+  const scaleY = safeAspect >= 1 ? 1 / safeAspect : 1;
+  let current: [number, number, number] = [...baseRgb];
+  for (const orb of orbs) {
+    if (orb.opacity <= 0) continue;
+    const cx = orb.centerX + (orb.driftX !== 0 ? Math.sin(safeTime * 0.9) * orb.driftX : 0);
+    const cy = orb.centerY + (orb.driftY !== 0 ? Math.sin(safeTime * 0.75) * orb.driftY : 0);
+    const dx = (normX - cx) * scaleX;
+    const dy = (normY - cy) * scaleY;
+    const dist = Math.hypot(dx, dy) / Math.max(0.05, orb.radius);
+    if (dist >= 1) continue;
+    const f = 1 - dist;
+    const alpha = orb.opacity * f * f * (3 - 2 * f);
+    current = lerpRgb(current, orb.colorRgb, alpha);
+  }
+  return current;
+}
+
+function sampleBaseBackgroundRgb(
+  bg: BackgroundConfigV2,
+  x: number,
+  y: number,
+): [number, number, number] | null {
+  switch (bg.type) {
+    case "solid":
+      return [...bg.rgb];
+    case "linear_gradient":
+      return lerpRgb(bg.topRgb, bg.bottomRgb, y);
+    case "radial_gradient": {
+      const dist = Math.hypot(x - bg.centerX, y - bg.centerY) / Math.max(0.05, bg.radius);
+      return lerpRgb(bg.innerRgb, bg.outerRgb, dist);
+    }
+    case "mesh_gradient":
+      return lerpRgb(lerpRgb(bg.topLeftRgb, bg.topRightRgb, x), lerpRgb(bg.bottomLeftRgb, bg.bottomRightRgb, x), y);
+    default:
+      return null;
+  }
+}
+
+export function sampleBackgroundLuminanceAndRgb(
+  bg: BackgroundConfigV2,
+  normX: number,
+  normY: number,
+  orbs?: readonly AmbientOrbConfig[],
+  aspectRatio = 1,
+  timeSec = 0,
+): { rgb: [number, number, number]; luminance: number } | null {
+  const x = Math.max(0, Math.min(1, normX));
+  const y = Math.max(0, Math.min(1, normY));
+  const base = sampleBaseBackgroundRgb(bg, x, y);
+  if (!base) return null;
+  const rgb = blendOrbsAtPoint(base, x, y, orbs, aspectRatio, timeSec);
+  return { rgb, luminance: relativeLuminance(rgb) };
+}
+
+function rectsIntersect(a: PixelRect, b: PixelRect, padPx = 2): boolean {
+  if (a.width <= 0 || a.height <= 0 || b.width <= 0 || b.height <= 0) return false;
+  return (
+    a.x + padPx < b.x + b.width &&
+    a.x + a.width - padPx > b.x &&
+    a.y + padPx < b.y + b.height &&
+    a.y + a.height - padPx > b.y
+  );
+}
+
+function findCoveringEdgeScrim(
+  scrims: EdgeScrimConfig[],
+  normY: number,
+): { colorRgb: [number, number, number]; effectiveAlpha: number } | null {
+  let strongest: { colorRgb: [number, number, number]; effectiveAlpha: number } | null = null;
+  for (const scrim of scrims) {
+    let alpha = 0;
+    if (scrim.position === "top" && normY <= scrim.heightRatio) {
+      alpha = scrim.opacity * (1 - normY / scrim.heightRatio);
+    } else if (scrim.position === "bottom" && normY >= 1 - scrim.heightRatio) {
+      alpha = scrim.opacity * (1 - (1 - normY) / scrim.heightRatio);
+    }
+    if (alpha > (strongest?.effectiveAlpha ?? 0)) {
+      strongest = { colorRgb: [...scrim.colorRgb], effectiveAlpha: alpha };
+    }
+  }
+  return strongest;
+}
+
+function applyEdgeScrimsToBg(
+  baseRgb: [number, number, number],
+  scrims: EdgeScrimConfig[],
+  normY: number,
+): [number, number, number] {
+  let current: [number, number, number] = [...baseRgb];
+  for (const scrim of scrims) {
+    if (scrim.position === "top" && normY <= scrim.heightRatio) {
+      const alpha = scrim.opacity * (1 - normY / scrim.heightRatio);
+      current = lerpRgb(current, scrim.colorRgb, alpha);
+    } else if (scrim.position === "bottom" && normY >= 1 - scrim.heightRatio) {
+      const alpha = scrim.opacity * (1 - (1 - normY) / scrim.heightRatio);
+      current = lerpRgb(current, scrim.colorRgb, alpha);
+    }
+  }
+  return current;
+}
+
+function effectiveBackgroundForOverlay(
+  overlay: ResolvedOverlay,
+  shotBg: BackgroundConfigV2,
+  shotOrbs: readonly AmbientOrbConfig[],
+  scrims: EdgeScrimConfig[],
+  normX: number,
+  normY: number,
+  aspectRatio: number,
+  localTimeSec = 0,
+): [number, number, number] | null {
+  if (overlay.kind === "cta_pill") return [...overlay.accentRgb];
+  if (overlay.kind === "donut_chart" && overlay.donut) return [...overlay.donut.centerFillRgb];
+  const isTextCallout = overlay.kind === "callout" && Boolean(overlay.text);
+  const calloutFill: [number, number, number] = overlay.callout ? [...overlay.callout.cardFillRgb] : [255, 255, 255];
+  const calloutOp = overlay.callout?.cardOpacity ?? 0.96;
+  const sampled = sampleBackgroundLuminanceAndRgb(shotBg, normX, normY, shotOrbs, aspectRatio, localTimeSec);
+  if (!sampled) {
+    if (isTextCallout && calloutOp >= 0.85) return calloutFill;
+    if (overlay.backdrop && overlay.backdrop.opacity >= 0.35) return [...overlay.backdrop.colorRgb];
+    const covering = findCoveringEdgeScrim(scrims, normY);
+    if (covering && covering.effectiveAlpha >= 0.25) {
+      return isTextCallout ? lerpRgb(covering.colorRgb, calloutFill, calloutOp) : covering.colorRgb;
+    }
+    return null;
+  }
+  let bgRgb = applyEdgeScrimsToBg(sampled.rgb, scrims, normY);
+  if (isTextCallout) return lerpRgb(bgRgb, calloutFill, calloutOp);
+  if (overlay.kind === "badge") {
+    bgRgb = lerpRgb(bgRgb, overlay.accentRgb, 0.14);
+  } else if (overlay.backdrop) {
+    bgRgb = lerpRgb(bgRgb, overlay.backdrop.colorRgb, overlay.backdrop.opacity);
+  }
+  return bgRgb;
+}
+
+function pushUniqueIssue(issues: CritiqueIssue[], seen: Set<string>, issue: CritiqueIssue): void {
+  const key = `${issue.code}|${issue.shotId ?? ""}|${issue.overlayId ?? ""}`;
+  if (seen.has(key)) return;
+  seen.add(key);
+  issues.push(issue);
+}
+
+function checkStaticOverlayCopy(overlays: ResolvedOverlay[], issues: CritiqueIssue[], seen: Set<string>): void {
+  for (const item of overlays) {
+    if (item.kind === "logo" || item.kind === "counter" || item.kind === "donut_chart" || !item.text) continue;
+    const words = item.text.replace(/\*/g, "").trim().split(/\s+/).filter(Boolean);
+    if (item.kind === "headline" && words.length > 8) {
+      pushUniqueIssue(issues, seen, {
+        code: "HEADLINE_TOO_LONG", severity: "warning", overlayId: item.id, ...(item.shotId ? { shotId: item.shotId } : {}),
+        measuredValue: `${words.length} words`, threshold: "<= 8 words",
+        message: `Headline "${item.id}" has ${words.length} words, which hurts ad scannability.`,
+        suggestedFix: `Shorten "${item.id}" to 5-8 concise words across at most 2 lines.`,
+      });
+    }
+    const spanSec = Math.max(0.1, item.endSec - item.startSec);
+    const wps = words.length / spanSec;
+    if (words.length >= 4 && wps > 4.0) {
+      pushUniqueIssue(issues, seen, {
+        code: "TEXT_READING_SPEED_HIGH", severity: "warning", overlayId: item.id, ...(item.shotId ? { shotId: item.shotId } : {}),
+        measuredValue: `${wps.toFixed(1)} words/s (${words.length}w in ${spanSec.toFixed(2)}s)`, threshold: "<= 4.0 words/s",
+        message: `Overlay "${item.id}" displays too briefly for its word count.`,
+        suggestedFix: `Trim text in "${item.id}" or extend its duration to at least ${(words.length / 3.5).toFixed(1)}s.`,
+      });
+    }
+  }
+}
+
+function checkDeviceBackgroundSeparation(
+  shot: ResolvedShot,
+  aspectRatio: number,
+  bodyLumByDeviceId: Map<string, number>,
+  issues: CritiqueIssue[],
+  seen: Set<string>,
+): void {
+  if (shot.kind === "graphic" || shot.devices.length === 0) return;
+  for (const dev of shot.devices) {
+    const bodyLum = bodyLumByDeviceId.get(dev.deviceId) ?? 0.03;
+    const phoneNormY = dev.viewport ? dev.viewport.centerY : dev.framing === "bottom_peek" ? 0.65 : dev.framing === "top_heavy" ? 0.38 : 0.5;
+    const phoneNormX = dev.viewport ? dev.viewport.centerX : 0.5;
+    const centerSample = sampleBackgroundLuminanceAndRgb(shot.background, phoneNormX, phoneNormY, shot.backgroundOrbs, aspectRatio);
+    if (!centerSample) continue;
+    if (bodyLum <= 0.15) {
+      if (centerSample.luminance >= 0.08) continue;
+      const rimTotal = (dev.lighting.lights ?? []).filter((l) => l.role === "rim").reduce((acc, l) => acc + l.intensity, 0);
+      const effectiveRim = dev.lighting.lights ? rimTotal : dev.lighting.envPreset === "studio" ? 0.07 : 0.25;
+      if (centerSample.luminance >= 0.03 && effectiveRim >= 0.3) continue;
+      pushUniqueIssue(issues, seen, {
+        code: "DARK_PHONE_ON_DARK_BG", severity: "warning", shotId: shot.id,
+        measuredValue: `bodyLum=${bodyLum.toFixed(2)}, bgLum=${centerSample.luminance.toFixed(3)}, rim=${effectiveRim.toFixed(2)}`,
+        threshold: "bgLum >= 0.08, or bgLum >= 0.03 with rim >= 0.30",
+        message: `Dark device "${dev.id}" (${dev.deviceId}) on shot "${shot.id}" lacks silhouette separation against the dark backdrop.`,
+        suggestedFix: `Use a lighter backdrop or place a radial_gradient spotlight halo behind the device (innerRgb luminance >= 0.04) paired with dramatic_rim.`,
+      });
+    } else if (bodyLum >= 0.7 && centerSample.luminance >= 0.85 && dev.shadow.mode === "none") {
+      pushUniqueIssue(issues, seen, {
+        code: "LOW_DEVICE_SEPARATION", severity: "warning", shotId: shot.id,
+        measuredValue: `bodyLum=${bodyLum.toFixed(2)}, bgLum=${centerSample.luminance.toFixed(3)}, shadow=none`,
+        threshold: "bgLum < 0.85 or floating/contact shadow enabled",
+        message: `Light-chassis device "${dev.id}" (${dev.deviceId}) on shot "${shot.id}" blends into bright background without shadow.`,
+        suggestedFix: `Enable floating/contact shadow or add a subtle darker gradient/orb behind "${dev.id}".`,
+      });
+    }
+  }
+}
+
+function checkShotProjectionRules(
+  shot: ResolvedShot,
+  checkpoint: ProjectedCheckpoint,
+  minScreenPx: number,
+  issues: CritiqueIssue[],
+  seen: Set<string>,
+): void {
+  const device = shot.devices.find((d) => d.id === checkpoint.deviceLayerId) ?? shot.devices[0];
+  if (!device) return;
+  if (device.screenSegment && device.motionPreset !== "turntable_360" && checkpoint.screenVisible && Math.abs(checkpoint.yawDeg) > 35) {
+    pushUniqueIssue(issues, seen, {
+      code: "STEEP_VIEWING_ANGLE", severity: "warning", shotId: shot.id, timeSec: Number(checkpoint.timeSec.toFixed(2)),
+      measuredValue: `${Math.abs(checkpoint.yawDeg).toFixed(1)} deg`, threshold: "<= 35 deg",
+      message: `Device "${device.id}" on shot "${shot.id}" tilts screen past 35 deg, reducing UI text legibility.`,
+      suggestedFix: `Keep yawStartDeg/yawEndDeg within [-35, 35] degrees on shot "${shot.id}" during UI reading beats.`,
+    });
+  }
+  if (checkpoint.screenVisible && checkpoint.projectedScreenWidthPx > 0 && checkpoint.projectedScreenWidthPx < minScreenPx) {
+    pushUniqueIssue(issues, seen, {
+      code: "SMALL_PROJECTED_SCREEN", severity: "warning", shotId: shot.id, timeSec: Number(checkpoint.timeSec.toFixed(2)),
+      measuredValue: `${Math.round(checkpoint.projectedScreenWidthPx)} px`, threshold: `>= ${minScreenPx} px`,
+      message: `Projected screen width on shot "${shot.id}" (${device.id}) is below minScreenPx (${minScreenPx}px).`,
+      suggestedFix: `Reduce cameraDistance (e.g. 0.34-0.40) or increase viewport.heightRatio on shot "${shot.id}".`,
+    });
+  }
+}
+
+function checkFocusRectOverlap(
+  overlay: ResolvedOverlay,
+  rect: PixelRect,
+  shot: ResolvedShot,
+  checkpoint: ProjectedCheckpoint,
+  issues: CritiqueIssue[],
+  seen: Set<string>,
+): void {
+  const device = shot.devices.find((d) => d.id === checkpoint.deviceLayerId) ?? shot.devices[0];
+  if (!checkpoint.screenVisible || !device?.focusRect) return;
+  const [fx, fy, fw, fh] = device.focusRect;
+  const focusPx: PixelRect = {
+    x: Math.round(checkpoint.screenBbox.x + fx * checkpoint.screenBbox.width),
+    y: Math.round(checkpoint.screenBbox.y + fy * checkpoint.screenBbox.height),
+    width: Math.round(fw * checkpoint.screenBbox.width),
+    height: Math.round(fh * checkpoint.screenBbox.height),
+  };
+  if (!rectsIntersect(rect, focusPx, 1)) return;
+  pushUniqueIssue(issues, seen, {
+    code: "TEXT_OVERLAPS_FOCUS_RECT", severity: "error", shotId: shot.id, overlayId: overlay.id, timeSec: Number(checkpoint.timeSec.toFixed(2)),
+    measuredValue: `overlay intersects focusRect [${device.focusRect.join(",")}] on device "${device.id}"`, threshold: "0 px overlap",
+    message: `Overlay "${overlay.id}" covers the declared focusRect on shot "${shot.id}" (${device.id}).`,
+    suggestedFix: `Move overlay "${overlay.id}" to a non-overlapping slot or shift framing/viewport away from the focus area.`,
+  });
+}
+
+function isIntentionalMacroCaption(
+  overlay: ResolvedOverlay,
+  rect: PixelRect,
+  checkpoint: ProjectedCheckpoint,
+  timeline: NormalizedTimeline,
+): boolean {
+  if (overlay.allowScreenOverlap || overlay.kind === "callout" || overlay.kind === "donut_chart") return true;
+  const minBlurPx = 4 * computeReferenceScale(timeline.resolution.width, timeline.resolution.height);
+  if (checkpoint.effectiveBlurPx >= minBlurPx) return true;
+  if (checkpoint.projectedScreenWidthPx < timeline.resolution.width * 0.85) return false;
+  if (overlay.backdrop && overlay.backdrop.opacity >= 0.35) return true;
+  const normY = (rect.y + rect.height * 0.5) / Math.max(1, timeline.resolution.height);
+  const covering = findCoveringEdgeScrim(timeline.edgeScrims, normY);
+  return Boolean(covering && covering.effectiveAlpha >= 0.25);
+}
+
+function checkPlacementOverlapAndSafeZone(
+  placement: MeasuredOverlayPlacement,
+  shot: ResolvedShot,
+  checkpoint: ProjectedCheckpoint,
+  timeline: NormalizedTimeline,
+  obstructedZones: PixelRect[],
+  safeZone: SafeZonePresetId,
+  issues: CritiqueIssue[],
+  seen: Set<string>,
+): void {
+  const { overlay, rect } = placement;
+  if (
+    checkpoint.screenVisible &&
+    rectsIntersect(rect, checkpoint.screenBbox, 2) &&
+    !isIntentionalMacroCaption(overlay, rect, checkpoint, timeline)
+  ) {
+    pushUniqueIssue(issues, seen, {
+      code: "TEXT_OVERLAPS_SCREEN", severity: "error", shotId: shot.id, overlayId: overlay.id, timeSec: Number(checkpoint.timeSec.toFixed(2)),
+      measuredValue: `overlay(${rect.x},${rect.y},${rect.width}x${rect.height}) vs screen(${checkpoint.screenBbox.x},${checkpoint.screenBbox.y},${checkpoint.screenBbox.width}x${checkpoint.screenBbox.height})`,
+      threshold: "0 px overlap",
+      message: `Overlay "${overlay.id}" overlaps the phone display on shot "${shot.id}".`,
+      suggestedFix: `Pair shot "${shot.id}" framing ("bottom_peek"/"top_heavy") with the opposite slot ("top_safe"/"bottom_safe") or adjust offsetYPx.`,
+    });
+  }
+  checkFocusRectOverlap(overlay, rect, shot, checkpoint, issues, seen);
+  const hitZone = obstructedZones.find((zone) => rectsIntersect(rect, zone, 2));
+  if (hitZone) {
+    pushUniqueIssue(issues, seen, {
+      code: "SAFE_ZONE_VIOLATION", severity: "error", shotId: shot.id, overlayId: overlay.id, timeSec: Number(checkpoint.timeSec.toFixed(2)),
+      measuredValue: `intersects ${hitZone.label ?? safeZone} zone`, threshold: `inside ${safeZone} safeRect`,
+      message: `Overlay "${overlay.id}" falls into ${safeZone} obstructed UI zone (${hitZone.label ?? "chrome"}).`,
+      suggestedFix: `Keep "${overlay.id}" inside top_safe/bottom_safe margins and avoid large offsetXPx/offsetYPx pushing into ${safeZone} chrome.`,
+    });
+  }
+}
+
+function checkPlacementContrast(
+  placement: MeasuredOverlayPlacement,
+  shot: ResolvedShot,
+  timeline: NormalizedTimeline,
+  timeSec: number,
+  issues: CritiqueIssue[],
+  seen: Set<string>,
+): void {
+  const { overlay, rect } = placement;
+  if (overlay.kind === "logo" || (overlay.kind === "callout" && !overlay.text)) return;
+  if (overlay.kind === "donut_chart" && !overlay.donut?.centerCounter) return;
+  const normX = (rect.x + rect.width * 0.5) / Math.max(1, timeline.resolution.width);
+  const normY = (rect.y + rect.height * 0.5) / Math.max(1, timeline.resolution.height);
+  const aspectRatio = timeline.resolution.width / Math.max(1, timeline.resolution.height);
+  const localTimeSec = Math.max(0, timeSec - shot.outputStartFrame / Math.max(1, timeline.fps));
+  const bgRgb = effectiveBackgroundForOverlay(overlay, shot.background, shot.backgroundOrbs, timeline.edgeScrims, normX, normY, aspectRatio, localTimeSec);
+  if (!bgRgb) {
+    if (shot.background.type === "image") {
+      const recPos = overlay.slot === "bottom_safe" ? "bottom" : "top";
+      pushUniqueIssue(issues, seen, {
+        code: "LOW_TEXT_CONTRAST", severity: "warning", shotId: shot.id, overlayId: overlay.id, timeSec: Number(timeSec.toFixed(2)),
+        measuredValue: "unverified image background (no covering scrim/backdrop)", threshold: "covering edgeScrim (alpha >= 0.25) or backdrop (opacity >= 0.35)",
+        message: `Overlay "${overlay.id}" sits over an image background without a covering edgeScrim or backdrop at its vertical position.`,
+        suggestedFix: `Add edgeScrims: [{ position: "${recPos}", opacity: 0.60, heightRatio: 0.50 }] or backdrop (opacity >= 0.35) covering "${overlay.slot}".`,
+      });
+    }
+    return;
+  }
+  const effectiveFg: [number, number, number] =
+    overlay.opacity < 1 ? lerpRgb(bgRgb, overlay.colorRgb, overlay.opacity) : overlay.colorRgb;
+  const ratio = computeWcagContrastRatio(effectiveFg, bgRgb);
+  const minRatio = (overlay.kind === "headline" || overlay.kind === "counter") && overlay.fontSizePx >= 48 ? 3.0 : 4.5;
+  if (ratio >= minRatio) return;
+  pushUniqueIssue(issues, seen, {
+    code: "LOW_TEXT_CONTRAST", severity: "error", shotId: shot.id, overlayId: overlay.id, timeSec: Number(timeSec.toFixed(2)),
+    measuredValue: `${ratio.toFixed(2)}:1`, threshold: `>= ${minRatio.toFixed(1)}:1 (WCAG AA)`,
+    message: `Overlay "${overlay.id}" has insufficient text contrast (${ratio.toFixed(2)}:1) against background.`,
+    suggestedFix: `Increase luminance contrast or opacity on "${overlay.id}" (adjust colorRgb/opacity, darken background, or add covering edgeScrims).`,
+  });
+}
+
+/**
+ * Runs fast 3D projection + exact Step 3 layout measurement to flag composition, safe-zone,
+ * contrast, lighting separation, viewing-angle, and copy-length issues before full MP4 render.
+ */
+export async function critiqueScene(options: CritiqueSceneOptions): Promise<CritiqueReport> {
+  const t0 = performance.now();
+  const timeline = normalizeScene(options.scene);
+  const runtime = resolveRuntimeConfig(options.runtime);
+  const safeZone: SafeZonePresetId = options.safeZone ?? timeline.safeZone;
+  const checkpoints = await projectSceneCheckpoints(timeline, runtime);
+  const measurer = await createOverlayMeasurer({
+    width: timeline.resolution.width,
+    height: timeline.resolution.height,
+    overlays: timeline.overlays,
+    layoutSafeZone: timeline.safeZone,
+  });
+  const obstructedZones = getSafeZoneRects(safeZone, timeline.resolution.width, timeline.resolution.height).obstructedRects;
+  const issues: CritiqueIssue[] = [];
+  const seen = new Set<string>();
+  const aspectRatio = timeline.resolution.width / Math.max(1, timeline.resolution.height);
+  const devicesMeta = await listDevices().catch(() => []);
+  const bodyLumByDeviceId = new Map<string, number>(devicesMeta.map((m) => [m.deviceId, m.bodyLuminance]));
+  checkStaticOverlayCopy(timeline.overlays, issues, seen);
+  for (const shot of timeline.shots) checkDeviceBackgroundSeparation(shot, aspectRatio, bodyLumByDeviceId, issues, seen);
+  for (const checkpoint of checkpoints) {
+    const shot = timeline.shots[checkpoint.shotIndex]!;
+    checkShotProjectionRules(shot, checkpoint, runtime.minScreenPx, issues, seen);
+    const placements = measurer.measureAtTime(checkpoint.timeSec);
+    for (const placement of placements) {
+      checkPlacementOverlapAndSafeZone(placement, shot, checkpoint, timeline, obstructedZones, safeZone, issues, seen);
+      checkPlacementContrast(placement, shot, timeline, checkpoint.timeSec, issues, seen);
+    }
+  }
+  const errorCount = issues.filter((item) => item.severity === "error").length;
+  const warningCount = issues.length - errorCount;
+  return {
+    ok: errorCount === 0,
+    schemaVersion: timeline.schemaVersion,
+    safeZoneChecked: safeZone,
+    sampledCheckpoints: checkpoints.length,
+    elapsedMs: Number((performance.now() - t0).toFixed(1)),
+    errorCount,
+    warningCount,
+    issues,
+  };
+}

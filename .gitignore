@@ -5,3 +5,5 @@ pkg/
 .cache/
 test/out/
 *.log
+.interface_cache.json
+INTERFACES.md

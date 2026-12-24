@@ -1,127 +1,106 @@
-# AGENT_GUIDE.md: Operating `vita-mockup-3d` in a Sandbox
+# AGENT_GUIDE.md: Operating `vita-mockup-3d` v2.3 in Vita Dream Sandbox
 
-Follow this workflow when generating 3D device mockup videos or transparent stills inside a CPU-only sandbox.
+Follow this playbook when building 3D device mockup commercials in a CPU-only sandbox (Node 20+, FFmpeg, preinstalled `@napi-rs/canvas` via `NODE_PATH`, no GPU).
 
 ## 0. Sandbox Installation (`EALLOWREMOTE` Note)
 
-If `npm install https://...tgz` fails with `EALLOWREMOTE`, download the release tarball locally first and install from disk:
+When `npm install https://...tgz` is blocked with `EALLOWREMOTE`, download the release tarball locally and install from disk:
 
 ```bash
-curl -fsSL -o vita-mockup-3d.tgz https://github.com/doananhhung/vita-mockup-3d/releases/download/v1.0.1/vita-mockup-3d-1.0.1.tgz
-npm install ./vita-mockup-3d.tgz
+curl -fsSL -o vita-mockup-3d.tgz https://github.com/doananhhung/vita-mockup-3d/releases/download/v2.3.0/vita-mockup-3d-2.3.0.tgz
+npm install --no-audit --no-fund ./vita-mockup-3d.tgz
 rm -f ./vita-mockup-3d.tgz
 ```
 
-Pass 1 disk cache defaults to `<cwd>/.cache/vita-mockup-3d` (override with `VITA_CACHE_DIR`), keeping `node_modules/vita-mockup-3d` clean at ~11.6 MB.
+Caches default to `<cwd>/.cache/vita-mockup-3d` (override with `VITA_CACHE_DIR`) under a single shared LRU cap (`VITA_MAX_CACHE_DISK_BYTES`), keeping `node_modules/vita-mockup-3d` small. `@napi-rs/canvas` is declared as an optional peer dependency and loaded dynamically from `NODE_PATH` in Sandbox.
 
-## 1. Standard 5-Step Workflow
+## 1. Two Interaction Modes With Creators
 
-1. **Preflight once per session:** Run `npx vita-mockup-3d preflight` and `npx vita-mockup-3d devices` to verify WASM SIMD, FFmpeg, bundled `deviceId`s, and `envPreset`s.
-2. **Inspect the screen recording:** Run `npx vita-mockup-3d inspect <clip.mp4>` to verify resolution, duration, audio presence, and whether the clip is VFR (handled automatically via PTS-locked CFR normalization).
-3. **Author a versioned scene file (`scene.v1.json`):** Never overwrite an approved scene file blindly. Bump to `scene.v2.json` on each revision and validate with `npx vita-mockup-3d validate scene.v1.json`.
-4. **Verify visually before full render:** Run `npx vita-mockup-3d contact-sheet --scene scene.v1.json --out sheet.v1.png` (renders 9 evenly spaced timestamps in ~2 seconds). Inspect the contact sheet to confirm framing, legibility, lighting, and shadow before rendering the full MP4.
-5. **Render final output:** Run `npx vita-mockup-3d render --scene scene.v1.json --out final.mp4` and verify the output with `inspect`.
+1. **Clarify 1 round (default):** Use `Ask to clarify` with at most 3-4 focused questions (video goal, visual mood, aspect ratio `9:16` / `4:5` / `1:1` / `16:9`, text/music/voiceover needs), then propose a v2 storyboard and contact sheet before final render.
+2. **Direct build mode:** When the user asks to build directly without questions, pick the closest template from `guide recipes`, adapt copy and brand accents, run `validate --critique`, inspect `contact-sheet`, and render the MP4.
 
-## 2. Presets and Visual Defaults
+## 2. Standard 3-Step Workflow
 
-| Setting | Recommended Value | When to Use |
+1. **Preflight & catalog check:** Run `npx vita-mockup-3d preflight` and `npx vita-mockup-3d devices` once per session to verify WASM SIMD, FFmpeg, `@napi-rs/canvas`, lighting/typography presets, and recipes.
+2. **Consult focused theory on demand:** Run `npx vita-mockup-3d guide <topic>` for only the area you are tuning (`workflow`, `lighting`, `camera-and-shots`, `color-and-background`, `typography`, `audio-and-music`, `recipes`).
+3. **Inspect source media:** Run `npx vita-mockup-3d inspect <clip.mp4>` to verify resolution, duration, VFR status, and audio tracks.
+4. **Author versioned scenes (`scene.v1.json`, `scene.v2.json`):** Never overwrite an approved scene config. Validate schema and aesthetics together:
+   ```bash
+   npx vita-mockup-3d validate scene.v1.json --critique --safe-zone tiktok
+   ```
+   Fix every `error` issue using its `suggestedFix` before rendering.
+5. **Visual QA on 3x3 contact sheet:** Render all 3 steps (phone + screen/bg + typography) with platform guides:
+   ```bash
+   npx vita-mockup-3d contact-sheet --scene scene.v1.json --out sheet.v1.png --safe-zone tiktok
+   ```
+6. **Optional fast draft, then final MP4:** Pass `--draft` for quick motion review (`0.5x` resolution, `1x MSAA`, isolated from full-res cache), then render full resolution:
+   ```bash
+   npx vita-mockup-3d render --scene scene.v1.json --out final.mp4
+   ```
+
+## 3. 3-Step Cache Reuse Rules
+
+| Step | Scope | When Re-executed |
 | :--- | :--- | :--- |
-| `deviceId` | `"iphone-15-pro-max"` | Default flagship smartphone (Black Titanium, 2.5D bevel, clear screen glass). |
-| `materialMode` | `"realistic"` (v1 only) | v1 is calibrated exclusively for Black Titanium (black finish). Do not attempt to recolor the body in v1. |
-| `lighting.envPreset` | `"studio"` | Dark or navy gradient backgrounds; pairs with soft spotlight pool (`spotIntensity: 0.32`). |
-| `lighting.envPreset` | `"studio_bright"` | White or light backgrounds (`spotIntensity: 0.10`) while keeping Black Titanium surfaces clean and readable. |
-| `shadow.mode` | `"floating"` or `"floor"` | `"floating"` for hovering shots; `"floor"` for grounded 360 turntable with real shadow catcher. |
-| `glassReflectionIntensity` | `0.035` to `0.05` | Optical clear-glass gleam when tilted while keeping OLED blacks deep across all yaw angles. |
+| Step 1 (3D & Lighting) | Device geometry, `shots[]` / `devices[]` camera, `viewport`, `framing`, `lighting`, `shadow`, resolution | Only re-renders changed devices/shots (`kind: "graphic"` skips Step 1 in `0ms`). |
+| Step 2 (Screen & Background) | `screenSegment` trim/speed, `glassReflectionIntensity`, `background`, `backgroundOrbs`, `blurKeyframes`, `opacityKeyframes` | Reuses Step 1 cache; writes lightweight intermediate MP4 to `<cacheDir>/step2/`. |
+| Step 3 (Typography & Audio) | `overlays`, `typographyPreset`, `edgeScrims`, `transitionIn`, `audio` (3 tracks + `sfx[]` + ducking) | Reuses Step 1 and Step 2 caches (`step2CacheHit: true`); finishes in seconds. |
 
-## 3. Fast Iteration Rules (Pass 1 Cache Reuse)
+## 4. Composable First-Principles Primitives (`v2.2.0`)
 
-Pass 1 caches 3D body renders by a 7-factor hash (`model`, `materialMode`, `resolution/msaa/tile`, `fps/duration`, `motion`, `lighting`, `shadow`).
+Instead of relying on rigid scene templates, combine these orthogonal primitives to match any app vertical or commercial style (supports up to `32` shots, `64` overlays, and `32` SFX cues):
 
-- **Zero Pass 1 re-render (instant clip/background swap):** Changing `screenClip`, `background`, or `glassReflectionIntensity` reuses 100% of cached Pass 1 frames.
-- **Triggers Pass 1 re-render:** Changing `deviceId`, `resolution`, `motion`, `lighting`, or `shadow` creates a new cache bucket automatically.
+| Primitive | Field / Kind | When to Use |
+| :--- | :--- | :--- |
+| Graphic-only shot | `shot.kind: "graphic"` | Kinetic text hooks, color-flip stat cards, and brand endcards (`0ms` Step 1 cost). |
+| Viewport framing | `viewport: { centerX, centerY, heightRatio }` | Aspect-ratio-exact 3D placement without manual meter math (e.g. `heightRatio: 0.72-0.80`). |
+| Multi-device layers | `shot.devices[]` (1-4 devices) | 3-iPhone fan-out trios (Light + Dark mode), before/after comparisons, depth layering via `zIndex`. |
+| Ambient studio orbs | `backgroundOrbs[]` (scene or shot) | Soft Apple-style pastel depth on light solids; override with `[]` on full-color stat flips. |
+| Optical DOF curve | `blurKeyframes[]` | Premultiplied bokeh blur ramps for swoop-in (`14 -> 0`), chart rack-focus (`0 -> 16`), and outro blur. |
+| 2D motion & polish | `keyframes[]`, `rotationDeg`, `glow`, `zIndex` | Spin-pop icons, rack-focus callout pills, tilted display headlines, layered compositing. |
+| Kinetic animations | `blur_in`, `word_stagger`, `char_blur_in`, `spring_pop` | Match editorial pacing without raw cuts; reserve `char_blur_in` for brand titles and endcards. |
+| Vector data & cards | `donut_chart`, `counter`, `callout` | Animated radial charts, hero counters (`fontSizePx` up to `420` + `staggerSec`), full-width iOS notifications (`minWidthRatio: 0.86-0.90`, `metaRightText: "now"`). |
 
-## 4. Fast Regression Benchmark (`bench`)
+## 5. Creative Presets & Production QA Rules
 
-When checking performance in a sandbox, avoid authoring multi-step Chromium/Remotion harnesses from scratch. Compare directly against the recorded ARM64 baseline in [BENCHMARK_ARM64.md](./BENCHMARK_ARM64.md) using the single-command built-in benchmark:
+- **Lighting (`lighting.preset`):** `studio_dark`, `studio_bright`, `dramatic_rim`, `soft_editorial`, `warm_golden`, `dual_color_accent` (plus spherical `lighting.lights[]`, inheritable `scene -> shot -> device`).
+- **Framing (`shot.framing` or `viewport`):** Use `viewport` for exact ratios, or `bottom_peek` / `top_heavy` / `center` (vertical `9:16`) and `left_third` / `right_third` (`16:9`, `1:1`, `4:5`).
+- **Typography (`typographyPreset`):** `editorial_clean`, `minimal_keynote`, `editorial_serif`, `bold_campaign`. Keep `1080x1920` display hooks bold (`140-196px`, tracking `-0.04em`, leading `0.98-1.04`), keep accent colors dark enough for WCAG AA (`>= 4.5:1`) on pastel orbs, and place a matching bottom `edgeScrim` (`opacity: 0.80-0.85`) under macro captions.
+- **Recipes:** `apple_minimal`, `tech_dark`, `warm_lifestyle`, `genz_dynamic`, `fintech_trust`.
+
+## 6. Visual Self-Correction & Reference Verification Loop (`v2.3.0`)
+
+Never evaluate a render by staring at a single isolated contact sheet when matching a reference video or fixing user feedback. Use the built-in diagnostic loop:
+
+1. **Dissect any reference video first (`analyze-ref`):** Extract real cut timestamps, per-scene mood/palette, and a labeled storyboard before authoring `scene.v1.json`:
+   ```bash
+   npx vita-mockup-3d analyze-ref ./reference.mp4 --out ./ref-storyboard.png
+   ```
+2. **Inspect one exact frame with coordinates (`probe`):** When the user points out a flaw at a specific second or shot, render 1 Full HD frame (`< 1s`) overlaid with a `0.1-0.9` coordinate grid and exact overlay/screen bounding boxes:
+   ```bash
+   npx vita-mockup-3d probe --scene ./scene.v1.json --time 10.6 --out ./probe.png
+   ```
+3. **Plan targeted edits (`diff-scene`):** Compare `scene.v1.json` against `scene.v2.json` to see which pipeline step (`step1`, `step2`, `step3_only`) invalidates and which exact timestamps need visual verification:
+   ```bash
+   npx vita-mockup-3d diff-scene ./scene.v1.json ./scene.v2.json
+   ```
+4. **Verify side-by-side (`compare`):** Put reference vs output (or before vs after) side-by-side with SSIM, color delta, and optional `--diff-mask` before delivering to the user:
+   ```bash
+   npx vita-mockup-3d compare ./reference.mp4 ./out.mp4 --out ./compare.png --diff-mask
+   ```
+5. **Compose across orthogonal axes (`compose`):** Generate clean starting scenes from any `Theme x Blueprint x AspectRatio` (`9:16`, `4:5`, `1:1`, `16:9`), where UI scales automatically by short edge `min(w, h) / 1080`:
+   ```bash
+   npx vita-mockup-3d compose --theme midnight_dark --blueprint launch_multi_act --aspect 16:9 --out ./scene.v1.json
+   ```
+
+## 7. Built-In Regression Benchmarks
+
+Compare v1 GS-1 and v2 3-step commercial performance against [BENCHMARK_ARM64.md](./BENCHMARK_ARM64.md):
 
 ```bash
-# Fast 2-second (60-frame) Cold + Warm Disk check (~1 min on 2-vCPU ARM64)
-npx vita-mockup-3d bench --duration 2
-
-# Full 5-second (150-frame) GS-1 match + steep-yaw Aniso 8x/1x preview timing
+# GS-1 compatibility benchmark (v1.0.1 baseline comparison)
 npx vita-mockup-3d bench --duration 5 --aniso-ab
-```
 
-## 5. Minimal Multi-Beat `scene.v1.json` Template
-
-```json
-{
-  "schemaVersion": "1.0",
-  "deviceId": "iphone-15-pro-max",
-  "materialMode": "realistic",
-  "resolution": { "width": 1080, "height": 1920 },
-  "fps": 30,
-  "durationSec": 8,
-  "motion": {
-    "archetype": "keyframes",
-    "floatAmplitude": 0.002,
-    "keyframes": [
-      {
-        "timeSec": 0.0,
-        "easing": "linear",
-        "devicePosition": [0, -0.02, 0],
-        "deviceRotationDeg": [14, -40, -8],
-        "deviceScale": 0.95,
-        "cameraPosition": [0, 0.05, 0.50],
-        "cameraTarget": [0, 0, 0],
-        "cameraFovDeg": 34
-      },
-      {
-        "timeSec": 2.5,
-        "easing": "ease_out_quint",
-        "devicePosition": [0, 0, 0],
-        "deviceRotationDeg": [4, -14, 0],
-        "deviceScale": 1.0,
-        "cameraPosition": [0, 0.035, 0.40],
-        "cameraTarget": [0, 0, 0],
-        "cameraFovDeg": 34
-      },
-      {
-        "timeSec": 5.0,
-        "easing": "ease_in_out_cubic",
-        "devicePosition": [0, 0, 0],
-        "deviceRotationDeg": [8, 165, 2],
-        "deviceScale": 1.0,
-        "cameraPosition": [0, 0.04, 0.38],
-        "cameraTarget": [0, 0.005, 0],
-        "cameraFovDeg": 33
-      },
-      {
-        "timeSec": 8.0,
-        "easing": "ease_in_out_cubic",
-        "devicePosition": [0, 0, 0],
-        "deviceRotationDeg": [3, 352, 0],
-        "deviceScale": 1.0,
-        "cameraPosition": [0, 0.025, 0.36],
-        "cameraTarget": [0, 0, 0],
-        "cameraFovDeg": 32
-      }
-    ]
-  },
-  "lighting": {
-    "envPreset": "studio",
-    "envIntensity": 1.0,
-    "envRotationDeg": 0,
-    "exposure": 1.0,
-    "toneMapping": "aces"
-  },
-  "shadow": { "mode": "floating", "opacity": 0.55 },
-  "glassReflectionIntensity": 0.035,
-  "background": {
-    "type": "linear_gradient",
-    "topRgb": [10, 14, 24],
-    "bottomRgb": [26, 34, 52]
-  },
-  "screenClip": { "path": "./recording.mp4", "keepAudio": true }
-}
+# v2 3-shot Vietnamese commercial benchmark (Cold vs Step 3-only edit)
+npx vita-mockup-3d bench --v2 --duration 8
 ```

@@ -1,9 +1,16 @@
-import { createHash } from "node:crypto";
-import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { createHash, randomBytes } from "node:crypto";
+import { mkdir, readdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { deflateSync, inflateSync } from "node:zlib";
 import type { RuntimeConfig } from "./config.js";
-import type { SceneConfig } from "./schema.js";
+import { resolveFramingOffset, resolveViewportTransform } from "./presets.js";
+import type {
+  NormalizedTimeline,
+  ResolvedDeviceLayer,
+  ResolvedShot,
+  SceneConfig,
+  ScreenSegmentConfig,
+} from "./schema.js";
 
 export interface CachedPass1Frame {
   metaJson: string;
@@ -13,13 +20,24 @@ export interface CachedPass1Frame {
 }
 
 const CACHE_MAGIC = Buffer.from("VP1C", "ascii");
-const CACHE_FORMAT_VERSION = 2;
+const CACHE_FORMAT_VERSION = 4;
+const STEP2_SUBDIR = "step2";
+
+function getErrorCode(err: unknown): string | undefined {
+  if (typeof err !== "object" || err === null || !("code" in err)) {
+    return undefined;
+  }
+  const code = (err as { code?: unknown }).code;
+  return typeof code === "string" ? code : undefined;
+}
+
+function isEnoentError(err: unknown): boolean {
+  return getErrorCode(err) === "ENOENT";
+}
 
 /**
- * Computes the 7-factor SHA-256 Pass 1 cache key.
- *
- * Intentionally EXCLUDES `screenClip`, `background`, and `glassReflectionIntensity`
- * so swapping screen clips, backgrounds, or glass reflection hits 100% of Pass 1 frames.
+ * Computes the 7-factor SHA-256 Pass 1 cache key for v1.0 scenes.
+ * Intentionally excludes `screenClip`, `background`, and `glassReflectionIntensity`.
  */
 export function computePass1CacheKey(params: {
   modelBytesHash: string;
@@ -30,27 +48,128 @@ export function computePass1CacheKey(params: {
   const payload = {
     v: CACHE_FORMAT_VERSION,
     model: { deviceId: params.scene.deviceId, sha256: params.modelBytesHash },
-    material: {
-      mode: params.scene.materialMode,
-    },
+    material: { mode: params.scene.materialMode },
     raster: {
       width: params.scene.resolution.width,
       height: params.scene.resolution.height,
       msaaSamples: params.runtime.msaaSamples,
       tileSize: params.runtime.tileSize,
     },
-    timeline: {
-      fps: params.scene.fps,
-      durationSec: params.scene.durationSec,
-    },
+    timeline: { fps: params.scene.fps, durationSec: params.scene.durationSec },
     motion: params.scene.motion,
-    lighting: {
-      ...params.scene.lighting,
-      hdrSha256: params.hdrBytesHash,
-    },
+    lighting: { ...params.scene.lighting, hdrSha256: params.hdrBytesHash },
     shadow: params.scene.shadow,
   };
+  return createHash("sha256").update(JSON.stringify(payload)).digest("hex").slice(0, 24);
+}
 
+/**
+ * Computes deterministic Step 1 cache key for a single resolved device layer inside a shot.
+ */
+export function computeDeviceStep1CacheKey(params: {
+  modelBytesHash: string;
+  hdrBytesHash: string;
+  timeline: NormalizedTimeline;
+  shot: ResolvedShot;
+  device: ResolvedDeviceLayer;
+  deviceHeightMeters: number;
+  runtime: Pick<RuntimeConfig, "msaaSamples" | "tileSize">;
+}): string {
+  const aspect = params.timeline.resolution.width / Math.max(1, params.timeline.resolution.height);
+  const resolvedPlacement = params.device.viewport
+    ? resolveViewportTransform({ viewport: params.device.viewport, deviceHeightMeters: params.deviceHeightMeters, cameraFovDeg: params.device.motion.cameraFovDeg, aspectRatio: aspect })
+    : resolveFramingOffset(params.device.framing, aspect);
+  const payload = {
+    v: CACHE_FORMAT_VERSION,
+    schemaVersion: params.timeline.schemaVersion,
+    model: { deviceId: params.device.deviceId, sha256: params.modelBytesHash },
+    material: { mode: params.timeline.materialMode },
+    raster: { width: params.timeline.resolution.width, height: params.timeline.resolution.height, msaaSamples: params.runtime.msaaSamples, tileSize: params.runtime.tileSize },
+    timeline: { fps: params.timeline.fps, shotDurationSec: params.shot.durationSec, shotFrameCount: params.shot.frameCount },
+    framing: params.device.framing,
+    viewport: params.device.viewport ?? null,
+    resolvedPlacement,
+    focusRect: params.device.focusRect ?? null,
+    motion: params.device.motion,
+    lighting: { ...params.device.lighting, hdrSha256: params.hdrBytesHash },
+    shadow: params.device.shadow,
+  };
+  return createHash("sha256").update(JSON.stringify(payload)).digest("hex").slice(0, 24);
+}
+
+/**
+ * Computes a deterministic SHA-256 Step 1 cache key for a single resolved shot.
+ */
+export function computeShotStep1CacheKey(params: {
+  modelBytesHash: string;
+  hdrBytesHash: string;
+  timeline: NormalizedTimeline;
+  shot: ResolvedShot;
+  runtime: Pick<RuntimeConfig, "msaaSamples" | "tileSize">;
+  deviceHeightMeters?: number;
+}): string {
+  if (params.shot.kind === "graphic" || params.shot.devices.length === 0) return "graphic-shot";
+  return computeDeviceStep1CacheKey({
+    modelBytesHash: params.modelBytesHash,
+    hdrBytesHash: params.hdrBytesHash,
+    timeline: params.timeline,
+    shot: params.shot,
+    device: params.shot.devices[0]!,
+    deviceHeightMeters: params.deviceHeightMeters ?? 0.1599,
+    runtime: params.runtime,
+  });
+}
+
+export interface FileFingerprint {
+  path: string;
+  size: number;
+  mtimeMs: number;
+}
+
+export interface ComputeStep2CacheKeyParams {
+  step1Keys: string[];
+  timeline: NormalizedTimeline;
+  screenClipHashes: Array<{ shotIndex: number; deviceLayerId?: string; path: string; size: number; mtimeMs: number; segment?: ScreenSegmentConfig }>;
+  bgImageHashes: Array<{ shotIndex: number; path: string; size: number; mtimeMs: number }>;
+  runtime: Pick<RuntimeConfig, "anisoMaxTaps" | "glassReflectionIntensity" | "step2CacheCrf" | "videoPreset">;
+}
+
+/**
+ * Computes a SHA-256 cache key for the lightweight Step 2 intermediate MP4.
+ */
+export function computeStep2CacheKey(params: ComputeStep2CacheKeyParams): string {
+  const payload = {
+    v: 2,
+    step1Keys: params.step1Keys,
+    resolution: params.timeline.resolution,
+    fps: params.timeline.fps,
+    totalFrames: params.timeline.totalFrames,
+    shots: params.timeline.shots.map((shot) => ({
+      id: shot.id,
+      kind: shot.kind,
+      frameCount: shot.frameCount,
+      background: shot.background,
+      backgroundOrbs: shot.backgroundOrbs,
+      deviceBlurPx: shot.deviceBlurPx,
+      deviceBlurStartSec: shot.deviceBlurStartSec,
+      blurKeyframes: shot.blurKeyframes,
+      opacityKeyframes: shot.opacityKeyframes,
+      glassReflectionIntensity: shot.glassReflectionIntensity ?? params.runtime.glassReflectionIntensity,
+      devices: shot.devices.map((dev) => ({
+        id: dev.id,
+        deviceId: dev.deviceId,
+        zIndex: dev.zIndex,
+        blurKeyframes: dev.blurKeyframes,
+        opacityKeyframes: dev.opacityKeyframes,
+        glassReflectionIntensity: dev.glassReflectionIntensity ?? shot.glassReflectionIntensity ?? params.runtime.glassReflectionIntensity,
+      })),
+    })),
+    screenClipHashes: params.screenClipHashes,
+    bgImageHashes: params.bgImageHashes,
+    anisoMaxTaps: params.runtime.anisoMaxTaps,
+    step2CacheCrf: params.runtime.step2CacheCrf,
+    videoPreset: params.runtime.videoPreset,
+  };
   return createHash("sha256").update(JSON.stringify(payload)).digest("hex").slice(0, 24);
 }
 
@@ -73,7 +192,6 @@ function serializeCompressedFrame(frame: CachedPass1Frame): Buffer {
     Buffer.from(frame.screenAlpha.buffer, frame.screenAlpha.byteOffset, frame.screenAlpha.byteLength),
     Buffer.from(frame.glassSpec.buffer, frame.glassSpec.byteOffset, frame.glassSpec.byteLength),
   ]);
-
   const compressed = deflateSync(rawPayload, { level: 1 });
   const outerHeader = Buffer.alloc(8);
   CACHE_MAGIC.copy(outerHeader, 0);
@@ -111,10 +229,168 @@ function deserializeCompressedFrame(buf: Buffer): CachedPass1Frame | null {
   return { metaJson, bodyRgba, screenAlpha, glassSpec };
 }
 
+interface DiskCacheItem {
+  kind: "step1" | "step2";
+  key: string;
+  fullPath: string;
+  bytes: number;
+  mtimeMs: number;
+}
+
+async function collectStep2Items(step2Dir: string): Promise<DiskCacheItem[]> {
+  let files: string[];
+  try {
+    files = await readdir(step2Dir);
+  } catch (err) {
+    if (isEnoentError(err)) return [];
+    throw err;
+  }
+  const items: DiskCacheItem[] = [];
+  for (const fileName of files) {
+    if (!fileName.endsWith(".mp4") || fileName.includes(".tmp-")) continue;
+    const fullPath = path.join(step2Dir, fileName);
+    try {
+      const fileStat = await stat(fullPath);
+      if (!fileStat.isFile()) continue;
+      items.push({
+        kind: "step2",
+        key: fileName.slice(0, -4),
+        fullPath,
+        bytes: fileStat.size,
+        mtimeMs: fileStat.mtimeMs,
+      });
+    } catch (err) {
+      if (!isEnoentError(err)) throw err;
+    }
+  }
+  return items;
+}
+
+async function collectStep1Bucket(bucketDir: string, key: string): Promise<DiskCacheItem | null> {
+  let files: string[];
+  try {
+    files = await readdir(bucketDir);
+  } catch (err) {
+    const code = getErrorCode(err);
+    if (code === "ENOENT" || code === "ENOTDIR") return null;
+    throw err;
+  }
+  let bytes = 0;
+  let mtimeMs = 0;
+  for (const fileName of files) {
+    try {
+      const fileStat = await stat(path.join(bucketDir, fileName));
+      bytes += fileStat.size;
+      mtimeMs = Math.max(mtimeMs, fileStat.mtimeMs);
+    } catch (err) {
+      if (!isEnoentError(err)) throw err;
+    }
+  }
+  return { kind: "step1", key, fullPath: bucketDir, bytes, mtimeMs };
+}
+
 /**
- * Two-tier Pass 1 cache storing fast-deflated frames in both bounded RAM LRU and disk cache.
- * Compression shrinks 150 Full HD frames from ~730 MiB to ~16 MiB, avoiding LRU thrashing
- * and fitting comfortably inside tight sandbox RAM/disk budgets.
+ * Enforces a single shared disk LRU budget (`maxDiskBytes`) across BOTH Step 1 bucket directories
+ * and Step 2 intermediate MP4 files.
+ */
+export async function enforceSharedCacheDiskBudget(params: {
+  cacheRootDir: string;
+  maxDiskBytes: number;
+  preserveStep1Keys?: Set<string>;
+  preserveStep2Key?: string;
+}): Promise<void> {
+  if (params.maxDiskBytes <= 0) return;
+  let entries: string[];
+  try {
+    entries = await readdir(params.cacheRootDir);
+  } catch (err) {
+    if (isEnoentError(err)) return;
+    throw err;
+  }
+
+  const items: DiskCacheItem[] = [];
+  for (const name of entries) {
+    const fullPath = path.join(params.cacheRootDir, name);
+    if (name === STEP2_SUBDIR) {
+      items.push(...(await collectStep2Items(fullPath)));
+      continue;
+    }
+    const bucket = await collectStep1Bucket(fullPath, name);
+    if (bucket) items.push(bucket);
+  }
+
+  let totalBytes = items.reduce((acc, item) => acc + item.bytes, 0);
+  if (totalBytes <= params.maxDiskBytes) return;
+
+  items.sort((a, b) => a.mtimeMs - b.mtimeMs);
+  for (const item of items) {
+    if (totalBytes <= params.maxDiskBytes) break;
+    if (item.kind === "step1" && params.preserveStep1Keys?.has(item.key)) continue;
+    if (item.kind === "step2" && params.preserveStep2Key === item.key) continue;
+    await rm(item.fullPath, { recursive: true, force: true });
+    totalBytes -= item.bytes;
+  }
+}
+
+/**
+ * Disk cache for Step 2 intermediate H.264 MP4 files (`<cacheRootDir>/step2/<step2Key>.mp4`)
+ * using atomic temp-file commit and sharing the global LRU disk budget with Step 1 buckets.
+ */
+export class Step2Cache {
+  constructor(
+    private readonly cacheRootDir: string,
+    private readonly maxDiskBytes: number,
+  ) {}
+
+  filePathFor(step2Key: string): string {
+    return path.join(this.cacheRootDir, STEP2_SUBDIR, `${step2Key}.mp4`);
+  }
+
+  tempPathFor(step2Key: string): string {
+    const nonce = randomBytes(4).toString("hex");
+    return path.join(this.cacheRootDir, STEP2_SUBDIR, `${step2Key}.tmp-${process.pid}-${nonce}.mp4`);
+  }
+
+  async ensureDir(): Promise<void> {
+    await mkdir(path.join(this.cacheRootDir, STEP2_SUBDIR), { recursive: true });
+  }
+
+  async commitTemp(tempPath: string, step2Key: string): Promise<string> {
+    const targetPath = this.filePathFor(step2Key);
+    await rename(tempPath, targetPath);
+    return targetPath;
+  }
+
+  async get(step2Key: string): Promise<string | null> {
+    if (this.maxDiskBytes <= 0) return null;
+    const filePath = this.filePathFor(step2Key);
+    try {
+      const fileStat = await stat(filePath);
+      if (!fileStat.isFile() || fileStat.size <= 0) return null;
+      const now = new Date();
+      await utimes(filePath, now, now);
+      return filePath;
+    } catch (err) {
+      if (isEnoentError(err)) return null;
+      throw err;
+    }
+  }
+
+  async touchAndEnforceBudget(
+    preserveStep2Key?: string,
+    preserveStep1Keys?: Set<string>,
+  ): Promise<void> {
+    await enforceSharedCacheDiskBudget({
+      cacheRootDir: this.cacheRootDir,
+      maxDiskBytes: this.maxDiskBytes,
+      ...(preserveStep1Keys ? { preserveStep1Keys } : {}),
+      ...(preserveStep2Key ? { preserveStep2Key } : {}),
+    });
+  }
+}
+
+/**
+ * Two-tier Step 1 cache storing fast-deflated frames in both bounded RAM LRU and disk cache.
  */
 export class Pass1Cache {
   private readonly ram = new Map<string, Buffer>();
@@ -125,6 +401,10 @@ export class Pass1Cache {
     private readonly maxRamBytes: number,
     private readonly maxDiskBytes: number,
   ) {}
+
+  get directory(): string {
+    return this.diskDir;
+  }
 
   private framePath(cacheKey: string, frameIndex: number): string {
     return path.join(this.diskDir, cacheKey, `f${String(frameIndex).padStart(5, "0")}.vp1c`);
@@ -144,77 +424,43 @@ export class Pass1Cache {
       this.ram.delete(mk);
       this.ram.set(mk, inRam);
       const parsed = deserializeCompressedFrame(inRam);
-      if (parsed) {
-        return { frame: parsed, source: "ram" };
-      }
+      if (parsed) return { frame: parsed, source: "ram" };
       this.ramBytes -= inRam.byteLength;
       this.ram.delete(mk);
     }
 
     const filePath = this.framePath(cacheKey, frameIndex);
+    let raw: Buffer;
     try {
-      const raw = await readFile(filePath);
-      const parsed = deserializeCompressedFrame(raw);
-      if (!parsed) {
-        await rm(filePath, { force: true });
-        return null;
-      }
-      this.putRamEncoded(mk, raw);
-      return { frame: parsed, source: "disk" };
-    } catch {
+      raw = await readFile(filePath);
+    } catch (err) {
+      if (isEnoentError(err)) return null;
+      throw err;
+    }
+    const parsed = deserializeCompressedFrame(raw);
+    if (!parsed) {
+      await rm(filePath, { force: true });
       return null;
     }
+    this.putRamEncoded(mk, raw);
+    return { frame: parsed, source: "disk" };
   }
 
   async put(cacheKey: string, frameIndex: number, frame: CachedPass1Frame): Promise<void> {
     const encoded = serializeCompressedFrame(frame);
-    const mk = this.memKey(cacheKey, frameIndex);
-    this.putRamEncoded(mk, encoded);
-
-    if (this.maxDiskBytes <= 0) {
-      return;
-    }
+    this.putRamEncoded(this.memKey(cacheKey, frameIndex), encoded);
+    if (this.maxDiskBytes <= 0) return;
     const dir = path.join(this.diskDir, cacheKey);
     await mkdir(dir, { recursive: true });
     await writeFile(this.framePath(cacheKey, frameIndex), encoded);
   }
 
   async enforceDiskBudget(preserveKey?: string): Promise<void> {
-    if (this.maxDiskBytes <= 0) return;
-    let entries: string[];
-    try {
-      entries = await readdir(this.diskDir);
-    } catch {
-      return;
-    }
-    const buckets: Array<{ key: string; dir: string; bytes: number; mtimeMs: number }> = [];
-    let totalBytes = 0;
-    for (const key of entries) {
-      const dir = path.join(this.diskDir, key);
-      let bytes = 0;
-      let mtimeMs = 0;
-      try {
-        const files = await readdir(dir);
-        for (const f of files) {
-          const st = await stat(path.join(dir, f));
-          bytes += st.size;
-          mtimeMs = Math.max(mtimeMs, st.mtimeMs);
-        }
-      } catch {
-        continue;
-      }
-      buckets.push({ key, dir, bytes, mtimeMs });
-      totalBytes += bytes;
-    }
-    if (totalBytes <= this.maxDiskBytes) return;
-
-    buckets.sort((a, b) => a.mtimeMs - b.mtimeMs);
-    for (const bucket of buckets) {
-      if (totalBytes <= this.maxDiskBytes) break;
-      if (bucket.key === preserveKey) continue;
-      await rm(bucket.dir, { recursive: true, force: true });
-      totalBytes -= bucket.bytes;
-    }
+    await enforceSharedCacheDiskBudget({
+      cacheRootDir: this.diskDir,
+      maxDiskBytes: this.maxDiskBytes,
+      ...(preserveKey ? { preserveStep1Keys: new Set([preserveKey]) } : {}),
+    });
   }
 
   private putRamEncoded(key: string, encoded: Buffer): void {
@@ -231,9 +477,7 @@ export class Pass1Cache {
       const oldestKey = this.ram.keys().next().value;
       if (!oldestKey) break;
       const oldest = this.ram.get(oldestKey);
-      if (oldest) {
-        this.ramBytes -= oldest.byteLength;
-      }
+      if (oldest) this.ramBytes -= oldest.byteLength;
       this.ram.delete(oldestKey);
     }
     this.ram.set(key, encoded);

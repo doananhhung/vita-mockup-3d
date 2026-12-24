@@ -1,4 +1,5 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { access } from "node:fs/promises";
 import { promisify } from "node:util";
 import { z } from "zod";
 
@@ -50,8 +51,8 @@ function parseRationalFps(raw: string | undefined): number {
     const den = Number(parts[1]);
     return den > 0 && Number.isFinite(num / den) ? num / den : 0;
   }
-  const v = Number(raw);
-  return Number.isFinite(v) ? v : 0;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) ? parsed : 0;
 }
 
 /**
@@ -60,31 +61,21 @@ function parseRationalFps(raw: string | undefined): number {
 export async function inspectMedia(filePath: string): Promise<MediaInfo> {
   const { stdout } = await execFileAsync(
     "ffprobe",
-    [
-      "-v",
-      "error",
-      "-print_format",
-      "json",
-      "-show_streams",
-      "-show_format",
-      filePath,
-    ],
+    ["-v", "error", "-print_format", "json", "-show_streams", "-show_format", filePath],
     { maxBuffer: 4 * 1024 * 1024 },
   );
-
   const parsed = ffprobeOutputSchema.parse(JSON.parse(stdout));
   const video = parsed.streams.find((s) => s.codec_type === "video");
   if (!video || !video.width || !video.height) {
     throw new Error(`No valid video/image stream found in ${filePath}`);
   }
   const audio = parsed.streams.find((s) => s.codec_type === "audio");
-
   const rFps = parseRationalFps(video.r_frame_rate);
   const avgFps = parseRationalFps(video.avg_frame_rate);
   const isVfr = rFps > 0 && avgFps > 0 && Math.abs(rFps - avgFps) / Math.max(rFps, avgFps) > 0.02;
   const durationSec = Number(video.duration ?? parsed.format?.duration ?? "0") || 0;
 
-  const info: MediaInfo = {
+  return {
     path: filePath,
     width: video.width,
     height: video.height,
@@ -95,11 +86,8 @@ export async function inspectMedia(filePath: string): Promise<MediaInfo> {
     avgFrameRate: avgFps,
     isVfr,
     hasAudio: Boolean(audio),
+    ...(audio?.codec_name ? { audioCodec: audio.codec_name } : {}),
   };
-  if (audio?.codec_name) {
-    info.audioCodec = audio.codec_name;
-  }
-  return info;
 }
 
 export async function checkBinaryVersion(binary: string, flag = "-version"): Promise<string | null> {
@@ -119,147 +107,184 @@ export interface DecodedFrameStream {
   close(): Promise<void>;
 }
 
+export interface ScreenDecodeSegmentOptions {
+  startSec?: number;
+  endSec?: number;
+  playbackRate?: number;
+}
+
 /**
- * Opens an FFmpeg decode pipe normalizing VFR -> CFR locked to true PTS (`fps=targetFps`)
- * and outputting tightly packed RGB24 frames without creating temporary PNGs on disk.
+ * Pure builder for FFmpeg decode filtergraph and arguments.
+ * Applies `trim` in exact SOURCE time BEFORE `setpts=(PTS-STARTPTS)/playbackRate` and `fps=`.
+ */
+export function buildScreenDecodeArgs(
+  clipPath: string,
+  targetFps: number,
+  targetWidth: number,
+  targetHeight: number,
+  segment?: ScreenDecodeSegmentOptions,
+): string[] {
+  const startSec = segment?.startSec ?? 0;
+  const endSec = segment?.endSec;
+  const playbackRate = segment?.playbackRate ?? 1.0;
+  const filters: string[] = [];
+  if (startSec > 0 || endSec !== undefined) {
+    const trimParts = [
+      ...(startSec > 0 ? [`start=${startSec.toFixed(6)}`] : []),
+      ...(endSec !== undefined ? [`end=${endSec.toFixed(6)}`] : []),
+    ];
+    filters.push(`trim=${trimParts.join(":")}`);
+  }
+  if (Math.abs(playbackRate - 1.0) > 1e-4) {
+    filters.push(`setpts=(PTS-STARTPTS)/${playbackRate.toFixed(6)}`);
+  } else if (startSec > 0 || endSec !== undefined) {
+    filters.push("setpts=PTS-STARTPTS");
+  }
+  filters.push(`fps=${targetFps}`, `scale=${targetWidth}:${targetHeight}:flags=lanczos`, "format=rgb24");
+  return ["-v", "error", "-i", clipPath, "-vf", filters.join(","), "-fps_mode", "cfr", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"];
+}
+
+class ChunkQueue {
+  private readonly chunks: Buffer[] = [];
+  public bufferedBytes = 0;
+
+  push(chunk: Buffer): void {
+    this.chunks.push(chunk);
+    this.bufferedBytes += chunk.length;
+  }
+
+  pullExact(count: number): Buffer {
+    const output = Buffer.allocUnsafe(count);
+    let offset = 0;
+    while (offset < count) {
+      const head = this.chunks[0];
+      if (!head) break;
+      const need = count - offset;
+      if (head.length <= need) {
+        head.copy(output, offset);
+        offset += head.length;
+        this.chunks.shift();
+      } else {
+        head.copy(output, offset, 0, need);
+        this.chunks[0] = head.subarray(need);
+        offset += need;
+      }
+    }
+    this.bufferedBytes -= count;
+    return output;
+  }
+}
+
+async function terminateProcess(proc: ChildProcess, isClosed: () => boolean): Promise<void> {
+  if (!isClosed() && proc.exitCode === null && proc.signalCode === null) {
+    proc.kill();
+  }
+  if (isClosed() || proc.exitCode !== null || proc.signalCode !== null) {
+    return;
+  }
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, 1500);
+    proc.once("close", () => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+}
+
+interface DecodePipeState {
+  queue: ChunkQueue;
+  stderrBuf: string;
+  stdoutEnded: boolean;
+  procClosed: boolean;
+  closedByCaller: boolean;
+  streamError: Error | null;
+  pendingResolve: (() => void) | null;
+}
+
+function wireDecodePipeEvents(proc: ChildProcess, state: DecodePipeState, frameBytes: number): void {
+  const wake = (): void => {
+    const resolver = state.pendingResolve;
+    state.pendingResolve = null;
+    if (resolver) resolver();
+  };
+  proc.stderr?.on("data", (chunk: Buffer) => {
+    state.stderrBuf += chunk.toString("utf8");
+  });
+  proc.stdout?.on("data", (chunk: Buffer) => {
+    state.queue.push(chunk);
+    if (state.queue.bufferedBytes >= frameBytes * 4) proc.stdout?.pause();
+    wake();
+  });
+  proc.stdout?.on("end", () => {
+    state.stdoutEnded = true;
+    wake();
+  });
+  proc.on("error", (err) => {
+    state.streamError = err;
+    state.stdoutEnded = true;
+    state.procClosed = true;
+    wake();
+  });
+  proc.on("close", (code) => {
+    state.procClosed = true;
+    if (!state.closedByCaller && code !== 0 && code !== null) {
+      state.streamError = new Error(`FFmpeg decode exited with code ${code}: ${state.stderrBuf.trim()}`);
+    }
+    wake();
+  });
+}
+
+async function pullNextDecodedFrame(
+  proc: ChildProcess,
+  state: DecodePipeState,
+  frameBytes: number,
+): Promise<Buffer | null> {
+  while (state.queue.bufferedBytes < frameBytes && !(state.stdoutEnded && state.procClosed)) {
+    await new Promise<void>((resolve) => {
+      state.pendingResolve = resolve;
+    });
+  }
+  if (state.streamError) throw state.streamError;
+  if (state.queue.bufferedBytes < frameBytes) return null;
+  const frame = state.queue.pullExact(frameBytes);
+  if (state.queue.bufferedBytes < frameBytes * 2 && !state.stdoutEnded) proc.stdout?.resume();
+  return frame;
+}
+
+/**
+ * Opens an FFmpeg decode pipe normalizing VFR -> CFR locked to true source PTS
+ * and outputting tightly packed RGB24 frames without temporary PNGs on disk.
  */
 export function openScreenDecodePipe(
   clipPath: string,
   targetFps: number,
   targetWidth: number,
   targetHeight: number,
+  segment?: ScreenDecodeSegmentOptions,
 ): DecodedFrameStream {
   const frameBytes = targetWidth * targetHeight * 3;
-  // Filter normalizes VFR -> CFR using real timestamps (`fps=`) and scales to exact screen buffer.
-  const vf = `fps=${targetFps},scale=${targetWidth}:${targetHeight}:flags=lanczos,format=rgb24`;
-  const proc = spawn(
-    "ffmpeg",
-    [
-      "-v",
-      "error",
-      "-i",
-      clipPath,
-      "-vf",
-      vf,
-      "-fps_mode",
-      "cfr",
-      "-f",
-      "rawvideo",
-      "-pix_fmt",
-      "rgb24",
-      "pipe:1",
-    ],
-    { stdio: ["ignore", "pipe", "pipe"] },
-  );
-
-  let stderrBuf = "";
-  proc.stderr.on("data", (chunk: Buffer) => {
-    stderrBuf += chunk.toString("utf8");
+  const proc = spawn("ffmpeg", buildScreenDecodeArgs(clipPath, targetFps, targetWidth, targetHeight, segment), {
+    stdio: ["ignore", "pipe", "pipe"],
   });
-
-  const chunks: Buffer[] = [];
-  let bufferedBytes = 0;
-  let stdoutEnded = false;
-  let procClosed = false;
-  let closedByCaller = false;
-  let streamError: Error | null = null;
-  let pendingResolve: (() => void) | null = null;
-
-  const wake = (): void => {
-    if (pendingResolve) {
-      const fn = pendingResolve;
-      pendingResolve = null;
-      fn();
-    }
+  const state: DecodePipeState = {
+    queue: new ChunkQueue(),
+    stderrBuf: "",
+    stdoutEnded: false,
+    procClosed: false,
+    closedByCaller: false,
+    streamError: null,
+    pendingResolve: null,
   };
-
-  proc.stdout.on("data", (chunk: Buffer) => {
-    chunks.push(chunk);
-    bufferedBytes += chunk.length;
-    if (bufferedBytes >= frameBytes * 4) {
-      proc.stdout.pause();
-    }
-    wake();
-  });
-
-  proc.stdout.on("end", () => {
-    stdoutEnded = true;
-    wake();
-  });
-
-  proc.on("error", (err) => {
-    streamError = err;
-    stdoutEnded = true;
-    procClosed = true;
-    wake();
-  });
-
-  proc.on("close", (code) => {
-    procClosed = true;
-    if (!closedByCaller && code !== 0 && code !== null) {
-      streamError = new Error(`FFmpeg decode exited with code ${code}: ${stderrBuf.trim()}`);
-    }
-    wake();
-  });
-
-  const pullExact = (count: number): Buffer => {
-    const out = Buffer.allocUnsafe(count);
-    let offset = 0;
-    while (offset < count) {
-      const head = chunks[0];
-      if (!head) break;
-      const need = count - offset;
-      if (head.length <= need) {
-        head.copy(out, offset);
-        offset += head.length;
-        chunks.shift();
-      } else {
-        head.copy(out, offset, 0, need);
-        chunks[0] = head.subarray(need);
-        offset += need;
-      }
-    }
-    bufferedBytes -= count;
-    if (bufferedBytes < frameBytes * 2 && !stdoutEnded) {
-      proc.stdout.resume();
-    }
-    return out;
-  };
-
+  wireDecodePipeEvents(proc, state, frameBytes);
   return {
     width: targetWidth,
     height: targetHeight,
-    async nextFrame(): Promise<Buffer | null> {
-      while (bufferedBytes < frameBytes && !(stdoutEnded && procClosed)) {
-        await new Promise<void>((resolve) => {
-          pendingResolve = resolve;
-        });
-      }
-      if (streamError) {
-        throw streamError;
-      }
-      if (bufferedBytes < frameBytes) {
-        return null;
-      }
-      return pullExact(frameBytes);
-    },
+    nextFrame: () => pullNextDecodedFrame(proc, state, frameBytes),
     async close(): Promise<void> {
-      closedByCaller = true;
+      state.closedByCaller = true;
       proc.stdout.resume();
       proc.stdout.destroy();
-      if (!procClosed && proc.exitCode === null && proc.signalCode === null) {
-        proc.kill();
-      }
-      if (procClosed || proc.exitCode !== null || proc.signalCode !== null) {
-        return;
-      }
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, 1500);
-        proc.once("close", () => {
-          clearTimeout(timer);
-          resolve();
-        });
-      });
+      await terminateProcess(proc, () => state.procClosed);
     },
   };
 }
@@ -267,13 +292,10 @@ export function openScreenDecodePipe(
 export interface VideoEncoderPipe {
   writeFrame(rgb24: Uint8Array): Promise<void>;
   finish(): Promise<void>;
+  abort(): Promise<void>;
 }
 
-/**
- * Opens an FFmpeg H.264 encode pipe (`yuv420p`, `+faststart`) accepting raw RGB24 frames
- * and optionally muxing the original audio stream (transcoded to AAC if needed, trimmed via `-shortest`).
- */
-export function openVideoEncodePipe(options: {
+export interface VideoEncodeOptions {
   outputPath: string;
   width: number;
   height: number;
@@ -281,80 +303,124 @@ export function openVideoEncodePipe(options: {
   crf: number;
   preset: string;
   audioSourcePath?: string;
-}): VideoEncoderPipe {
-  const args: string[] = [
-    "-y",
-    "-v",
-    "error",
-    "-f",
-    "rawvideo",
-    "-pix_fmt",
-    "rgb24",
-    "-s",
-    `${options.width}x${options.height}`,
-    "-r",
-    String(options.fps),
-    "-i",
-    "pipe:0",
-  ];
+  audioStartSec?: number;
+  extraAudioInputArgs?: string[];
+  audioFilterParts?: string[];
+  audioMapLabel?: string;
+}
 
-  if (options.audioSourcePath) {
+function buildVideoEncodeArgs(options: VideoEncodeOptions): string[] {
+  const args: string[] = [
+    "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
+    "-s", `${options.width}x${options.height}`, "-r", String(options.fps), "-i", "pipe:0",
+  ];
+  const useCustomAudio = Boolean(options.extraAudioInputArgs && options.audioMapLabel);
+  if (useCustomAudio && options.extraAudioInputArgs) {
+    args.push(...options.extraAudioInputArgs);
+    if (options.audioFilterParts && options.audioFilterParts.length > 0) {
+      args.push("-filter_complex", options.audioFilterParts.join(";"));
+    }
+  } else if (options.audioSourcePath) {
+    if (options.audioStartSec && options.audioStartSec > 0) {
+      args.push("-ss", options.audioStartSec.toFixed(6));
+    }
     args.push("-i", options.audioSourcePath);
   }
-
   args.push(
-    "-map",
-    "0:v:0",
-    "-c:v",
-    "libx264",
-    "-preset",
-    options.preset,
-    "-crf",
-    String(options.crf),
-    "-pix_fmt",
-    "yuv420p",
-    "-movflags",
-    "+faststart",
+    "-map", "0:v:0", "-c:v", "libx264", "-preset", options.preset,
+    "-crf", String(options.crf), "-pix_fmt", "yuv420p", "-movflags", "+faststart",
   );
-
-  if (options.audioSourcePath) {
+  if (useCustomAudio && options.audioMapLabel) {
+    args.push("-map", options.audioMapLabel, "-c:a", "aac", "-b:a", "192k", "-shortest");
+  } else if (options.audioSourcePath) {
     args.push("-map", "1:a:0?", "-c:a", "aac", "-b:a", "192k", "-shortest");
   }
-
   args.push(options.outputPath);
+  return args;
+}
 
-  const proc: ChildProcess = spawn("ffmpeg", args, {
-    stdio: ["pipe", "ignore", "pipe"],
+async function waitForStdinDrain(proc: ChildProcess, getErr: () => Error | null): Promise<void> {
+  const stdin = proc.stdin;
+  if (!stdin) throw new Error("FFmpeg encoder stdin is unavailable");
+  await new Promise<void>((resolve, reject) => {
+    const onDrain = (): void => {
+      cleanup();
+      resolve();
+    };
+    const onFail = (err?: Error): void => {
+      cleanup();
+      reject(err ?? getErr() ?? new Error("FFmpeg encoder closed before draining"));
+    };
+    const onClose = (): void => onFail();
+    const cleanup = (): void => {
+      stdin.off("drain", onDrain);
+      stdin.off("error", onFail);
+      proc.off("close", onClose);
+    };
+    stdin.once("drain", onDrain);
+    stdin.once("error", onFail);
+    proc.once("close", onClose);
   });
+}
 
-  let stderrBuf = "";
+interface EncodePipeState {
+  stderrBuf: string;
+  procClosed: boolean;
+  aborted: boolean;
+  encodeError: Error | null;
+}
+
+function attachEncodeClosePromise(proc: ChildProcess, state: EncodePipeState): Promise<void> {
   proc.stderr?.on("data", (chunk: Buffer) => {
-    stderrBuf += chunk.toString("utf8");
+    state.stderrBuf += chunk.toString("utf8");
   });
-
-  const closePromise = new Promise<void>((resolve, reject) => {
-    proc.on("error", reject);
+  proc.stdin?.on("error", (err) => {
+    if (!state.aborted) state.encodeError = err;
+  });
+  return new Promise<void>((resolve, reject) => {
+    proc.on("error", (err) => {
+      state.procClosed = true;
+      state.encodeError = err;
+      if (state.aborted) resolve();
+      else reject(err);
+    });
     proc.on("close", (code) => {
-      if (code === 0) {
-        resolve();
-      } else {
-        reject(new Error(`FFmpeg encode failed (code ${code}): ${stderrBuf.trim()}`));
+      state.procClosed = true;
+      if (state.aborted || code === 0) resolve();
+      else {
+        state.encodeError = new Error(`FFmpeg encode failed (code ${code}): ${state.stderrBuf.trim()}`);
+        reject(state.encodeError);
       }
     });
   });
+}
+
+/**
+ * Opens an FFmpeg H.264 encode pipe (`yuv420p`, `+faststart`) accepting raw RGB24 frames
+ * and optionally muxing audio (seeking to `audioStartSec` when specified).
+ */
+export function openVideoEncodePipe(options: VideoEncodeOptions): VideoEncoderPipe {
+  const proc: ChildProcess = spawn("ffmpeg", buildVideoEncodeArgs(options), { stdio: ["pipe", "ignore", "pipe"] });
+  const state: EncodePipeState = { stderrBuf: "", procClosed: false, aborted: false, encodeError: null };
+  const closePromise = attachEncodeClosePromise(proc, state);
 
   return {
     async writeFrame(rgb24: Uint8Array): Promise<void> {
+      if (state.encodeError) throw state.encodeError;
       const stdin = proc.stdin;
-      if (!stdin) {
-        throw new Error("FFmpeg encoder stdin is unavailable");
-      }
+      if (!stdin) throw new Error("FFmpeg encoder stdin is unavailable");
       if (!stdin.write(rgb24)) {
-        await new Promise<void>((resolve) => stdin.once("drain", resolve));
+        await waitForStdinDrain(proc, () => state.encodeError);
       }
     },
     async finish(): Promise<void> {
       proc.stdin?.end();
+      await closePromise;
+    },
+    async abort(): Promise<void> {
+      state.aborted = true;
+      proc.stdin?.destroy();
+      await terminateProcess(proc, () => state.procClosed);
       await closePromise;
     },
   };
@@ -369,34 +435,15 @@ export async function encodeRgbaToPng(
   height: number,
   outputPath: string,
 ): Promise<void> {
-  const proc = spawn(
-    "ffmpeg",
-    [
-      "-y",
-      "-v",
-      "error",
-      "-f",
-      "rawvideo",
-      "-pix_fmt",
-      "rgba",
-      "-s",
-      `${width}x${height}`,
-      "-i",
-      "pipe:0",
-      "-frames:v",
-      "1",
-      "-pix_fmt",
-      "rgba",
-      outputPath,
-    ],
-    { stdio: ["pipe", "ignore", "pipe"] },
-  );
-
+  const args = [
+    "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgba",
+    "-s", `${width}x${height}`, "-i", "pipe:0", "-frames:v", "1", "-pix_fmt", "rgba", outputPath,
+  ];
+  const proc = spawn("ffmpeg", args, { stdio: ["pipe", "ignore", "pipe"] });
   let stderrBuf = "";
-  proc.stderr.on("data", (c: Buffer) => {
-    stderrBuf += c.toString("utf8");
+  proc.stderr.on("data", (chunk: Buffer) => {
+    stderrBuf += chunk.toString("utf8");
   });
-
   const done = new Promise<void>((resolve, reject) => {
     proc.on("error", reject);
     proc.on("close", (code) => {
@@ -404,7 +451,133 @@ export async function encodeRgbaToPng(
       else reject(new Error(`FFmpeg PNG encode failed (code ${code}): ${stderrBuf.trim()}`));
     });
   });
-
   proc.stdin.end(Buffer.from(rgba.buffer, rgba.byteOffset, rgba.byteLength));
   await done;
+}
+
+function buildBackgroundImageArgs(options: {
+  imagePath: string;
+  width: number;
+  height: number;
+  blur: number;
+}): string[] {
+  const filters = [
+    `scale=${options.width}:${options.height}:force_original_aspect_ratio=increase:flags=lanczos`,
+    `crop=${options.width}:${options.height}`,
+  ];
+  if (options.blur > 0) {
+    filters.push(`gblur=sigma=${options.blur.toFixed(2)}`);
+  }
+  filters.push("format=rgb24");
+  return [
+    "-v",
+    "error",
+    "-i",
+    options.imagePath,
+    "-frames:v",
+    "1",
+    "-vf",
+    filters.join(","),
+    "-f",
+    "rawvideo",
+    "-pix_fmt",
+    "rgb24",
+    "pipe:1",
+  ];
+}
+
+/**
+ * Validates that a background image exists and is 100% decodable by FFmpeg without retaining
+ * any decoded pixel buffer in RAM (used for fail-fast validation prior to Step 1).
+ */
+export async function validateBackgroundImage(imagePath: string): Promise<void> {
+  try {
+    await access(imagePath);
+  } catch {
+    throw new Error(`Background image file not found or unreadable: "${imagePath}"`);
+  }
+  const proc = spawn("ffmpeg", ["-v", "error", "-i", imagePath, "-frames:v", "1", "-f", "null", "-"], {
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  let stderrBuf = "";
+  proc.stderr.on("data", (chunk: Buffer) => {
+    stderrBuf += chunk.toString("utf8");
+  });
+  const code = await new Promise<number | null>((resolve, reject) => {
+    proc.on("error", reject);
+    proc.on("close", resolve);
+  });
+  if (code !== 0) {
+    throw new Error(
+      `Background image "${imagePath}" could not be decoded (ffmpeg code ${code}): ${stderrBuf.trim()}`,
+    );
+  }
+}
+
+/**
+ * Decodes, aspect-fill crops, optionally Gaussian-blurs, and outputs an exact `width * height * 3`
+ * RGB24 buffer for a static image background in Step 2 using FFmpeg.
+ */
+export async function decodeBackgroundImageRgb24(options: {
+  imagePath: string;
+  width: number;
+  height: number;
+  blur: number;
+}): Promise<Buffer> {
+  try {
+    await access(options.imagePath);
+  } catch {
+    throw new Error(`Background image file not found or unreadable: "${options.imagePath}"`);
+  }
+  const proc = spawn("ffmpeg", buildBackgroundImageArgs(options), {
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const chunks: Buffer[] = [];
+  let stderrBuf = "";
+  proc.stdout.on("data", (chunk: Buffer) => chunks.push(chunk));
+  proc.stderr.on("data", (chunk: Buffer) => {
+    stderrBuf += chunk.toString("utf8");
+  });
+  const code = await new Promise<number | null>((resolve, reject) => {
+    proc.on("error", reject);
+    proc.on("close", resolve);
+  });
+  if (code !== 0) {
+    throw new Error(
+      `Failed to decode background image "${options.imagePath}" (ffmpeg code ${code}): ${stderrBuf.trim()}`,
+    );
+  }
+  const decoded = Buffer.concat(chunks);
+  const expected = options.width * options.height * 3;
+  if (decoded.byteLength !== expected) {
+    throw new Error(
+      `Decoded background image "${options.imagePath}" produced ${decoded.byteLength} bytes, expected ${expected} (${options.width}x${options.height}x3)`,
+    );
+  }
+  return decoded;
+}
+
+/**
+ * Stream-copies a cached Step 2 intermediate H.264 video to `outputPath`, optionally muxing
+ * audio from `audioSourcePath` (seeking to `audioStartSec` and transcoding to AAC 192k).
+ */
+export async function remuxStep2Video(options: {
+  step2VideoPath: string;
+  outputPath: string;
+  audioSourcePath?: string;
+  audioStartSec?: number;
+}): Promise<void> {
+  const args: string[] = ["-y", "-v", "error", "-i", options.step2VideoPath];
+  if (options.audioSourcePath) {
+    if (options.audioStartSec && options.audioStartSec > 0) {
+      args.push("-ss", options.audioStartSec.toFixed(6));
+    }
+    args.push("-i", options.audioSourcePath);
+  }
+  args.push("-map", "0:v:0", "-c:v", "copy", "-movflags", "+faststart");
+  if (options.audioSourcePath) {
+    args.push("-map", "1:a:0?", "-c:a", "aac", "-b:a", "192k", "-shortest");
+  }
+  args.push(options.outputPath);
+  await execFileAsync("ffmpeg", args, { maxBuffer: 4 * 1024 * 1024 });
 }

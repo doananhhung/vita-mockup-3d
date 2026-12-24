@@ -32,6 +32,23 @@ export interface RuntimeConfig {
   videoCrf: number;
   /** H.264 x264 preset (`veryfast` default). */
   videoPreset: string;
+  /** Enable lightweight Step 2 intermediate MP4 cache (`VITA_STEP2_CACHE`, default `true`). */
+  enableStep2Cache: boolean;
+  /** H.264 CRF for Step 2 intermediate cache video (`10`–`23`, default `15`). */
+  step2CacheCrf: number;
+  /** Resolution scale factor used in draft mode (`0.25`–`1.0`, default `0.5`). */
+  draftScale: number;
+}
+
+function readEnvBoolean(name: string, fallback: boolean): boolean {
+  const raw = process.env[name];
+  if (raw === undefined || raw.trim() === "") {
+    return fallback;
+  }
+  const lower = raw.trim().toLowerCase();
+  if (lower === "true" || lower === "1" || lower === "yes") return true;
+  if (lower === "false" || lower === "0" || lower === "no") return false;
+  throw new Error(`Invalid boolean value for environment variable ${name}: "${raw}"`);
 }
 
 function readEnvNumber(name: string, fallback: number): number {
@@ -78,5 +95,14 @@ export function resolveRuntimeConfig(overrides?: Partial<RuntimeConfig>): Runtim
     minScreenPx: overrides?.minScreenPx ?? readEnvNumber("VITA_MIN_SCREEN_PX", 320),
     videoCrf: overrides?.videoCrf ?? Math.round(readEnvNumber("VITA_VIDEO_CRF", 20)),
     videoPreset: overrides?.videoPreset ?? (process.env.VITA_VIDEO_PRESET || "veryfast"),
+    enableStep2Cache: overrides?.enableStep2Cache ?? readEnvBoolean("VITA_STEP2_CACHE", true),
+    step2CacheCrf: Math.max(
+      10,
+      Math.min(23, Math.round(overrides?.step2CacheCrf ?? readEnvNumber("VITA_STEP2_CACHE_CRF", 15))),
+    ),
+    draftScale: Math.max(
+      0.25,
+      Math.min(1.0, overrides?.draftScale ?? readEnvNumber("VITA_DRAFT_SCALE", 0.5)),
+    ),
   };
 }
