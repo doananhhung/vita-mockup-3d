@@ -65,7 +65,16 @@ export async function commitFile(
 ): Promise<void> {
   await assertNotDirectory(target);
   if (overwrite) {
-    await fsOps.rename(tempPath, target);
+    try {
+      await fsOps.rename(tempPath, target);
+    } catch (err) {
+      if (!["EPERM", "EACCES", "EBUSY"].includes(errorCode(err) ?? "")) throw err;
+      throw new Error(
+        `outputPath: "${target}" cannot be replaced (${errorCode(err)}): it is read-only, open in another ` +
+          "program, or in a folder you may not write to. Close it, or choose another path.",
+        { cause: err },
+      );
+    }
     return;
   }
   try {
@@ -85,7 +94,9 @@ export async function commitFile(
   try {
     await fsOps.rename(tempPath, target);
   } catch (err) {
-    await rm(target, { force: true });
+    // Remove the placeholder, but not a file another process has since written there.
+    const left = await stat(target).catch(() => null);
+    if (left?.size === 0) await rm(target, { force: true }).catch(() => {});
     throw err;
   }
 }
@@ -114,6 +125,7 @@ export async function prepareOutput(
   return {
     tempPath,
     publish: () => commitFile(tempPath, target, overwrite),
-    discard: () => rm(tempPath, { force: true }),
+    // Cleanup must not replace the render's own outcome, for example while a virus scanner holds the file.
+    discard: () => rm(tempPath, { force: true, recursive: true, maxRetries: 5, retryDelay: 100 }).catch(() => {}),
   };
 }

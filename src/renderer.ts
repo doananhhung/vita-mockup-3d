@@ -459,6 +459,25 @@ async function renderMissingPass1InWorkers(params: {
   }
 }
 
+/** Containers whose frame count and rate read back exactly, so the finished file can be checked. */
+const VIDEO_EXTENSIONS = [".mp4", ".mov", ".mkv"];
+
+/** Rejects a video that could only fail after rendering, before anything is created. */
+function assertEncodable(scene: SceneConfig, outputPath: string): void {
+  if (!VIDEO_EXTENSIONS.includes(path.extname(outputPath).toLowerCase())) {
+    throw new Error(`outputPath: "${outputPath}" must end in .mp4, .mov or .mkv.`);
+  }
+  // H.264 yuv420p needs even dimensions; FFmpeg would only report this after Pass 1.
+  for (const side of ["width", "height"] as const) {
+    const value = scene.resolution[side];
+    if (value % 2 !== 0) {
+      throw new Error(
+        `resolution.${side} (${value}) must be even for H.264 yuv420p video; use ${value - 1} or ${value + 1}.`,
+      );
+    }
+  }
+}
+
 /**
  * Resolves the screen clip and refuses a bad destination before any rendering; the clip is never a
  * valid destination.
@@ -794,16 +813,9 @@ export interface RenderVideoResult {
 export async function renderVideo(options: RenderVideoOptions): Promise<RenderVideoResult> {
   const wallStart = performance.now();
   const scene = validateScene(options.scene);
+  assertEncodable(scene, options.outputPath);
   const { media, output } = await openFiles(options, scene);
   const runtime = resolveRuntimeConfig(options.runtime);
-  for (const side of ["width", "height"] as const) {
-    const value = scene.resolution[side];
-    if (value % 2 !== 0) {
-      throw new Error(
-        `resolution.${side} (${value}) must be even for H.264 yuv420p video; use ${value - 1} or ${value + 1}.`,
-      );
-    }
-  }
   const wasm = loadWasmBindings();
   const { modelPath, hdrPath, glbBytes, hdrBytes, meta } = await loadDeviceAssets(scene);
 
@@ -967,12 +979,14 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
       fps: scene.fps,
       hasAudio: encodeOpts.audio !== undefined,
     });
-    await cache.enforceDiskBudget(cacheKey);
     await output.publish();
+    // The video is in place; failing to trim the cache must not report it as failed.
+    await cache.enforceDiskBudget(cacheKey).catch(() => {});
   } finally {
-    // After a successful finish() FFmpeg has already exited and abort() does nothing.
-    await encoder?.abort();
-    await reader?.close();
+    // After a successful finish() FFmpeg has already exited and abort() does nothing. A cleanup
+    // failure must not replace the outcome.
+    await encoder?.abort().catch(() => {});
+    await reader?.close().catch(() => {});
     await output.discard();
   }
 

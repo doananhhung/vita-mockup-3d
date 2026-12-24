@@ -5,7 +5,8 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFil
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { renderContactSheet, renderPreview, renderVideo } from "../dist/index.js";
+import { link } from "node:fs/promises";
+import { Pass1Cache, renderContactSheet, renderPreview, renderVideo } from "../dist/index.js";
 import { verifyOutput } from "../dist/media.js";
 import { commitFile } from "../dist/publish.js";
 import { ffprobeJson, freshDir, frontalScene, makeClip, renderInChild } from "./helpers.mjs";
@@ -144,7 +145,7 @@ test("a missing screen clip is reported as screenClip.path", async () => {
 });
 
 test("a directory as outputPath is refused", async () => {
-  const f = folder("directory");
+  const f = folder("directory.mp4");
   await assert.rejects(renderVideo(video(f.at, { overwrite: true })), /is a directory/);
 });
 
@@ -183,4 +184,58 @@ test("CLI render needs --overwrite to replace a file", () => {
   assert.equal(readFileSync(f.path("out.mp4"), "utf8"), OLD);
   run("--overwrite");
   assert.ok(existsSync(f.path("out.mp4")) && readFileSync(f.path("out.mp4")).length > 1000);
+});
+
+const refused = (code) => async () => {
+  throw Object.assign(new Error(code), { code });
+};
+
+test("a target that cannot be replaced is named, with the reason", async () => {
+  const f = folder("locked", { temp: "new", old: OLD });
+  await assert.rejects(
+    commitFile(f.path("temp"), f.path("old"), true, { link, rename: refused("EPERM") }),
+    /outputPath: ".*old" cannot be replaced \(EPERM\).*open in another program/s,
+  );
+  assert.equal(readFileSync(f.path("old"), "utf8"), OLD);
+});
+
+test("without hard links, a failed rename removes only an empty placeholder", async () => {
+  const f = folder("placeholder", { temp: "new" });
+  await assert.rejects(commitFile(f.path("temp"), f.path("out"), false, { link: noHardLinks, rename: refused("EIO") }), /EIO/);
+  assert.deepEqual(f.list(), ["temp"]);
+  // Another process writes to the name between our placeholder and our rename.
+  const overtaken = async (_from, to) => {
+    writeFileSync(to, "theirs");
+    await refused("EIO")();
+  };
+  await assert.rejects(commitFile(f.path("temp"), f.path("out"), false, { link: noHardLinks, rename: overtaken }), /EIO/);
+  assert.equal(readFileSync(f.path("out"), "utf8"), "theirs");
+});
+
+test("unsupported containers and odd sizes are refused before anything is created", async () => {
+  const f = folder("refused-early");
+  for (const name of ["new/out.webm", "new/out.ts", "new/out"]) {
+    await assert.rejects(renderVideo(video(f.path(name))), /outputPath: .* must end in \.mp4, \.mov or \.mkv/);
+  }
+  const odd = small({ resolution: { width: 181, height: 320 } });
+  await assert.rejects(renderVideo(video(f.path("new/out.mp4"), { scene: odd })), /resolution\.width \(181\) must be even/);
+  assert.deepEqual(f.list(), []);
+});
+
+test("a cache that cannot be trimmed does not discard the finished video", async () => {
+  const f = folder("budget");
+  class FailingBudget extends Pass1Cache {
+    async enforceDiskBudget() {
+      throw new Error("cache folder is locked");
+    }
+  }
+  const cache = new FailingBudget(cacheDir, 1 << 26, 1 << 26);
+  await renderVideo(video(f.path("out.mp4"), { cache }));
+  assert.deepEqual(f.list(), ["out.mp4"]);
+});
+
+test("a link that points nowhere still counts as an existing output", async () => {
+  const f = folder("dangling");
+  symlinkSync(f.path("nowhere"), f.path("out.png"), "junction");
+  await assert.rejects(renderPreview({ scene: small(), outputPath: f.path("out.png") }), /already exists/);
 });
