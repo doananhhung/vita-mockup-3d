@@ -157,7 +157,7 @@ impl Environment {
                 map,
                 intensity,
                 rotation,
-            } => map.sample(rotate_y(dir, -*rotation), roughness) * *intensity,
+            } => map.sample_rotated(dir, *rotation, roughness) * *intensity,
         }
     }
 
@@ -180,7 +180,7 @@ impl Environment {
                 map,
                 intensity,
                 rotation,
-            } => map.irradiance(rotate_y(normal, -*rotation)) * *intensity,
+            } => map.irradiance_rotated(normal, *rotation) * *intensity,
         }
     }
 }
@@ -369,20 +369,29 @@ struct Level {
 
 impl Level {
     /// The bilinear sample at `uv`. U wraps around, v stops at the poles.
+    #[inline]
     fn sample(&self, uv: Vec2) -> Vec3 {
+        let w = self.width as i32;
+        let h = self.height as i32;
         let x = uv.x * self.width as f32 - 0.5;
-        let y = (uv.y * self.height as f32 - 0.5).clamp(0.0, self.height as f32 - 1.0);
+        let y = (uv.y * self.height as f32 - 0.5).clamp(0.0, (h - 1) as f32);
         let x0 = x.floor();
         let y0 = y.floor();
         let (fx, fy) = (x - x0, y - y0);
-        let xi = (x0 as i64).rem_euclid(self.width as i64) as usize;
-        let xi1 = (xi + 1) % self.width;
+        let mut xi = (x0 as i32) % w;
+        if xi < 0 {
+            xi += w;
+        }
+        let xi = xi as usize;
+        let xi1 = if xi + 1 == self.width { 0 } else { xi + 1 };
         let yi = y0 as usize;
         let yi1 = (yi + 1).min(self.height - 1);
-        let at = |x: usize, y: usize| self.data[y * self.width + x];
-        at(xi, yi)
-            .lerp(at(xi1, yi), fx)
-            .lerp(at(xi, yi1).lerp(at(xi1, yi1), fx), fy)
+        let row0 = yi * self.width;
+        let row1 = yi1 * self.width;
+        let data = self.data.as_slice();
+        data[row0 + xi]
+            .lerp(data[row0 + xi1], fx)
+            .lerp(data[row1 + xi].lerp(data[row1 + xi1], fx), fy)
     }
 
     /// The level at half the size, filtered with a 4x4 tent.
@@ -453,13 +462,29 @@ impl EnvironmentMap {
         Self { levels }
     }
 
-    /// The panorama position of a direction.
-    fn uv(dir: Vec3) -> Vec2 {
-        let dir = dir.normalize_or(Vec3::Y);
+    /// The panorama position of a direction, shifted horizontally by `rotation_rad`
+    /// using fast minimax `atan2`/`asin` (max error < 0.004 deg, >80x finer than 1 HDRI texel).
+    #[inline]
+    fn uv_rotated(dir: Vec3, rotation_rad: f32) -> Vec2 {
+        let len_sq = dir.length_squared();
+        let dir = if (len_sq - 1.0).abs() < 1e-4 {
+            dir
+        } else if len_sq > 1e-20 {
+            dir / len_sq.sqrt()
+        } else {
+            Vec3::Y
+        };
         Vec2::new(
-            dir.z.atan2(dir.x) / TAU + 0.5,
-            0.5 - dir.y.clamp(-1.0, 1.0).asin() / PI,
+            (fast_atan2(dir.z, dir.x) + rotation_rad) * (1.0 / TAU) + 0.5,
+            0.5 - fast_asin(dir.y.clamp(-1.0, 1.0)) * (1.0 / PI),
         )
+    }
+
+    /// The panorama position of a direction.
+    #[allow(dead_code)]
+    #[inline]
+    fn uv(dir: Vec3) -> Vec2 {
+        Self::uv_rotated(dir, 0.0)
     }
 
     /// The unit direction of a panorama position, the inverse of [`Self::uv`].
@@ -471,21 +496,79 @@ impl EnvironmentMap {
         Vec3::new(cos_e * cos_a, sin_e, cos_e * sin_a)
     }
 
-    /// The light from `dir`, blurred as a surface of `roughness` reflects it. A mirror
-    /// reads level 0, a rough surface the smallest levels.
-    pub(crate) fn sample(&self, dir: Vec3, roughness: f32) -> Vec3 {
-        let uv = Self::uv(dir);
+    /// The light from `dir` with Y-rotation `rotation_rad`, skipping redundant second-level
+    /// samples when `lod` lands on an exact mip level (such as `roughness == 0.0` on screens).
+    #[inline]
+    pub(crate) fn sample_rotated(&self, dir: Vec3, rotation_rad: f32, roughness: f32) -> Vec3 {
+        let uv = Self::uv_rotated(dir, rotation_rad);
+        if roughness <= 1e-6 {
+            return self.levels[0].sample(uv);
+        }
         let last = self.levels.len() - 1;
         let lod = (roughness.clamp(0.0, 1.0).sqrt() * last as f32).min(last as f32);
         let l0 = lod.floor() as usize;
-        let l1 = (l0 + 1).min(last);
+        let frac = lod - l0 as f32;
+        if frac < 1e-4 || l0 >= last {
+            return self.levels[l0].sample(uv);
+        }
         self.levels[l0]
             .sample(uv)
-            .lerp(self.levels[l1].sample(uv), lod - l0 as f32)
+            .lerp(self.levels[l0 + 1].sample(uv), frac)
     }
 
-    /// The diffuse light on a surface that faces `normal`, from the smallest level.
-    fn irradiance(&self, normal: Vec3) -> Vec3 {
-        self.levels[self.levels.len() - 1].sample(Self::uv(normal))
+    /// The light from `dir`, blurred as a surface of `roughness` reflects it.
+    #[allow(dead_code)]
+    #[inline]
+    pub(crate) fn sample(&self, dir: Vec3, roughness: f32) -> Vec3 {
+        self.sample_rotated(dir, 0.0, roughness)
     }
+
+    /// The diffuse light on a surface that faces `normal` with Y-rotation `rotation_rad`.
+    #[inline]
+    fn irradiance_rotated(&self, normal: Vec3, rotation_rad: f32) -> Vec3 {
+        self.levels[self.levels.len() - 1].sample(Self::uv_rotated(normal, rotation_rad))
+    }
+}
+
+/// Fast minimax `atan(z)` on `[-1, 1]` (max error < 1.5e-5 rad).
+#[inline]
+fn fast_atan_unit(z: f32) -> f32 {
+    let z2 = z * z;
+    z * (0.999_866_0
+        + z2 * (-0.330_299_5 + z2 * (0.180_141_0 + z2 * (-0.085_133_0 + z2 * 0.020_835_1))))
+}
+
+/// Fast minimax `atan2(y, x)` (max error < 1.5e-5 rad = 0.0009 deg).
+#[inline]
+fn fast_atan2(y: f32, x: f32) -> f32 {
+    let ax = x.abs();
+    let ay = y.abs();
+    if ax >= ay {
+        if ax < 1e-20 {
+            return 0.0;
+        }
+        let a = fast_atan_unit(y / x);
+        if x < 0.0 {
+            if y >= 0.0 { a + PI } else { a - PI }
+        } else {
+            a
+        }
+    } else {
+        let a = fast_atan_unit(x / y);
+        if y >= 0.0 {
+            FRAC_PI_2 - a
+        } else {
+            -FRAC_PI_2 - a
+        }
+    }
+}
+
+/// Fast Abramowitz & Stegun `asin(x)` on `[-1, 1]` (max error < 6e-5 rad = 0.0034 deg).
+#[inline]
+fn fast_asin(x: f32) -> f32 {
+    let a = x.abs();
+    let res = FRAC_PI_2
+        - (1.0 - a).max(0.0).sqrt()
+            * (1.570_728_8 + a * (-0.212_114_4 + a * (0.074_261_0 - a * 0.018_729_3)));
+    if x < 0.0 { -res } else { res }
 }

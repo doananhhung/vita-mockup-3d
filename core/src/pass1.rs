@@ -209,7 +209,9 @@ fn render_pass1_with(
         clip_plane: None,
     };
 
-    let (opaque, blended_tris) = prepare::setup_triangles(&mut world, &viewport, |_| true);
+    let (mut opaque, blended_tris) = prepare::setup_triangles(&mut world, &viewport, |_| true);
+    // Nearest first, so that tiles reject the hidden inner parts of the phone early.
+    opaque.sort_by(|a, b| a.depth.total_cmp(&b.depth));
     let mut blended: Vec<raster::Blended> =
         blended_tris.iter().map(raster::Blended::Tri).collect();
     blended.sort_by(|a, b| b.depth().total_cmp(&a.depth()));

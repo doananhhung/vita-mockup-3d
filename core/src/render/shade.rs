@@ -39,13 +39,11 @@ impl ShadeContext<'_> {
     }
 
     /// The light that arrives from `dir`, blurred for `roughness`.
+    #[inline]
     pub(crate) fn env_radiance(&self, dir: Vec3, roughness: f32) -> Vec3 {
         match (self.environment, self.baked) {
             (Environment::Studio(studio), Some(map)) => {
-                map.sample(
-                    crate::environment::rotate_y(dir, -studio.rotation),
-                    roughness,
-                ) * studio.intensity
+                map.sample_rotated(dir, studio.rotation, roughness) * studio.intensity
             }
             (environment, _) => environment.radiance(dir, roughness),
         }
@@ -208,15 +206,21 @@ fn standard(
     let mut alpha = roughness * roughness;
     let clearcoat = m.clearcoat.clamp(0.0, 1.0);
     let mut cc_roughness = m.clearcoat_roughness;
-    let mut cc_alpha = cc_roughness.clamp(0.045, 1.0).powi(2);
+    let mut cc_alpha = if clearcoat > 0.0 {
+        cc_roughness.clamp(0.045, 1.0).powi(2)
+    } else {
+        0.0
+    };
     // Specular antialiasing: a normal that turns in the pixel widens the highlight, so it
     // does not sparkle (Kaplanyan 2016, with the constants of Filament).
     let kernel = (0.3 * s.normal_variation).min(0.04);
     if kernel > 0.0 {
         alpha = (alpha * alpha + kernel).min(1.0).sqrt();
         roughness = alpha.sqrt();
-        cc_alpha = (cc_alpha * cc_alpha + kernel).min(1.0).sqrt();
-        cc_roughness = cc_alpha.sqrt();
+        if clearcoat > 0.0 {
+            cc_alpha = (cc_alpha * cc_alpha + kernel).min(1.0).sqrt();
+            cc_roughness = cc_alpha.sqrt();
+        }
     }
     let f0 = Vec3::splat(0.04).lerp(base, metalness);
     let diffuse = base * (1.0 - metalness);
@@ -288,10 +292,11 @@ fn standard(
     }
     let env = ctx.environment;
     let has_env = !matches!(env, Environment::None);
-    if has_env {
+    let has_diffuse = diffuse.max_element() > 1e-6;
+    if has_env && has_diffuse && m.env_intensity > 0.0 {
         irradiance += env.irradiance(n) * m.env_intensity;
     }
-    let mut indirect = diffuse * irradiance;
+    let mut indirect = if has_diffuse { diffuse * irradiance } else { Vec3::ZERO };
     let occlusion = match &m.ao_map {
         Some(map) if draw.has_uv => map.sample_grad(s.uv, s.uv_dx, s.uv_dy).x,
         _ => 1.0,
