@@ -1,18 +1,20 @@
-# AGENT_GUIDE.md: Operating `vita-mockup-3d` v2.3 in Vita Dream Sandbox
+# AGENT_GUIDE.md: Operating `vita-mockup-3d` v2.3.1 in Vita Dream Sandbox
 
-Follow this playbook when building 3D device mockup commercials in a CPU-only sandbox (Node 20+, FFmpeg, preinstalled `@napi-rs/canvas` via `NODE_PATH`, no GPU).
+Follow this playbook when building 3D device mockup commercials in a CPU-only sandbox (Node 20+, FFmpeg 5.1+, preinstalled `@napi-rs/canvas` via `NODE_PATH`, no GPU). Never patch files inside `node_modules/vita-mockup-3d`.
 
-## 0. Sandbox Installation (`EALLOWREMOTE` Note)
+## 0. Fast Command Cheat Sheet (Zero Trial-and-Error)
 
-When `npm install https://...tgz` is blocked with `EALLOWREMOTE`, download the release tarball locally and install from disk:
+1. **Install locally (`EALLOWREMOTE` safe):**
+   ```bash
+   curl -fsSL -o vita-mockup-3d.tgz https://github.com/doananhhung/vita-mockup-3d/releases/download/v2.3.1/vita-mockup-3d-2.3.1.tgz
+   npm install --no-audit --no-fund ./vita-mockup-3d.tgz
+   rm -f ./vita-mockup-3d.tgz
+   ```
+2. **Never grep `dist/schema.d.ts`:** Run `npx vita-mockup-3d schema` (or `schema overlay` / `schema shot`) for the complete compact JSON field reference (`< 80` lines).
+3. **Never write ad-hoc `ffmpeg`/`PIL` frame-check scripts:** Use `npx vita-mockup-3d probe --scene scene.v1.json --time 2.5 --out probe.png` (1 Full HD frame with `0.1-0.9` grid + `overlayId`/`screen` boxes in `< 1s`), `contact-sheet`, `analyze-ref <ref.mp4>`, `diff-scene`, and `compare <a.mp4> <b.mp4> --out cmp.png --diff-mask`.
+4. **Auto-Critique Guard:** `npx vita-mockup-3d render` automatically runs `critiqueScene` first and aborts on `errorCount > 0` (`--skip-critique` to override). Keep `lineHeight >= 1.16` for uppercase multi-line Vietnamese headlines.
 
-```bash
-curl -fsSL -o vita-mockup-3d.tgz https://github.com/doananhhung/vita-mockup-3d/releases/download/v2.3.0/vita-mockup-3d-2.3.0.tgz
-npm install --no-audit --no-fund ./vita-mockup-3d.tgz
-rm -f ./vita-mockup-3d.tgz
-```
-
-The published 2.3.0 package has only the iPhone 15 Pro Max and does not include `--overwrite`, the version 1.0 rules for exact clips and checked output, or BT.709 colour. Build from source for those.
+The published 2.3.1 package has only the iPhone 15 Pro Max and does not include `--overwrite`, the version 1.0 rules for exact clips and checked output, or BT.709 colour. Build from source for those.
 
 Caches default to `<cwd>/.cache/vita-mockup-3d` (override with `VITA_CACHE_DIR`) under a single shared LRU cap (`VITA_MAX_CACHE_DISK_BYTES`), keeping `node_modules/vita-mockup-3d` small. `@napi-rs/canvas` is declared as an optional peer dependency and loaded dynamically from `NODE_PATH` in Sandbox.
 

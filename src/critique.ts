@@ -29,7 +29,8 @@ export type CritiqueIssueCode =
   | "STEEP_VIEWING_ANGLE"
   | "SMALL_PROJECTED_SCREEN"
   | "HEADLINE_TOO_LONG"
-  | "TEXT_READING_SPEED_HIGH";
+  | "TEXT_READING_SPEED_HIGH"
+  | "TIGHT_VIETNAMESE_LINE_HEIGHT";
 
 export interface CritiqueIssue {
   code: CritiqueIssueCode;
@@ -252,16 +253,28 @@ function pushUniqueIssue(issues: CritiqueIssue[], seen: Set<string>, issue: Crit
   issues.push(issue);
 }
 
+const VIETNAMESE_DIACRITIC_RE = /[À-ỹĂăĐđĨĩŨũƠơƯưẠ-ỹ]/;
+
 function checkStaticOverlayCopy(overlays: ResolvedOverlay[], issues: CritiqueIssue[], seen: Set<string>): void {
   for (const item of overlays) {
     if (item.kind === "logo" || item.kind === "counter" || item.kind === "donut_chart" || !item.text) continue;
-    const words = item.text.replace(/\*/g, "").trim().split(/\s+/).filter(Boolean);
+    const plain = item.text.replace(/\*/g, "").trim();
+    const words = plain.split(/\s+/).filter(Boolean);
     if (item.kind === "headline" && words.length > 8) {
       pushUniqueIssue(issues, seen, {
         code: "HEADLINE_TOO_LONG", severity: "warning", overlayId: item.id, ...(item.shotId ? { shotId: item.shotId } : {}),
         measuredValue: `${words.length} words`, threshold: "<= 8 words",
         message: `Headline "${item.id}" has ${words.length} words, which hurts ad scannability.`,
         suggestedFix: `Shorten "${item.id}" to 5-8 concise words across at most 2 lines.`,
+      });
+    }
+    const isAllCaps = item.uppercase || (plain.length >= 4 && plain === plain.toUpperCase() && plain !== plain.toLowerCase());
+    if (isAllCaps && VIETNAMESE_DIACRITIC_RE.test(plain) && (plain.includes("\n") || words.length >= 3) && item.lineHeight < 1.12) {
+      pushUniqueIssue(issues, seen, {
+        code: "TIGHT_VIETNAMESE_LINE_HEIGHT", severity: "warning", overlayId: item.id, ...(item.shotId ? { shotId: item.shotId } : {}),
+        measuredValue: `lineHeight=${item.lineHeight.toFixed(2)}`, threshold: ">= 1.12 for uppercase Vietnamese",
+        message: `Uppercase Vietnamese text in "${item.id}" with lineHeight ${item.lineHeight.toFixed(2)} risks vertical diacritic collisions across lines.`,
+        suggestedFix: `Raise lineHeight on "${item.id}" to 1.16-1.22.`,
       });
     }
     const spanSec = Math.max(0.1, item.endSec - item.startSec);

@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdir, rm, stat } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createRequire } from "node:module";
 import {
   analyzeReferenceVideo,
+  buildShotTransitionFilter,
   compareVideos,
   composeSceneBlueprint,
   computeFrameDiffMetrics,
@@ -12,6 +14,7 @@ import {
   critiqueScene,
   deviceMetaSchema,
   diffScenes,
+  getCompactSchemaReference,
   listPacingBlueprints,
   listThemePresets,
   measureOverlayRectsAtTime,
@@ -214,6 +217,66 @@ async function testVisualToolsEndToEnd() {
   }, null, 2));
 }
 
+async function testV231RegressionFixes() {
+  // 1. FFmpeg 7.1 xfade fix: explicit fps=<fps> after every trim, concat, and xfade
+  const transTimeline = normalizeScene({
+    schemaVersion: "2.0",
+    fps: 30,
+    shots: [
+      { id: "s1", kind: "graphic", durationSec: 1.0 },
+      { id: "s2", kind: "graphic", durationSec: 1.0, transitionIn: { type: "cut" } },
+      { id: "s3", kind: "graphic", durationSec: 1.0, transitionIn: { type: "crossfade", durationSec: 0.3 } },
+    ],
+  });
+  const trans = buildShotTransitionFilter(transTimeline, "[0:v]");
+  assert.equal(trans.hasCrossfade, true);
+  for (const part of trans.filterParts.slice(1)) {
+    assert.ok(part.includes(",fps=30,"), `Missing explicit fps=30 in FFmpeg 7.1 filter segment: ${part}`);
+  }
+
+  // 2. Compact schema reference (< 85 lines, documents key v2.3 fields)
+  const fullSchema = getCompactSchemaReference("all");
+  assert.ok(fullSchema.split("\n").length < 85);
+  assert.ok(fullSchema.includes("edgeScrims") && fullSchema.includes("minWidthRatio") && fullSchema.includes("backgroundOrbs"));
+  assert.throws(() => getCompactSchemaReference("invalid_sec"), /Unknown schema section/);
+
+  // 3. Vietnamese uppercase lineHeight default & critique warning
+  const autoUpper = normalizeScene({
+    schemaVersion: "2.0",
+    shots: [{ id: "g1", kind: "graphic", durationSec: 2 }],
+    overlays: [{ id: "u1", kind: "headline", shotId: "g1", text: "Giấc ngủ\ntrong tầm tay", uppercase: true }],
+  });
+  assert.ok(autoUpper.overlays[0].lineHeight >= 1.16, `Expected uppercase default lineHeight >= 1.16, got ${autoUpper.overlays[0].lineHeight}`);
+  const tightCrit = await critiqueScene({
+    scene: {
+      schemaVersion: "2.0",
+      background: { type: "solid", rgb: [12, 16, 26] },
+      shots: [{ id: "g1", kind: "graphic", durationSec: 2 }],
+      overlays: [{ id: "u2", kind: "headline", shotId: "g1", text: "GIẤC NGỦ\nTRONG TẦM TAY", lineHeight: 1.02, colorRgb: [255, 255, 255] }],
+    },
+    safeZone: "none",
+  });
+  assert.ok(tightCrit.issues.some((i) => i.code === "TIGHT_VIETNAMESE_LINE_HEIGHT"));
+
+  // 4. Auto-Critique Guard in CLI render blocks low-contrast error before rendering
+  const badScenePath = path.join(OUT_DIR, "bad-contrast.json");
+  const badOutPath = path.join(OUT_DIR, "should-not-render.mp4");
+  await writeFile(badScenePath, JSON.stringify({
+    schemaVersion: "2.0",
+    background: { type: "solid", rgb: [250, 250, 250] },
+    shots: [{ id: "g1", kind: "graphic", durationSec: 1 }],
+    overlays: [{ id: "bad", kind: "subheadline", slot: "center", shotId: "g1", text: "Invisible", colorRgb: [245, 245, 245] }],
+  }), "utf8");
+  const cliExit = await new Promise((resolve) => {
+    const p = spawn("node", ["dist/cli.js", "render", "--scene", badScenePath, "--out", badOutPath], { stdio: ["ignore", "pipe", "pipe"] });
+    let out = "";
+    p.stdout.on("data", (d) => (out += d.toString()));
+    p.on("close", (code) => resolve({ code, out }));
+  });
+  assert.equal(cliExit.code, 1);
+  assert.ok(cliExit.out.includes('"blockedByCritique": true'));
+}
+
 async function main() {
   await rm(OUT_DIR, { recursive: true, force: true });
   await mkdir(OUT_DIR, { recursive: true });
@@ -221,6 +284,7 @@ async function main() {
   await testOverlayOverridesAndLandscapeScale();
   await testThemeBlueprintMatrix();
   testPixelDiffAndSceneDiff();
+  await testV231RegressionFixes();
   await testVisualToolsEndToEnd();
 }
 

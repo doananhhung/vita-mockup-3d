@@ -7,6 +7,7 @@ import {
   critiqueScene,
   DEFAULT_DEVICE_ID,
   diffScenes,
+  getCompactSchemaReference,
   inspectMedia,
   listDevices,
   listEnvPresets,
@@ -31,6 +32,7 @@ import {
   type AspectRatioId,
   type PacingBlueprintId,
   type SafeZonePresetId,
+  type SchemaSectionId,
   type ThemePresetId,
 } from "./index.js";
 
@@ -79,7 +81,16 @@ async function readAndValidateScene(sceneFile: string): Promise<AnySceneConfig> 
 
 async function handlePreflight(rest: string[]): Promise<void> {
   const report = await preflight(parseFlag(rest, "--device") ?? DEFAULT_DEVICE_ID);
-  console.log(JSON.stringify(report, null, 2));
+  console.log(
+    JSON.stringify(
+      {
+        ...report,
+        nextStep: "Run `vita-mockup-3d schema` for compact JSON fields, `analyze-ref <ref.mp4>` if matching a reference, or `compose` to scaffold a scene.",
+      },
+      null,
+      2,
+    ),
+  );
   if (!report.ok) process.exitCode = 1;
 }
 
@@ -116,6 +127,11 @@ async function handleInspect(rest: string[]): Promise<void> {
   const target = rest[0];
   if (!target) throw new Error("Usage: vita-mockup-3d inspect <media-file>");
   console.log(JSON.stringify(await inspectMedia(target), null, 2));
+}
+
+async function handleSchema(rest: string[]): Promise<void> {
+  const section = (rest.find((arg) => !arg.startsWith("--")) ?? "all") as SchemaSectionId;
+  console.log(getCompactSchemaReference(section));
 }
 
 async function handleGuide(rest: string[]): Promise<void> {
@@ -217,25 +233,63 @@ async function handleContactSheet(rest: string[]): Promise<void> {
     ...(cellWidth !== undefined ? { cellWidth } : {}),
     ...(safeZone ? { safeZone } : {}),
   });
-  console.log(JSON.stringify(sheetResult, null, 2));
+  console.log(
+    JSON.stringify(
+      {
+        ...sheetResult,
+        nextStep: "Inspect this contact sheet visually; use `vita-mockup-3d probe --scene <f> --time <sec> --out probe.png` for 1-frame Full HD coordinate inspection before `render`.",
+      },
+      null,
+      2,
+    ),
+  );
 }
 
 async function handleRender(rest: string[]): Promise<void> {
   const sceneFile = parseFlag(rest, "--scene");
   const outFile = parseFlag(rest, "--out");
   if (!sceneFile || !outFile) {
-    throw new Error("Usage: vita-mockup-3d render --scene <scene.json> --out <output.mp4> [--cache-dir <dir>] [--draft] [--overwrite]");
+    throw new Error("Usage: vita-mockup-3d render --scene <scene.json> --out <output.mp4> [--cache-dir <dir>] [--draft] [--overwrite] [--skip-critique]");
   }
   const scene = await readAndValidateScene(sceneFile);
+  const isDraft = rest.includes("--draft");
+  if (!isDraft && !rest.includes("--skip-critique")) {
+    const critique = await critiqueScene({ scene });
+    if (!critique.ok) {
+      console.log(
+        JSON.stringify(
+          {
+            ok: false,
+            blockedByCritique: true,
+            critique,
+            nextStep: "Fix critique errors above (check suggestedFix), or re-run with --skip-critique to override.",
+          },
+          null,
+          2,
+        ),
+      );
+      process.exitCode = 1;
+      return;
+    }
+  }
   const cacheDir = parseFlag(rest, "--cache-dir");
   const renderResult = await renderVideo({
     scene,
     outputPath: outFile,
     overwrite: rest.includes("--overwrite"),
-    draft: rest.includes("--draft"),
+    draft: isDraft,
     ...(cacheDir ? { cacheDir } : {}),
   });
-  console.log(JSON.stringify(renderResult, null, 2));
+  console.log(
+    JSON.stringify(
+      {
+        ...renderResult,
+        nextStep: "Verify final frames with `probe` or side-by-side `compare <a.mp4> <b.mp4> --out cmp.png --diff-mask` before finalizing.",
+      },
+      null,
+      2,
+    ),
+  );
 }
 
 async function handleAnalyzeRef(rest: string[]): Promise<void> {
@@ -384,6 +438,8 @@ async function main(): Promise<void> {
       return handleDevices();
     case "guide":
       return handleGuide(rest);
+    case "schema":
+      return handleSchema(rest);
     case "inspect":
       return handleInspect(rest);
     case "validate":
@@ -410,7 +466,7 @@ async function main(): Promise<void> {
       return handleBench(rest);
     default:
       console.error(
-        "Commands: preflight | devices | guide [topic] [--json] | compose [--theme ...] [--blueprint ...] [--aspect 9:16|4:5|1:1|16:9] [--out <f>] | inspect <file> | analyze-ref <ref.mp4> [--out <png>] | compare <a.mp4> <b.mp4> --out <png> [--times ...] [--diff-mask] | probe --scene <f> --out <png> [--time N | --shot id] | diff-scene <v1.json> <v2.json> | validate <scene.json> [--critique] | critique <scene.json> | preview --scene <f> --out <png> | contact-sheet --scene <f> --out <png> | render --scene <f> --out <mp4> [--draft] | bench [--v2]",
+        "Commands: preflight | schema [scene|shot|overlay|audio] | devices | guide [topic] [--json] | compose [--theme ...] [--blueprint ...] [--aspect ...] [--out <f>] | inspect <file> | analyze-ref <ref.mp4> [--out <png>] | compare <a.mp4> <b.mp4> --out <png> [--times ...] [--diff-mask] | probe --scene <f> --out <png> [--time N | --shot id] | diff-scene <v1.json> <v2.json> | validate <scene.json> [--critique] | critique <scene.json> | preview --scene <f> --out <png> | contact-sheet --scene <f> --out <png> | render --scene <f> --out <mp4> [--draft] [--skip-critique] | bench [--v2]",
       );
       process.exitCode = 1;
   }

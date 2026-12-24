@@ -23,7 +23,7 @@
 | Vai trò chữ | Cỡ chữ (`fontSizePx`) | Tracking & Leading | Ghi chú tương phản |
 | :--- | :--- | :--- | :--- |
 | Hook 1-2 từ (`Fuel.`, `Nhanh.`) | `160-196` (`weight: 800`) | `-0.04em`, `0.98` | Màu mực sâu `[10, 12, 16]` trên nền sáng sạch |
-| Tiêu đề cảnh (`Every car.`) | `128-152` (`weight: 800`) | `-0.04em`, `0.98-1.02` | Màu nhấn trên nền sáng pastel cần đủ đậm để đạt `>= 4.5:1` (ví dụ xanh lá `[10, 126, 56]`) |
+| Tiêu đề cảnh (`Every car.`) | `128-152` (`weight: 800`) | `-0.04em`, `0.98-1.02` (thường) hoặc `1.16-1.22` (tiếng Việt IN HOA) | Màu nhấn trên nền sáng pastel cần đủ đậm để đạt `>= 4.5:1` (ví dụ xanh lá `[10, 126, 56]`); khi đặt `uppercase: true` trên tiếng Việt nhiều dòng bắt buộc giữ `lineHeight >= 1.16` để dấu kép (`Ắ`, `Ầ`, `Ủ`) không chạm dòng trên |
 | Phụ đề / Giá tiền | `48-74` (`weight: 500-700`) | `-0.02em`, `1.15` | Luôn kiểm tra WCAG `>= 4.5:1` trước khi render |
 | Số thống kê (`counter`) | `220-340` (`weight: 800`) | `-0.04em` | 1-3 ký tự dùng `300-340px`; 5-6 ký tự dùng `210-240px` |
 | Thẻ `callout` & Nút `cta_pill` | `32-38` (card) / `40-46` (CTA) | `-0.01em` | `cta_pill` tự dùng đệm rộng (`padX: 56`, `padY: 30`) |

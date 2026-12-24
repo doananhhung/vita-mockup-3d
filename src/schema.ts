@@ -1176,7 +1176,7 @@ function resolveOverlayStyleDefaults(
     fontFamily: item.fontFamily ?? defaultFont,
     fontSizePx: item.fontSizePx ?? roleDef.fontSizePx,
     fontWeight: item.fontWeight ?? roleDef.fontWeight,
-    lineHeight: item.lineHeight ?? roleDef.lineHeight,
+    lineHeight: item.lineHeight ?? (item.uppercase ? Math.max(roleDef.lineHeight, 1.16) : roleDef.lineHeight),
     letterSpacingEm: item.letterSpacingEm ?? roleDef.letterSpacingEm,
     buttonShape: item.buttonShape ?? preset.ctaShape,
     colorRgb: item.colorRgb ? [item.colorRgb[0], item.colorRgb[1], item.colorRgb[2]] : defaultColor,
