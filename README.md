@@ -65,24 +65,28 @@ Scene files are strict: an unknown key at any depth, or an unknown CLI option, i
 
 ## Output files
 
-`render`, `preview` and `contact-sheet` write to a temporary `.vita-*.tmp.*` file next to the destination, decode it to check size, frame count, frame rate and audio, and only then give it the requested name. An existing file is an error unless you pass `--overwrite` (API: `overwrite: true`). A failed render leaves an existing file untouched. The screen clip is never accepted as the output. Killing the process may leave the temporary file behind. An encoder that makes no progress for two minutes is stopped and the render fails.
+`render`, `preview` and `contact-sheet` write to a temporary `.vita-*.tmp.*` file next to the destination, decode it to check size, frame count, frame rate and audio, and only then give it the requested name. An existing file is an error unless you pass `--overwrite` (API: `overwrite: true`). A failed render leaves an existing file untouched. Killing the process may leave the temporary file behind.
 
-Video width and height must be even.
+Refused even with `--overwrite`: a directory (or a link to one), and the screen clip used as the output, under any name that reaches the same file. A symbolic link to a file is replaced by the new file, and what it pointed to is left alone; a hard link is detached the same way. A file that is read-only or open in another program may refuse to be replaced.
+
+Video output must be `.mp4`, `.mov` or `.mkv`, with an even width and height.
+
+FFmpeg or ffprobe that stops making progress is stopped and the render fails: after two minutes while encoding (longer above 1080p) or decoding, and after one minute for a question to ffprobe.
 
 ## Screen recordings (`screenClip`)
 
 | Field | Default | Meaning |
 | :--- | :--- | :--- |
-| `path` | required | Video or still image. |
-| `fit` | `"contain"` | `contain` shows the whole clip and pads; `cover` fills the screen and crops centrally. The clip is never stretched. Rotation metadata and non-square pixels are applied first. |
+| `path` | required | Video or still image: a file path (`file:` is accepted) or a URL FFmpeg can read. |
+| `fit` | `"contain"` | `contain` shows the whole clip and pads; `cover` fills the screen and crops centrally. Bars of up to 2 px per side are cropped instead. The clip is never stretched. Rotation (video metadata or a photo's EXIF) and non-square pixels are applied first. |
 | `padRgb` | `[0, 0, 0]` | Padding colour for `contain`. |
 | `sourceStartSec` | `0` | First source time used. |
-| `sourceEndSec` | end of clip | Source time at which the range ends (exclusive). |
+| `sourceEndSec` | end of clip | Source time at which the range ends (exclusive). Sound that runs on past the last video frame counts as part of the clip; the last frame is held under it. |
 | `playAtSec` | `0` | Output time at which the range starts; its first frame is shown before that. |
 | `endBehavior` | `"hold"` | When the range ends before the video: `hold` repeats its last frame and warns; `error` fails before rendering. |
 | `keepAudio` | `true` | Use the clip's audio. |
 
-Each output frame at time `t` shows the source frame on screen at `sourceStartSec + (t - playAtSec)`, judged by the recording's own timestamps, so variable-frame-rate recordings keep their timing. Times are seconds from the first video frame. Video, preview and contact sheet use the same mapping.
+Each output frame at time `t` shows the source frame on screen at `sourceStartSec + (t - playAtSec)`, judged by the recording's own timestamps (read by decoding it once), so variable-frame-rate recordings keep their timing. Times are seconds from the first video frame. Video, preview and contact sheet use the same mapping.
 
 Audio follows the same range and offset and is padded with silence, so it never changes the video's length. It is AAC at up to 96 kb/s per channel, mono or stereo (more channels are downmixed to stereo).
 
@@ -93,8 +97,9 @@ Results carry `warnings` (text) and `warningDetails` (`{ code, message }`). Code
 | `CLIP_PADDED` | `contain` added bars; the message gives their size. |
 | `CLIP_CROPPED` | `cover` cut part of the clip; the message says how much. |
 | `CLIP_SOURCE_TRUNCATED` | The range is longer than the video after `playAtSec`. |
-| `CLIP_HELD_LAST_FRAME` | The range ended first; its last frame is repeated. |
+| `CLIP_HELD_LAST_FRAME` | The picture ended first; its last frame is repeated. |
 | `CLIP_VFR` | The recording has a variable frame rate. |
+| `CLIP_COLOR_ASSUMED_BT709` | An HD video (longer side 1280 px or more) has no colour matrix tag and is read as BT.709. |
 | `SCREEN_SMALL` | The screen is too narrow in the frame for its text to be readable. |
 
 ## Programmatic API

@@ -27,7 +27,7 @@ Pass 1 disk cache defaults to `<cwd>/.cache/vita-mockup-3d` (override with `VITA
 - `fit` is `"contain"` by default (whole clip, padded); use `"cover"` to fill the screen by cropping. The clip is never stretched.
 - `sourceStartSec`, `sourceEndSec` choose the part to show; `playAtSec` says when it starts in the video.
 - A range that ends early holds its last frame and warns. Set `"endBehavior": "error"` to fail instead.
-- Read `warningDetails[].code` after every preview and render (`CLIP_PADDED`, `CLIP_CROPPED`, `CLIP_SOURCE_TRUNCATED`, `CLIP_HELD_LAST_FRAME`, `CLIP_VFR`, `SCREEN_SMALL`).
+- Read `warningDetails[].code` after every preview and render (`CLIP_PADDED`, `CLIP_CROPPED`, `CLIP_SOURCE_TRUNCATED`, `CLIP_HELD_LAST_FRAME`, `CLIP_VFR`, `CLIP_COLOR_ASSUMED_BT709`, `SCREEN_SMALL`).
 - Misspelled scene keys are errors, not ignored.
 
 See the README for the full field table.
