@@ -1068,6 +1068,8 @@ export interface ProjectedCheckpoint {
   outputFrameIndex: number;
   timeSec: number;
   yawDeg: number;
+  /** How far the phone is turned away from upright and facing the camera, whichever of the two moves. 0 for a graphic shot. */
+  viewAngleDeg: number;
   effectiveBlurPx: number;
   screenVisible: boolean;
   screenBbox: { x: number; y: number; width: number; height: number };
@@ -1094,6 +1096,23 @@ function scaleBbox(box: { x: number; y: number; w: number; h: number } | undefin
     width: Math.round((box?.w ?? 0) * sx),
     height: Math.round((box?.h ?? 0) * sy),
   };
+}
+
+function viewAngleDeg(pose: ReturnType<typeof computeDeviceFramePose>): number {
+  const [sx, sy, sz] = pose.deviceRotationDeg.map((deg) => Math.sin((deg * Math.PI) / 180)) as [number, number, number];
+  const [cx, cy, cz] = pose.deviceRotationDeg.map((deg) => Math.cos((deg * Math.PI) / 180)) as [number, number, number];
+  // The phone's own axes in the world; the renderer turns it about x, then y, then z.
+  const phone = [
+    [cy * cz, cx * sz + sx * sy * cz, sx * sz - cx * sy * cz],
+    [-cy * sz, cx * cz - sx * sy * sz, sx * cz + cx * sy * sz],
+    [sy, -sx * cy, cx * cy],
+  ];
+  const unit = (v: number[]) => v.map((n) => n / Math.max(1e-9, Math.hypot(...v)));
+  const back = unit(pose.cameraPosition.map((n, i) => n - pose.cameraTarget[i]!));
+  const right = unit([back[2]!, 0, -back[0]!]);
+  const up = [back[1]! * right[2]! - back[2]! * right[1]!, back[2]! * right[0]! - back[0]! * right[2]!, back[0]! * right[1]! - back[1]! * right[0]!];
+  const trace = [right, up, back].reduce((sum, axis, i) => sum + axis.reduce((dot, n, j) => dot + n * phone[i]![j]!, 0), 0);
+  return (Math.acos(Math.max(-1, Math.min(1, (trace - 1) / 2))) * 180) / Math.PI;
 }
 
 function projectSingleCheckpoint(
@@ -1123,7 +1142,7 @@ function projectSingleCheckpoint(
   const fullHeight = Math.round(probeTimeline.resolution.height * scaleY);
   return {
     shotId: shot.id, shotIndex: shot.shotIndex, deviceLayerId: device.id, outputFrameIndex,
-    timeSec: outputFrameIndex / probeTimeline.fps, yawDeg: pose.deviceRotationDeg[1],
+    timeSec: outputFrameIndex / probeTimeline.fps, yawDeg: pose.deviceRotationDeg[1], viewAngleDeg: viewAngleDeg(pose),
     effectiveBlurPx: computeEffectiveDeviceBlurPx(device, localFrame, probeTimeline.fps, fullWidth, fullHeight),
     screenVisible: Boolean(scr?.visible),
     screenBbox: scaleBbox(scr?.screen_bbox, scaleX, scaleY),
@@ -1140,7 +1159,7 @@ function makeGraphicCheckpoint(
   const outputFrameIndex = Math.min(probeTimeline.outputTotalFrames - 1, shot.outputStartFrame + localFrame);
   return {
     shotId: shot.id, shotIndex: shot.shotIndex, outputFrameIndex,
-    timeSec: outputFrameIndex / probeTimeline.fps, yawDeg: 0, effectiveBlurPx: 0, screenVisible: false,
+    timeSec: outputFrameIndex / probeTimeline.fps, yawDeg: 0, viewAngleDeg: 0, effectiveBlurPx: 0, screenVisible: false,
     screenBbox: { x: 0, y: 0, width: 0, height: 0 }, deviceBbox: { x: 0, y: 0, width: 0, height: 0 },
     projectedScreenWidthPx: 0,
   };

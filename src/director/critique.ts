@@ -36,6 +36,7 @@ export type CritiqueIssueCode =
   | "DARK_PHONE_ON_DARK_BG"
   | "LOW_DEVICE_SEPARATION"
   | "STEEP_VIEWING_ANGLE"
+  | "FLAT_CAMERA"
   | "SMALL_PROJECTED_SCREEN"
   | "HEADLINE_TOO_LONG"
   | "TEXT_READING_SPEED_HIGH"
@@ -372,6 +373,29 @@ function checkShotProjectionRules(
   }
 }
 
+/** From here on a phone looks like an object in space; below it, like a flat picture of a phone. */
+const LIVELY_ANGLE_DEG = 15;
+/** An ad with fewer phone shots than this is too short to need a mix of angles. */
+const MIN_SHOTS_FOR_ANGLE_MIX = 3;
+
+/** Flat close-ups are fine one at a time. An ad in which most phone shots are flat is not worth its 3D. */
+function checkCameraVariety(timeline: NormalizedTimeline, checkpoints: ProjectedCheckpoint[], issues: CritiqueIssue[]): void {
+  if (timeline.schemaVersion !== "2.0") return;
+  const steepest = new Map<string, number>();
+  for (const checkpoint of checkpoints) {
+    if (checkpoint.deviceLayerId) steepest.set(checkpoint.shotId, Math.max(steepest.get(checkpoint.shotId) ?? 0, checkpoint.viewAngleDeg));
+  }
+  const flat = [...steepest].filter(([, angle]) => angle < LIVELY_ANGLE_DEG).map(([shotId]) => shotId);
+  if (steepest.size < MIN_SHOTS_FOR_ANGLE_MIX || flat.length * 2 <= steepest.size) return;
+  issues.push({
+    code: "FLAT_CAMERA", severity: "warning",
+    measuredValue: `${flat.length} of ${steepest.size} phone shots stay below ${LIVELY_ANGLE_DEG} deg (${flat.join(", ")})`,
+    threshold: `at least half of the phone shots reach ${LIVELY_ANGLE_DEG} deg`,
+    message: "Most shots show an upright phone from the front, so the ad looks like a flat picture instead of 3D.",
+    suggestedFix: "Take camera moves from a storyboard (compose --blueprint kinetic_launch: reveal, detail, cards, trio), or use the presets low_angle_pitch_reveal and diagonal_macro_glide. Keep focus_zoom for one or two shots.",
+  });
+}
+
 function checkFocusRectOverlap(
   overlay: ResolvedOverlay,
   rect: PixelRect,
@@ -701,6 +725,7 @@ export async function critiqueScene(options: CritiqueSceneOptions): Promise<Crit
       checkPlacementOverlapAndSafeZone(placement, shot, checkpoint, timeline, obstructedZones, safeZone, issues, seen);
     }
   }
+  checkCameraVariety(timeline, checkpoints, issues);
   const probe = createFrameProbe(options, timeline);
   try {
     await checkTextContrast({ timeline, checkpoints, measureAtTime: (t) => measurer.measureAtTime(t), probe, issues });
