@@ -4,6 +4,8 @@ import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { compareVideos, probeSceneFrame, renderContactSheet, renderPreview, renderVideo, validateSceneAny as validateScene, renderBackgroundFrameRgb24 } from "../dist/index.js";
+import { normalizeScene } from "../dist/schema.js";
+import { buildShotTransitionFilter } from "../dist/step3.js";
 import { decodeFrames, ffmpeg, ffprobeJson, freshDir, frontalScene, makeClip, pixel } from "./helpers.mjs";
 
 const dir = freshDir("v2-ports");
@@ -264,5 +266,20 @@ test("a soft gradient is dithered instead of rounded into bands, and flat colour
     for (let y = top; y < top + 8; y++) for (let x = 0; x < 64; x++) sum += gradient[(y * 64 + x) * 3];
     const wanted = 10 + (2 * (top + 3.5)) / 255;
     assert.ok(Math.abs(sum / 512 - wanted) < 0.05, `rows from ${top}: mean ${sum / 512}, wanted ${wanted}`);
+  }
+});
+
+test("shots cross-fade when setpts drops the frame rate, as in FFmpeg 7.1", () => {
+  const graphic = (id, extra) => ({ id, kind: "graphic", durationSec: 1, ...extra });
+  const fade = { transitionIn: { type: "crossfade", durationSec: 0.3 } };
+  const timeline = normalizeScene({ schemaVersion: "2.0", fps: 10, shots: [graphic("a"), graphic("b", fade), graphic("c"), graphic("d", fade)] });
+  const { filterParts, videoOutLabel } = buildShotTransitionFilter(timeline, "[0:v]");
+  const frames = (graph) =>
+    ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=64x64:r=10:d=4", "-filter_complex", graph, "-map", videoOutLabel, "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"]).length / (64 * 64 * 3);
+  const graph = filterParts.join(";");
+  assert.equal(frames(graph), timeline.outputTotalFrames);
+  // Newer FFmpeg keeps the frame rate unless asked to drop it.
+  if (ffmpeg(["-h", "filter=setpts"]).includes("strip_fps")) {
+    assert.equal(frames(graph.replaceAll("setpts=PTS-STARTPTS", "setpts=PTS-STARTPTS:strip_fps=1")), timeline.outputTotalFrames);
   }
 });

@@ -64,8 +64,9 @@ export function buildShotTransitionFilter(
   filterParts.push(`${inputLabel}split=${timeline.shots.length}${splitLabels.join("")}`);
   for (const shot of timeline.shots) {
     const endFrame = shot.startFrame + shot.frameCount;
+    // `fps` comes after `setpts`: FFmpeg 7.1's `setpts` drops the frame rate, and `xfade` refuses an input without one.
     filterParts.push(
-      `[s_in_${shot.shotIndex}]trim=start_frame=${shot.startFrame}:end_frame=${endFrame},fps=${timeline.fps},setpts=PTS-STARTPTS,settb=AVTB[s_seg_${shot.shotIndex}]`,
+      `[s_in_${shot.shotIndex}]trim=start_frame=${shot.startFrame}:end_frame=${endFrame},setpts=PTS-STARTPTS,fps=${timeline.fps},settb=AVTB[s_seg_${shot.shotIndex}]`,
     );
   }
   let currentLabel = "[s_seg_0]";
