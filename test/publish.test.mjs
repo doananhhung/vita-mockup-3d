@@ -249,7 +249,7 @@ test("a link that points nowhere counts as an existing output before anything is
 // FFmpeg exits successfully in each case, so only reading the output back can catch it.
 for (const [kind, breakOutput, name, message] of [
   ["video", "fewer frames", "out.mp4", /decoded frame count is 5, expected 10/],
-  ["video", "other frame rate", "out.mp4", /wrong: frame rate is [0-9.]+, expected 10/],
+  ["video", "other frame rate", "out.mp4", /wrong: .*frame rate is [0-9.]+, expected 10/],
   ["preview", "other size", "out.png", /width is 10, expected 180/],
   ["contact-sheet", "other size", "out.png", /width is 10, expected/],
 ]) {

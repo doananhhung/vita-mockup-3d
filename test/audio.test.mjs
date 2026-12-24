@@ -156,7 +156,8 @@ test("sound after the last video frame is kept when the file stores no duration"
   const source = clipWithTone("live-source.mkv", { videoSec: 2, audioSec: 4, from: 2.5, to: 3.5 });
   const live = file("live.webm");
   writeFileSync(live, ffmpeg(["-i", source, "-c:v", "libvpx", "-c:a", "libopus", "-f", "webm", "pipe:1"]));
-  assert.equal(ffprobeJson(live).format.duration, undefined);
+  // The stream's: some FFmpeg versions still work one out for the file.
+  assert.equal(ffprobeJson(live).streams.find((s) => s.codec_type === "audio").duration, undefined);
   const result = await render("live", { path: live }, 4);
   near(result.toneFrom, 2.5, "tone start");
   near(result.toneTo, 3.5, "tone end");
