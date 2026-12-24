@@ -128,9 +128,10 @@ test('endBehavior "error" fails before anything is rendered or written', async (
 });
 
 test("a variable frame rate recording shows the frame that was on screen", async () => {
+  // Without an edit list: FFmpeg 7.1 writes one that hides the last frame of this clip.
   const times = "setpts='if(eq(N,0),0,if(eq(N,1),0.05,if(eq(N,2),1.2,1.25)))/TB'";
   const clip = counterClip("vfr.mp4", 4, [
-    "-vf", `settb=1/1000,${times}`, "-fps_mode", "passthrough", "-enc_time_base", "1/1000", "-video_track_timescale", "1000",
+    "-vf", `settb=1/1000,${times}`, "-fps_mode", "passthrough", "-enc_time_base", "1/1000", "-video_track_timescale", "1000", "-use_editlist", "0",
   ]);
   const { frames, codes } = await render({ path: clip }, { durationSec: 1.5 });
   assert.deepEqual(frames.map((f) => shown(f)), [0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 3, 3]);
