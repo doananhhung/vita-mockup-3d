@@ -23,6 +23,8 @@ Caches default to `<cwd>/.cache/vita-mockup-3d` (override with `VITA_CACHE_DIR`)
 1. **Clarify 1 round (default):** Use `Ask to clarify` with at most 3-4 focused questions (video goal, visual mood, aspect ratio `9:16` / `4:5` / `1:1` / `16:9`, text/music/voiceover needs), then propose a v2 storyboard and contact sheet before final render.
 2. **Direct build mode:** When the user asks to build directly without questions, pick the closest template from `guide recipes`, adapt copy and brand accents, run `validate --critique`, inspect `contact-sheet`, and render the MP4.
 
+**Facts, in both modes:** template copy in square brackets (`[...]`) is a placeholder; replace all of it. Every number or claim in an ad (percentages, speed, price, "free", ratings) comes from the user or is visible in the recording. If there is none, write a line without one; never invent it.
+
 ## 2. Standard 3-Step Workflow
 
 1. **Preflight & catalog check:** Run `npx vita-mockup-3d preflight` and `npx vita-mockup-3d devices` once per session to verify WASM SIMD, FFmpeg, `@napi-rs/canvas`, lighting/typography presets, and recipes.

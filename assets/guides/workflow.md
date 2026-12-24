@@ -9,6 +9,8 @@
    - Nhu cầu chữ quảng cáo, nhạc nền và giọng đọc.
 2. **Chế độ tự làm thẳng:** Khi người dùng nói rõ "làm luôn đừng hỏi lại" hoặc đã ghi đủ thông tin, chọn ngay một công thức trong `guide recipes`, tự điền đề xuất hợp lý và tiến hành dựng.
 
+**Số liệu và lời khẳng định (cả hai chế độ):** câu chữ trong ngoặc vuông `[...]` ở mọi mẫu là chỗ trống, phải thay hết trước khi render. Mọi con số và lời khẳng định (tỷ lệ, tốc độ, giá, "miễn phí", đánh giá) chỉ được lấy từ người dùng hoặc từ những gì nhìn thấy trong bản quay. Không có thì viết câu không có số, không tự nghĩ ra.
+
 ## Trình Tự Thực Thi Chuẩn
 
 1. Chạy `npx vita-mockup-3d preflight` và `npx vita-mockup-3d inspect <clip.mp4>` một lần đầu phiên để xác nhận thời lượng, VFR và rãnh âm thanh.

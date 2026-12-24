@@ -89,12 +89,12 @@ const THEME_CATALOG: Readonly<Record<ThemePresetId, ThemePresetDefinition>> = {
 const BLUEPRINT_CATALOG: readonly PacingBlueprintSummary[] = [
   { id: "quick_3act", displayName: "Quick 3-Act Ad", targetDurationSec: 8.0, summary: "Graphic hook -> Hero 3D showcase -> Brand endcard." },
   { id: "launch_multi_act", displayName: "Apple Launch Multi-Act", targetDurationSec: 14.0, summary: "Kinetic hook -> Hero sweep -> Macro -> DOF blur -> Trio fan -> Endcard." },
-  { id: "feature_macro_dof", displayName: "Feature Macro + DOF", targetDurationSec: 10.0, summary: "Hero reveal -> Diagonal macro close-up -> DOF metric callout -> Endcard." },
+  { id: "feature_macro_dof", displayName: "Feature Macro + DOF", targetDurationSec: 10.0, summary: "Hero reveal -> Diagonal macro close-up -> DOF fact card -> Endcard." },
   { id: "duo_compare", displayName: "Two-Device Comparison", targetDurationSec: 9.0, summary: "Graphic hook -> Side-by-side 2-device comparison -> Endcard." },
 ] as const;
 
 function buildBlueprintShots(blueprint: PacingBlueprintId, isVertical: boolean): BlueprintShotInput[] {
-  const heroVp = isVertical ? { centerX: 0.5, centerY: 0.60, heightRatio: 0.74 } : { centerX: 0.68, centerY: 0.50, heightRatio: 0.84 };
+  const heroVp = isVertical ? { centerX: 0.5, centerY: 0.60, heightRatio: 0.72 } : { centerX: 0.68, centerY: 0.50, heightRatio: 0.84 };
   const duoLeft = isVertical ? { centerX: 0.30, centerY: 0.64, heightRatio: 0.62 } : { centerX: 0.58, centerY: 0.52, heightRatio: 0.78 };
   const duoRight = isVertical ? { centerX: 0.70, centerY: 0.61, heightRatio: 0.66 } : { centerX: 0.80, centerY: 0.50, heightRatio: 0.82 };
   const dofVp = isVertical ? { centerX: 0.5, centerY: 0.62, heightRatio: 0.68 } : { centerX: 0.5, centerY: 0.52, heightRatio: 0.86 };
@@ -152,26 +152,27 @@ function buildBlueprintOverlays(theme: ThemePresetDefinition, shots: BlueprintSh
   const textSlot = isVertical ? "top_safe" : "left_col";
   const hasShot = (id: string) => shots.some((s) => s.id === id);
   if (hasShot("hook")) {
-    overlays.push({ id: "bp-hook", kind: "headline", slot: "center", shotId: "hook", text: "Mọi thao tác\n*nhanh gấp đôi.*", fontSizePx: 132, fontWeight: 800, colorRgb: [...theme.inkRgb], accentRgb: [...theme.accentRgb], enterAnimation: "word_stagger", exitAnimation: "none" });
+    overlays.push({ id: "bp-hook", kind: "headline", slot: "center", shotId: "hook", text: "[Câu mở đầu:\n*lợi ích chính*]", fontSizePx: 132, fontWeight: 800, colorRgb: [...theme.inkRgb], accentRgb: [...theme.accentRgb], enterAnimation: "word_stagger", exitAnimation: "none" });
   }
   if (hasShot("hero")) {
-    overlays.push({ id: "bp-hero", kind: "headline", slot: textSlot, shotId: "hero", text: "Thiết kế cho\n*trải nghiệm mượt.*", fontSizePx: 104, fontWeight: 800, colorRgb: [...theme.inkRgb], accentRgb: [...theme.accentRgb], enterAnimation: "blur_in", exitAnimation: "none" });
+    overlays.push({ id: "bp-hero", kind: "headline", slot: textSlot, shotId: "hero", text: "[Giới thiệu\n*ứng dụng*]", fontSizePx: 104, fontWeight: 800, colorRgb: [...theme.inkRgb], accentRgb: [...theme.accentRgb], enterAnimation: "blur_in", exitAnimation: "none" });
   }
   if (hasShot("macro")) {
-    overlays.push({ id: "bp-macro", kind: "headline", slot: "bottom_safe", shotId: "macro", text: "Chính xác *từng chạm.*", fontSizePx: 108, fontWeight: 800, colorRgb: [...theme.inkRgb], accentRgb: [...theme.accentRgb], allowScreenOverlap: true, enterAnimation: "blur_in", exitAnimation: "none" });
+    overlays.push({ id: "bp-macro", kind: "headline", slot: "bottom_safe", shotId: "macro", text: "[Thao tác *trong clip*]", fontSizePx: 108, fontWeight: 800, colorRgb: [...theme.inkRgb], accentRgb: [...theme.accentRgb], allowScreenOverlap: true, enterAnimation: "blur_in", exitAnimation: "none" });
   }
   if (hasShot("dof")) {
-    overlays.push({ id: "bp-dof", kind: "counter", slot: "center", shotId: "dof", fontSizePx: 260, fontWeight: 800, colorRgb: [...theme.inkRgb], counter: { from: 0, to: 98, decimals: 0, suffix: "%", unit: "hài lòng", caption: "đo thực tế", locale: "vi-VN", staggerSec: 0.14 }, enterAnimation: "spring_pop", exitAnimation: "none" });
+    // On a card, so that it stays readable over any recording.
+    overlays.push({ id: "bp-dof", kind: "headline", slot: "center", shotId: "dof", text: "[Số liệu thật\n*do bạn cung cấp*]", fontSizePx: 92, fontWeight: 800, colorRgb: [...theme.inkRgb], accentRgb: [...theme.accentRgb], backdrop: { colorRgb: [...theme.scrimRgb], opacity: 0.92, radiusPx: 36, paddingPx: 44 }, allowScreenOverlap: true, enterAnimation: "spring_pop", exitAnimation: "none" });
   }
   if (hasShot("duo")) {
-    overlays.push({ id: "bp-duo", kind: "headline", slot: textSlot, shotId: "duo", text: "Trước và *sau.*", fontSizePx: 112, fontWeight: 800, colorRgb: [...theme.inkRgb], accentRgb: [...theme.accentRgb], enterAnimation: "blur_in", exitAnimation: "none" });
+    overlays.push({ id: "bp-duo", kind: "headline", slot: textSlot, shotId: "duo", text: "[So sánh *hai máy*]", fontSizePx: 112, fontWeight: 800, colorRgb: [...theme.inkRgb], accentRgb: [...theme.accentRgb], enterAnimation: "blur_in", exitAnimation: "none" });
   }
   if (hasShot("trio")) {
-    overlays.push({ id: "bp-trio", kind: "headline", slot: textSlot, shotId: "trio", text: "Mọi màn hình.\n*Một trải nghiệm.*", fontSizePx: 104, fontWeight: 800, colorRgb: [...theme.inkRgb], accentRgb: [...theme.accentRgb], enterAnimation: "blur_in", exitAnimation: "none" });
+    overlays.push({ id: "bp-trio", kind: "headline", slot: textSlot, shotId: "trio", text: "[Các màn hình\n*chính*]", fontSizePx: 104, fontWeight: 800, colorRgb: [...theme.inkRgb], accentRgb: [...theme.accentRgb], enterAnimation: "blur_in", exitAnimation: "none" });
   }
   if (hasShot("endcard")) {
-    overlays.push({ id: "bp-end-title", kind: "headline", slot: "center", shotId: "endcard", text: "Bắt đầu ngay", fontSizePx: 120, fontWeight: 800, colorRgb: [...theme.inkRgb], enterAnimation: "char_blur_in", exitAnimation: "none" });
-    overlays.push({ id: "bp-end-cta", kind: "cta_pill", slot: "center", shotId: "endcard", text: "Tải miễn phí", fontSizePx: 42, fontWeight: 700, buttonShape: "pill", accentRgb: [...theme.ctaFillRgb], colorRgb: [...theme.ctaTextRgb], elevationShadow: true, enterAnimation: "spring_pop", exitAnimation: "none" });
+    overlays.push({ id: "bp-end-title", kind: "headline", slot: "center", shotId: "endcard", text: "[Tên ứng dụng]", fontSizePx: 120, fontWeight: 800, colorRgb: [...theme.inkRgb], enterAnimation: "char_blur_in", exitAnimation: "none" });
+    overlays.push({ id: "bp-end-cta", kind: "cta_pill", slot: "center", shotId: "endcard", text: "[Lời kêu gọi]", fontSizePx: 42, fontWeight: 700, buttonShape: "pill", accentRgb: [...theme.ctaFillRgb], colorRgb: [...theme.ctaTextRgb], elevationShadow: true, enterAnimation: "spring_pop", exitAnimation: "none" });
   }
   return overlays;
 }
@@ -187,6 +188,7 @@ export function listPacingBlueprints(): PacingBlueprintSummary[] {
 /**
  * Composes a valid `schemaVersion: "2.0"` scene from orthogonal `theme` x `blueprint` x `aspectRatio`
  * axes using `v2.2+` first-principles primitives (`viewport`, `graphic`, `backgroundOrbs`, `blurKeyframes`).
+ * All copy is a placeholder in square brackets: a template must not make claims about a product.
  */
 export function composeSceneBlueprint(options: {
   theme: ThemePresetId;
@@ -277,10 +279,6 @@ function buildThreeActRecipe(params: {
   ctaFillRgb: [number, number, number];
   ctaTextRgb: [number, number, number];
   bpm: number;
-  hookHeadline: string;
-  hookSub: string;
-  demoHeadline: string;
-  ctaLabel: string;
 }): SceneConfigV2Input {
   return {
     schemaVersion: "2.0",
@@ -296,10 +294,10 @@ function buildThreeActRecipe(params: {
       { id: "cta", durationSec: 2.2, framing: "top_heavy", motion: { preset: "hero_outro" }, background: structuredClone(params.bgCta) },
     ],
     overlays: [
-      { id: "headline-hook", kind: "headline", slot: "top_safe", shotId: "hook", text: params.hookHeadline, colorRgb: [...params.inkRgb], enterAnimation: "mask_reveal" },
-      { id: "sub-hook", kind: "subheadline", slot: "top_safe", shotId: "hook", text: params.hookSub, colorRgb: [...params.mutedRgb], enterAnimation: "fade_up" },
-      { id: "headline-demo", kind: "headline", slot: "top_safe", shotId: "demo", text: params.demoHeadline, colorRgb: [...params.inkRgb], enterAnimation: "fade_up" },
-      { id: "cta-main", kind: "cta_pill", slot: "bottom_safe", shotId: "cta", text: params.ctaLabel, accentRgb: [...params.ctaFillRgb], colorRgb: [...params.ctaTextRgb], enterAnimation: "scale_pop", exitAnimation: "none" },
+      { id: "headline-hook", kind: "headline", slot: "top_safe", shotId: "hook", text: "[Lợi ích chính\ncủa ứng dụng]", colorRgb: [...params.inkRgb], enterAnimation: "mask_reveal" },
+      { id: "sub-hook", kind: "subheadline", slot: "top_safe", shotId: "hook", text: "[Một câu giải thích lợi ích]", colorRgb: [...params.mutedRgb], enterAnimation: "fade_up" },
+      { id: "headline-demo", kind: "headline", slot: "top_safe", shotId: "demo", text: "[Tính năng thấy\ntrong bản quay]", colorRgb: [...params.inkRgb], enterAnimation: "fade_up" },
+      { id: "cta-main", kind: "cta_pill", slot: "bottom_safe", shotId: "cta", text: "[Lời kêu gọi]", accentRgb: [...params.ctaFillRgb], colorRgb: [...params.ctaTextRgb], enterAnimation: "scale_pop", exitAnimation: "none" },
     ],
   };
 }
@@ -314,8 +312,6 @@ const RECIPE_CATALOG: Readonly<Record<RecipeId, RecipeEntry>> = {
       bgCta: { type: "radial_gradient", innerRgb: [252, 253, 255], outerRgb: [222, 229, 240], centerX: 0.5, centerY: 0.38, radius: 0.85 },
       inkRgb: [15, 23, 42], mutedRgb: [64, 78, 98],
       ctaFillRgb: [15, 23, 42], ctaTextRgb: [248, 250, 252], bpm: 118,
-      hookHeadline: "Gọn gàng hơn\ntrong từng thao tác", hookSub: "Ghi chú và lịch trình cùng một nơi.",
-      demoHeadline: "Tìm lại ý tưởng\nchỉ bằng một chạm", ctaLabel: "Dùng thử miễn phí",
     }),
   },
   tech_dark: {
@@ -327,8 +323,6 @@ const RECIPE_CATALOG: Readonly<Record<RecipeId, RecipeEntry>> = {
       bgCta: { type: "radial_gradient", innerRgb: [64, 88, 130], outerRgb: [14, 19, 30], centerX: 0.5, centerY: 0.38, radius: 0.72 },
       inkRgb: [248, 250, 252], mutedRgb: [196, 208, 226],
       ctaFillRgb: [248, 250, 252], ctaTextRgb: [11, 14, 20], bpm: 120,
-      hookHeadline: "Tự động hóa\nluồng việc phức tạp", hookSub: "Kết nối dữ liệu ngay trên di động.",
-      demoHeadline: "Theo dõi tiến độ\ntheo thời gian thực", ctaLabel: "Khám phá ngay",
     }),
   },
   warm_lifestyle: {
@@ -340,8 +334,6 @@ const RECIPE_CATALOG: Readonly<Record<RecipeId, RecipeEntry>> = {
       bgCta: { type: "radial_gradient", innerRgb: [250, 244, 234], outerRgb: [224, 212, 196], centerX: 0.5, centerY: 0.38, radius: 0.84 },
       inkRgb: [30, 22, 16], mutedRgb: [84, 68, 56],
       ctaFillRgb: [34, 24, 18], ctaTextRgb: [250, 245, 238], bpm: 96,
-      hookHeadline: "Giữ trọn nhịp sống\nnhẹ nhàng mỗi ngày", hookSub: "Đặt bàn và lưu hành trình riêng.",
-      demoHeadline: "Chọn lịch trình\nphù hợp tâm trạng", ctaLabel: "Bắt đầu hành trình",
     }),
   },
   genz_dynamic: {
@@ -353,8 +345,6 @@ const RECIPE_CATALOG: Readonly<Record<RecipeId, RecipeEntry>> = {
       bgCta: { type: "mesh_gradient", topLeftRgb: [28, 68, 118], topRightRgb: [96, 44, 106], bottomLeftRgb: [30, 40, 82], bottomRightRgb: [56, 32, 86] },
       inkRgb: [255, 255, 255], mutedRgb: [216, 226, 244],
       ctaFillRgb: [255, 255, 255], ctaTextRgb: [18, 22, 42], bpm: 124,
-      hookHeadline: "Bắt nhịp xu hướng\nngay trong tầm tay", hookSub: "Chỉnh nhanh, đăng liền không cần chờ.",
-      demoHeadline: "Đổi phong cách\nchỉ sau một chạm", ctaLabel: "Tải ứng dụng ngay",
     }),
   },
   fintech_trust: {
@@ -366,8 +356,6 @@ const RECIPE_CATALOG: Readonly<Record<RecipeId, RecipeEntry>> = {
       bgCta: { type: "radial_gradient", innerRgb: [244, 248, 255], outerRgb: [204, 217, 236], centerX: 0.5, centerY: 0.38, radius: 0.82 },
       inkRgb: [12, 20, 36], mutedRgb: [58, 72, 94],
       ctaFillRgb: [12, 24, 48], ctaTextRgb: [248, 250, 252], bpm: 112,
-      hookHeadline: "Chuyển tiền quốc tế\ntrong ba giây", hookSub: "Phí minh bạch, tỷ giá thực từng phút.",
-      demoHeadline: "Một chạm cho\nmọi hóa đơn", ctaLabel: "Mở tài khoản miễn phí",
     }),
   },
 };
