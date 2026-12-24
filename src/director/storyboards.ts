@@ -111,6 +111,8 @@ function kineticLaunch(look: Look): { shots: Shot[]; overlays: Overlay[] } {
   const at = (distance: number) => besideTitle(look, distance);
   const short = look.portrait && look.aspect > 0.7;
   const square = !look.portrait && look.aspect < 1.3;
+  // A tilted phone needs more width, which a square picture does not have.
+  const aside: Vec3 = [square ? 0.024 : 0, 0, 0];
   const [flipBack, flipInk] = [theme.ctaFillRgb, theme.ctaTextRgb];
   const end = endcard(look);
   const side = (id: string, sign: 1 | -1) => ({
@@ -152,8 +154,8 @@ function kineticLaunch(look: Look): { shots: Shot[]; overlays: Overlay[] } {
         blurKeyframes: [{ timeSec: 0, value: 10 }, { timeSec: 0.3, value: 0 }, { timeSec: 1.15, value: 0 }, { timeSec: 1.5, value: 14 }],
         motion: camera(
           view(0, [-44, 14, 40], 0.36, at(0.36), "linear", [0.05, -0.06, 0]),
-          view(0.55, [-38, 12, 30], 0.33, at(0.33), "ease_out_cubic"),
-          view(1.15, [-34, 10, 25], 0.32, at(0.32), "ease_in_out_sine"),
+          view(0.55, [-38, 12, 30], 0.33, at(0.33), "ease_out_cubic", aside),
+          view(1.15, [-34, 10, 25], 0.32, at(0.32), "ease_in_out_sine", aside),
           view(1.7, [0, -6, 0], 0.385, at(0.385), "ease_in_out_cubic"),
           view(3, [0, 4, 0], 0.375, at(0.375), "ease_in_out_sine"),
         ),

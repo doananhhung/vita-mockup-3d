@@ -95,10 +95,12 @@ const BLUEPRINT_CATALOG: readonly PacingBlueprintSummary[] = [
   { id: "duo_compare", displayName: "Two-Device Comparison", targetDurationSec: 9.0, summary: "Graphic hook -> Side-by-side 2-device comparison -> Endcard." },
 ] as const;
 
-function buildBlueprintShots(blueprint: PacingBlueprintId, isVertical: boolean): BlueprintShotInput[] {
-  const heroVp = isVertical ? { centerX: 0.5, centerY: 0.60, heightRatio: 0.72 } : { centerX: 0.68, centerY: 0.50, heightRatio: 0.84 };
-  const duoLeft = isVertical ? { centerX: 0.30, centerY: 0.64, heightRatio: 0.62 } : { centerX: 0.58, centerY: 0.52, heightRatio: 0.78 };
-  const duoRight = isVertical ? { centerX: 0.70, centerY: 0.61, heightRatio: 0.66 } : { centerX: 0.80, centerY: 0.50, heightRatio: 0.82 };
+function buildBlueprintShots(blueprint: PacingBlueprintId, isVertical: boolean, aspect: number): BlueprintShotInput[] {
+  // In 4:5 a title takes a larger share of the height, so phones stand lower and smaller.
+  const isShort = isVertical && aspect > 0.7;
+  const heroVp = isVertical ? { centerX: 0.5, centerY: isShort ? 0.72 : 0.60, heightRatio: isShort ? 0.64 : 0.72 } : { centerX: 0.68, centerY: 0.50, heightRatio: 0.84 };
+  const duoLeft = isVertical ? { centerX: 0.30, centerY: isShort ? 0.72 : 0.64, heightRatio: isShort ? 0.54 : 0.62 } : { centerX: 0.58, centerY: 0.52, heightRatio: 0.78 };
+  const duoRight = isVertical ? { centerX: 0.70, centerY: isShort ? 0.71 : 0.61, heightRatio: isShort ? 0.57 : 0.66 } : { centerX: 0.80, centerY: 0.50, heightRatio: 0.82 };
   const dofVp = isVertical ? { centerX: 0.5, centerY: 0.62, heightRatio: 0.68 } : { centerX: 0.5, centerY: 0.52, heightRatio: 0.86 };
   if (blueprint === "quick_3act") {
     return [
@@ -132,7 +134,7 @@ function buildBlueprintShots(blueprint: PacingBlueprintId, isVertical: boolean):
     ? [
         { id: "left", zIndex: 0, viewport: { centerX: 0.25, centerY: 0.66, heightRatio: 0.60 }, motion: { preset: "tilt_settle" as const, easing: "ease_out_back" as const, yawStartDeg: 18, yawEndDeg: 10, floatAmplitude: 0.001 } },
         { id: "right", zIndex: 0, viewport: { centerX: 0.75, centerY: 0.66, heightRatio: 0.60 }, motion: { preset: "tilt_settle" as const, easing: "ease_out_back" as const, yawStartDeg: -18, yawEndDeg: -10, floatAmplitude: 0.001 } },
-        { id: "center", zIndex: 1, viewport: { centerX: 0.50, centerY: 0.64, heightRatio: 0.68 }, motion: { preset: "rise_in" as const, easing: "ease_out_back" as const, yawStartDeg: -8, yawEndDeg: 0, floatAmplitude: 0.001 } },
+        { id: "center", zIndex: 1, viewport: { centerX: 0.50, centerY: isShort ? 0.73 : 0.64, heightRatio: isShort ? 0.58 : 0.68 }, motion: { preset: "rise_in" as const, easing: "ease_out_back" as const, yawStartDeg: -8, yawEndDeg: 0, floatAmplitude: 0.001 } },
       ]
     : [
         { id: "left", zIndex: 0, viewport: { centerX: 0.56, centerY: 0.54, heightRatio: 0.74 }, motion: { preset: "tilt_settle" as const, easing: "ease_out_back" as const, yawStartDeg: 18, yawEndDeg: 10, floatAmplitude: 0.001 } },
@@ -244,7 +246,7 @@ export function composeSceneBlueprint(options: {
   if (storyboard) {
     ({ shots, overlays } = buildStoryboard(storyboard.id, { theme, ...resolution, deviceId: options.deviceId }));
   } else {
-    shots = buildBlueprintShots(options.blueprint, isVertical);
+    shots = buildBlueprintShots(options.blueprint, isVertical, resolution.width / resolution.height);
     overlays = buildBlueprintOverlays(theme, shots, isVertical);
   }
   if (options.clip) playThroughShots(shots, options.clip, options.wideClip);
