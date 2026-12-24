@@ -198,38 +198,47 @@ export interface ClipProbe {
 }
 
 interface FrameStamp {
-  pts: number;
+  /** Seconds on the input's own clock. */
+  time: number;
   duration: number;
 }
 
-const stampsSchema = z.array(
-  z.object({
-    pts: z.coerce.number().optional(),
-    best_effort_timestamp: z.coerce.number().optional(),
-    duration: z.coerce.number().optional(),
-    pkt_duration: z.coerce.number().optional(),
-    flags: z.string().optional(),
-  }),
-);
-
 /**
- * Timestamps of every frame FFmpeg will output, in stream time-base ticks. Packets are read without
- * decoding; containers that leave packet timestamps out are decoded instead.
+ * The time of every frame FFmpeg decodes, in the order the screen decoder numbers them. Container
+ * packet lists are not used: a packet that yields no picture would shift every later frame.
  */
-async function readFrameStamps(filePath: string): Promise<FrameStamp[]> {
-  const select = ["-select_streams", "v:0", "-show_entries"];
-  const fromPackets = (await ffprobe([...select, "packet=pts,duration,flags", filePath])) as { packets?: unknown };
-  // "D" marks packets the decoder drops, such as the ones an MP4 edit list cuts off.
-  const packets = stampsSchema.parse(fromPackets.packets ?? []).filter((p) => !p.flags?.includes("D"));
-  if (packets.every((p) => p.pts !== undefined)) {
-    return packets.map((p) => ({ pts: p.pts!, duration: p.duration ?? 0 })).sort((a, b) => a.pts - b.pts);
-  }
-  const entries = "frame=best_effort_timestamp,duration,pkt_duration";
-  const fromFrames = (await ffprobe([...select, entries, filePath])) as { frames?: unknown };
-  return stampsSchema.parse(fromFrames.frames ?? []).map((f) => ({
-    pts: f.best_effort_timestamp ?? f.pts ?? Number.NaN,
-    duration: f.duration ?? f.pkt_duration ?? 0,
-  }));
+async function readFrameStamps({ name, input }: MediaSource): Promise<FrameStamp[]> {
+  const proc = spawn(
+    "ffmpeg",
+    [
+      "-v", "error", "-nostdin", "-noautorotate", "-copyts", "-i", input,
+      "-map", "0:v:0", "-an", "-sn", "-dn",
+      // Tiny frames keep the checksum, which is not used, cheap. Microseconds keep the times exact.
+      "-vf", "settb=AVTB,scale=16:16:flags=neighbor",
+      "-fps_mode", "passthrough", "-enc_time_base", "1:1000000", "-f", "framecrc", "pipe:1",
+    ],
+    { stdio: ["ignore", "pipe", "pipe"] },
+  );
+  let listing = "";
+  let stderr = "";
+  proc.stdout.setEncoding("utf8").on("data", (chunk: string) => (listing += chunk));
+  proc.stderr.on("data", (chunk: Buffer) => (stderr = (stderr + chunk.toString("utf8")).slice(-STDERR_TAIL_CHARS)));
+  const failure = await new Promise<string | null>((resolve) => {
+    proc.on("error", (err) => resolve(err.message));
+    proc.on("close", (code) => resolve(code === 0 ? null : `code ${code}: ${stderr.trim()}`));
+  });
+  if (failure) throw new Error(`screenClip.path: "${name}" cannot be decoded (FFmpeg ${failure})`);
+
+  const tb = /^#tb 0: (\d+)\/(\d+)/m.exec(listing);
+  const tick = tb ? Number(tb[1]) / Number(tb[2]) : Number.NaN;
+  return listing
+    .split("\n")
+    .filter((line) => /^\s*0,/.test(line))
+    .map((line) => {
+      // stream, dts, pts, duration, size, checksum
+      const fields = line.split(",");
+      return { time: Number(fields[2]) * tick, duration: Number(fields[3]) * tick };
+    });
 }
 
 /** Everything the renderer needs to know about a screen recording. */
@@ -241,27 +250,27 @@ export async function probeClip(source: MediaSource): Promise<ClipProbe> {
       `screenClip.path: "${filePath}" has a display rotation of ${info.rotationDeg} degrees; re-encode it at 0, 90, 180 or 270.`,
     );
   }
-  const stamps = await readFrameStamps(source.input);
-  const [num, den] = (video.time_base ?? "").split("/").map(Number);
-  if (!num || !den || stamps.length === 0 || stamps.some((s) => !Number.isFinite(s.pts))) {
-    throw new Error(`screenClip.path: "${filePath}" has no readable frame timestamps; re-encode it to MP4.`);
+  const stamps = await readFrameStamps(source);
+  if (stamps.length === 0 || stamps.some((s) => !Number.isFinite(s.time))) {
+    throw new Error(`screenClip.path: "${filePath}" has no decodable video frames with timestamps.`);
   }
-  const tick = num / den;
-  const firstPts = stamps[0]!.pts;
-  const frameTimesSec = stamps.map((s) => (s.pts - firstPts) * tick);
-  const imageContainer = /(^|,)(image2|\w+_pipe)(,|$)/.test(format?.format_name ?? "");
-  const still = imageContainer && stamps.length === 1;
+  const firstTime = stamps[0]!.time;
+  // Lookups need ascending times; a damaged file may step backwards.
+  let latest = 0;
+  const frameTimesSec = stamps.map((s) => (latest = Math.max(latest, s.time - firstTime)));
+  // One frame and no sound has no time axis, whatever the container.
+  const still = stamps.length === 1 && !audio;
   // The last frame stays up for its own duration; without one, for a typical interval.
   const gaps = frameTimesSec.slice(1).map((time, i) => time - frameTimesSec[i]!).sort((a, b) => a - b);
   const lastDuration =
-    stamps[stamps.length - 1]!.duration * tick ||
+    stamps[stamps.length - 1]!.duration ||
     gaps[gaps.length >> 1] ||
     (info.avgFrameRate > 0 ? 1 / info.avgFrameRate : 0.04);
 
   return {
     info,
     timeline: { frameTimesSec, endSec: frameTimesSec[frameTimesSec.length - 1]! + lastDuration, still },
-    videoStartSec: firstPts * tick - (Number(format?.start_time ?? 0) || 0),
+    videoStartSec: firstTime - (Number(format?.start_time ?? 0) || 0),
     audio:
       audio && Number(audio.sample_rate) > 0
         ? { sampleRate: Number(audio.sample_rate), channels: audio.channels ?? 2 }

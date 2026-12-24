@@ -141,8 +141,10 @@ test("frames cut off by an MP4 edit list are not counted", async () => {
   const trimmed = file("trimmed.mp4");
   // Stream copy keeps the earlier frames for decoding and hides them with an edit list.
   ffmpeg(["-ss", "0.5", "-i", full, "-c", "copy", trimmed]);
-  const { frames } = await render({ path: trimmed });
-  assert.deepEqual(frames.map((f) => shown(f)).slice(0, 4), [5, 6, 7, 8]);
+  // To the last frame: counting the hidden frames would shift or overrun here.
+  const { frames, codes } = await render({ path: trimmed }, { durationSec: 1.5 });
+  assert.deepEqual(frames.map((f) => shown(f)), Array.from({ length: 15 }, (_, i) => 5 + i));
+  assert.ok(!codes.includes("CLIP_HELD_LAST_FRAME"));
 });
 
 test("a still image fills the whole video without a hold warning", async () => {

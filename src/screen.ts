@@ -37,7 +37,8 @@ export async function prepareScreenClip(
   const texture = screenTextureSize(aspect, runtime.maxScreenWidth, source.width);
   const fit = fitClip(source, aspect, texture, clip.fit);
   const plan = planClip({ options: clip, timeline, fit, outputFps: scene.fps, totalFrames });
-  if (!timeline.still && (info.isVfr || isVariableFrameRate(timeline.frameTimesSec))) {
+  // Judged from the frame times alone; the container's nominal rates are guesses for some files.
+  if (!timeline.still && isVariableFrameRate(timeline.frameTimesSec)) {
     plan.warnings.push({
       code: "CLIP_VFR",
       message:
