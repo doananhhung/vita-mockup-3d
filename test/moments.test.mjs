@@ -84,6 +84,70 @@ test("a page that opens in two shots is reported, a settled picture or a shot fr
   assert.deepEqual(await repeated(play("behind", 2.3, 1, behind), play("front", 2.3, 1)), []);
 });
 
+/** The phone from behind, close to the camera. */
+const FROM_BEHIND = { deviceRotationDeg: [6, 168, 5], cameraPosition: [0.004, 0.04, 0.24], cameraTarget: [0.004, 0.04, 0] };
+const FROM_AFAR = { deviceRotationDeg: [2, 0, 0], cameraPosition: [0, 0.036, 0.4], cameraTarget: [0, 0.036, 0] };
+const moving = (...frames) => ({ preset: "keyframes", keyframes: frames.map(([timeSec, view]) => ({ timeSec, ...view })) });
+
+test("an action that plays while the phone shows its back is not seen", async () => {
+  for (const deviceId of ["galaxy-s26-ultra", "iphone-18-pro-max"]) {
+    const turned = { id: "turned", durationSec: 2, motion: moving([0, FROM_BEHIND], [2, FROM_BEHIND]), screenSegment: { path: original } };
+    const { issues, sightings } = await check(await confirmRecordings({ ...withMoments([turned], [TYPING]), deviceId }));
+    assert.equal(sightings[0].readableSec, 0, deviceId);
+    assert.deepEqual(codes(issues), ["MOMENT_HIDDEN"], deviceId);
+  }
+});
+
+test("an action has to be seen once, and may wait for the turn of the phone", async () => {
+  const turning = { id: "turning", durationSec: 3, motion: moving([0, FROM_BEHIND], [0.8, FROM_BEHIND], [1.4, FROM_AFAR], [3, FROM_AFAR]) };
+  const away = { id: "away", durationSec: 1.5, motion: moving([0, FROM_BEHIND], [1.5, FROM_BEHIND]), screenSegment: { path: original } };
+  const result = async (screenSegment) => {
+    const { issues, sightings } = await check(await confirmRecordings({ ...withMoments([away, { ...turning, screenSegment: { path: original, ...screenSegment } }], [TYPING]), deviceId: "iphone-18-pro-max" }));
+    return { found: codes(issues), fix: issues[0]?.suggestedFix, readableSec: sightings[0].readableSec };
+  };
+  const early = await result({ startSec: TYPING.startSec });
+  assert.deepEqual(early.found, ["MOMENT_HIDDEN"]);
+  assert.match(early.fix, /in shot "turning" hold the recording until the turn is over \(playAtSec\)/);
+  const waiting = await result({ startSec: TYPING.startSec, playAtSec: 1.4 });
+  assert.deepEqual(waiting.found, []);
+  assert.ok(waiting.readableSec >= 0.6 * (TYPING.endSec - TYPING.startSec), String(waiting.readableSec));
+});
+
+const still = (yaw) => moving(...[0, 2].map((timeSec) => [timeSec, { deviceRotationDeg: [0, yaw, 0], cameraPosition: [0, 0, 0.45], cameraTarget: [0, 0, 0] }]));
+
+test("each display of a foldable phone counts when it faces the camera", async () => {
+  const wide = { deviceId: "iphone-duo", resolution: { width: 640, height: 360 } };
+  // Open, the outer display is on the back; shut, it is on the front.
+  for (const [value, yaw, seen] of [[1, 0, true], [0, 0, true], [1, 180, false], [0, 180, true]]) {
+    const shot = { id: "fold", durationSec: 2, screenSegment: { path: original }, coverScreenSegment: { path: original }, foldKeyframes: [{ timeSec: 0, value }], motion: still(yaw) };
+    const { issues } = await check(await confirmRecordings(withMoments([shot], [TYPING], wide)));
+    assert.deepEqual(codes(issues), seen ? [] : ["MOMENT_HIDDEN"], `fold ${value}, turned ${yaw}`);
+  }
+});
+
+test("a tap of one frame that no shot plays is reported", async () => {
+  const tap = { ...TYPING, id: "tap", startSec: 2, endSec: 2.1 };
+  const { issues } = await check(await confirmRecordings(withMoments([whole(1)], [tap])));
+  assert.deepEqual(codes(issues), ["MOMENT_NOT_SHOWN"]);
+});
+
+test("a phone in front hides a moment with its back, and a foldable phone only where its body is", async () => {
+  const onLeft = { centerX: 0.25, centerY: 0.5, heightRatio: 0.7 };
+  const beside = { centerX: 0.72, centerY: 0.5, heightRatio: 0.45 };
+  const pair = async (front) => {
+    const devices = [{ id: "behind", zIndex: 0, viewport: onLeft, motion: still(0), screenSegment: { path: original } }, { id: "front", zIndex: 1, ...front }];
+    const scene = withMoments([{ id: "pair", durationSec: 2, devices }], [TYPING], { resolution: { width: 640, height: 360 } });
+    return codes((await check(await confirmRecordings(scene))).issues);
+  };
+  for (const value of [0, 0.5, 1]) {
+    const foldable = { deviceId: "iphone-duo", foldKeyframes: [{ timeSec: 0, value }], motion: still(0) };
+    assert.deepEqual(await pair({ ...foldable, viewport: beside }), [], `beside, fold ${value}`);
+    assert.deepEqual(await pair({ ...foldable, viewport: onLeft }), ["MOMENT_HIDDEN"], `in front, fold ${value}`);
+  }
+  assert.deepEqual(await pair({ viewport: beside, motion: still(180) }), []);
+  assert.deepEqual(await pair({ viewport: onLeft, motion: still(180) }), ["MOMENT_HIDDEN"]);
+});
+
 test("a result outside the close-up is found although it plays", async () => {
   const { issues } = await check(await confirmRecordings(withMoments([zoom(4)])));
   assert.deepEqual(codes(issues), ["MOMENT_HIDDEN"]);

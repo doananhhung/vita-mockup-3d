@@ -45,8 +45,8 @@ export type ScreenLocator = (x: number, y: number) => [u: number, v: number] | n
 export interface FrameView {
   /** From a place on the display to the frame; `null` behind the camera or when the display faces away. */
   toFrame(u: number, v: number): [x: number, y: number] | null;
-  /** Displays of phones drawn later, which cover this one. */
-  inFront: ScreenLocator[];
+  /** Whether a phone drawn later, seen from any side, lies there in the frame. */
+  inFront: Array<(x: number, y: number) => boolean>;
   blurPx: number;
   opacity: number;
 }
@@ -193,7 +193,8 @@ function playedSec(played: Array<{ showing: Showing; frames: number[] }>, moment
   return total;
 }
 
-type Obstacle = "outside the frame" | "turned away or out of the picture" | "blurred" | "faded out" | "behind another phone" | `behind the overlay "${string}"`;
+const TURNED_AWAY = "turned away from the camera";
+type Obstacle = "outside the frame" | typeof TURNED_AWAY | "blurred" | "faded out" | "behind another phone" | `behind the overlay "${string}"`;
 
 /** Why most of the area cannot be seen, or `null` when it can. */
 function findObstacle(area: Rect01, view: FrameView, placements: MeasuredOverlayPlacement[], frame: { width: number; height: number }): Obstacle | null {
@@ -204,9 +205,9 @@ function findObstacle(area: Rect01, view: FrameView, placements: MeasuredOverlay
     for (let col = 0; col < GRID; col++) {
       const at = view.toFrame(area.x + (area.width * (col + 0.5)) / GRID, area.y + (area.height * (row + 0.5)) / GRID);
       let obstacle: Obstacle | undefined;
-      if (!at) obstacle = "turned away or out of the picture";
+      if (!at) obstacle = TURNED_AWAY;
       else if (at[0] < 0 || at[1] < 0 || at[0] > frame.width || at[1] > frame.height) obstacle = "outside the frame";
-      else if (view.inFront.some((locate) => { const uv = locate(...at); return uv !== null && uv[0] >= 0 && uv[0] <= 1 && uv[1] >= 0 && uv[1] <= 1; })) obstacle = "behind another phone";
+      else if (view.inFront.some((covers) => covers(...at))) obstacle = "behind another phone";
       else {
         const covering = placements.find(({ rect }) => at[0] >= rect.x && at[0] <= rect.x + rect.width && at[1] >= rect.y && at[1] <= rect.y + rect.height);
         if (covering) obstacle = `behind the overlay "${covering.overlay.id}"`;
@@ -237,24 +238,24 @@ function areaOnDisplay(clip: LayerClip, rect: MomentConfig["rect"]): { area: Rec
   };
 }
 
-function readableFrames(scene: MomentScene, showing: Showing, frames: number[], moment: MomentConfig): { count: number; obstacle?: { what: string; timeSec: number } } {
-  if (!moment.rect) return { count: frames.length };
+function readableFrames(scene: MomentScene, showing: Showing, frames: number[], moment: MomentConfig): { frames: number[]; obstacle?: { what: string; timeSec: number } } {
+  if (!moment.rect) return { frames };
   const { timeline } = scene;
   const { shot, deviceIndex, display, clip } = showing;
   const { area, share } = areaOnDisplay(clip, moment.rect);
   const timeAt = (frame: number) => (shot.outputStartFrame + frame) / timeline.fps;
-  if (share < MIN_AREA_IN_VIEW) return { count: 0, obstacle: { what: 'cropped by fit "cover"', timeSec: timeAt(frames[0]!) } };
+  if (share < MIN_AREA_IN_VIEW) return { frames: [], obstacle: { what: 'cropped by fit "cover"', timeSec: timeAt(frames[0]!) } };
   const step = Math.max(1, Math.round(VIEW_STEP_SEC * timeline.fps), Math.ceil(frames.length / MAX_VIEWS));
-  let count = 0;
+  const readable: number[] = [];
   let obstacle: { what: string; timeSec: number } | undefined;
   for (let i = 0; i < frames.length; i += step) {
     const group = Math.min(step, frames.length - i);
     const frame = frames[i + (group >> 1)]!;
     const what = findObstacle(area, scene.viewAt(shot, deviceIndex, frame, display), scene.overlaysAt(timeAt(frame)), timeline.resolution);
-    if (what === null) count += group;
+    if (what === null) readable.push(...frames.slice(i, i + group));
     else obstacle ??= { what, timeSec: timeAt(frame) };
   }
-  return { count, ...(obstacle ? { obstacle } : {}) };
+  return { frames: readable, ...(obstacle ? { obstacle } : {}) };
 }
 
 /** What to change so that the recording reaches the moment. */
@@ -368,7 +369,7 @@ export async function checkSceneMoments(scene: MomentScene): Promise<MomentRepor
       const best = (count: (entry: (typeof views)[number]) => number) =>
         [...new Set(views.map(({ showing }) => showing.shot))].reduce((sum, shot) => sum + Math.max(...views.filter((v) => v.showing.shot === shot).map(count)), 0) / fps;
       const shownSec = best(({ frames }) => frames.length);
-      const readableSec = best(({ view }) => view.count);
+      const readableSec = best(({ view }) => view.frames.length);
       sightings.push({
         recording: recording.path, momentId: moment.id, kind: moment.kind, shownSec: Number(shownSec.toFixed(3)), readableSec: Number(readableSec.toFixed(3)),
         shots: played.map(({ showing: { shot, deviceIndex }, frames }) => ({
@@ -397,7 +398,7 @@ export async function checkSceneMoments(scene: MomentScene): Promise<MomentRepor
         const length = endSec - moment.startSec;
         const covered = playedSec(played, { startSec: moment.startSec, endSec }, fps);
         needSec = length;
-        enough = covered >= length * MIN_ACTION_SHARE - 1 / fps;
+        enough = played.length > 0 && covered >= length * MIN_ACTION_SHARE - 1 / fps;
         measured = `${seconds(covered)} of ${seconds(length)} played`;
       }
       if (!enough) {
@@ -409,15 +410,23 @@ export async function checkSceneMoments(scene: MomentScene): Promise<MomentRepor
         });
         continue;
       }
-      const needReadable = moment.kind === "result" ? needSec : shownSec * MIN_ACTION_READABLE_SHARE;
-      if (readableSec >= needReadable - 0.5 / fps) continue;
-      const hidden = views.find(({ view }) => view.obstacle)!;
+      // An action that also plays out of view somewhere is not worse for it: each part has to be seen once.
+      const [seenSec, needSeenSec] = moment.kind === "result" ? [readableSec, needSec] : [
+        playedSec(views.map(({ showing, view }) => ({ showing, frames: view.frames })), { startSec: moment.startSec, endSec: moment.endSec! }, fps),
+        (moment.endSec! - moment.startSec) * MIN_ACTION_READABLE_SHARE,
+      ];
+      const obstructed = views.filter(({ view }) => view.obstacle);
+      if (obstructed.length === 0 || seenSec >= needSeenSec - 0.5 / fps) continue;
+      // The shot that shows the most of it is the one to correct.
+      const hidden = obstructed.reduce((a, b) => (b.view.frames.length >= a.view.frames.length ? b : a));
       const { what, timeSec } = hidden.view.obstacle!;
       issues.push({
         code: "MOMENT_HIDDEN", momentId: moment.id, shotId: hidden.showing.shot.id, timeSec: Number(timeSec.toFixed(2)),
-        measuredValue: `${seconds(readableSec)} in view of ${seconds(shownSec)} on screen`, threshold: `>= ${seconds(needReadable)} in view`,
+        measuredValue: `${seconds(seenSec)} in view of ${seconds(moment.kind === "result" ? shownSec : needSec)}`, threshold: `>= ${seconds(needSeenSec)} in view`,
         message: `${name} plays but cannot be seen for long enough: at ${seconds(timeSec)} it is ${what}.`,
-        suggestedFix: `Look at the frame with probe --time ${timeSec.toFixed(2)}, then move the camera of shot "${hidden.showing.shot.id}" or what lies in front. A close-up made with action keeps its rect clear.`,
+        suggestedFix: what === TURNED_AWAY
+          ? `Let it play while the display faces the camera: in shot "${hidden.showing.shot.id}" hold the recording until the turn is over (playAtSec) and let the next shot continue from where this one stops, or show it in the next shot only.`
+          : `Look at the frame with probe --time ${timeSec.toFixed(2)}, then move the camera of shot "${hidden.showing.shot.id}" or what lies in front. A close-up made with action keeps its rect clear.`,
       });
     }
   }

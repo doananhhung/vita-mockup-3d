@@ -37,6 +37,7 @@
 - Blurred phones and moving backgrounds are drawn up to four times faster, with the same pixels.
 
 ### Fixed
+- `moments` and `render` counted an action as seen while the phone showed its back, and did not see that the back of a phone in front hides one. An action now has to be seen once, also when it plays again out of view.
 - A lamp near a bright metal back no longer burns a white spot into it.
 - Mixed sound (music, voice, effects, clips of several phones or shots) could clip after AAC, also with `normalizeLoudness`, above all with FFmpeg 5.1. A last limiter now sees the peaks between samples and leaves room for AAC.
 - `critique` rejected a caption with a backdrop on a close-up while the camera was still on its way in, and advised to add a backdrop.

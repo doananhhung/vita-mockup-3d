@@ -1168,7 +1168,10 @@ function probePass1(
   const pose = computeDeviceFramePose(device, shot.frameCount, localFrame, probeTimeline.fps, aspect, meta.dimensionsMeters.height, screenDim);
   const handle = session.render_pass1_frame(buildDevicePass1SetupJson(probeTimeline, device, probeRuntime), JSON.stringify(pose));
   try {
-    return { pose, parsed: JSON.parse(handle.meta_json) as ParsedPass1Meta };
+    const parsed = JSON.parse(handle.meta_json) as ParsedPass1Meta;
+    // From behind, a few pixels of the display can show through gaps of the model. Then its picture is mirrored.
+    for (const screen of parsed.screens) screen.visible &&= determinant3(screen.homography_px_to_uv) > 0;
+    return { pose, parsed };
   } finally {
     handle.free();
   }
@@ -1278,6 +1281,10 @@ export async function projectSceneCheckpoints(
 }
 
 /** Row-major 3x3 inverse, or `null` for a display seen exactly from its edge. */
+function determinant3([a, b, c, d, e, f, g, h, i]: number[]): number {
+  return a! * (e! * i! - f! * h!) + b! * (f! * g! - d! * i!) + c! * (d! * h! - e! * g!);
+}
+
 function invert3([a, b, c, d, e, f, g, h, i]: number[]): number[] | null {
   const [A, B, C] = [e! * i! - f! * h!, f! * g! - d! * i!, d! * h! - e! * g!];
   const det = a! * A + b! * B + c! * C;
@@ -1331,6 +1338,27 @@ async function withMomentScene<T>(timeline: NormalizedTimeline, runtimeOverrides
     }
     return screens;
   };
+  const place = (m: number[] | null, u: number, v: number): [number, number] | null => {
+    const w = m ? m[6]! * u + m[7]! * v + m[8]! : 0;
+    if (!m || w <= 1e-5) return null;
+    return [((m[0]! * u + m[1]! * v + m[2]!) / w) * (width / probeW), ((m[3]! * u + m[4]! * v + m[5]!) / w) * (height / probeH)];
+  };
+  /** Whether a phone, seen from any side, lies at a point of the frame. */
+  const bodyAt = (shot: ResolvedShot, deviceIndex: number, localFrame: number): ((x: number, y: number) => boolean) => {
+    const { dimensionsMeters: body, screens: displays } = assets.get(shot.devices[deviceIndex]!.deviceId)!.meta;
+    const main = displays[0];
+    const pieces = screensAt(shot, deviceIndex, localFrame).map(({ screen_id, homography_px_to_uv, u_range }) => {
+      const own = displays[screen_id];
+      // The body reaches beyond a display by the bezel. The back is nearer to the camera when it is seen, so it looks larger.
+      const parallax = determinant3(homography_px_to_uv) > 0 ? 0 : body.depth * 0.3;
+      const rim = (side: "width" | "height", key: "widthMeters" | "heightMeters") => (main && own ? (Math.max(0, body[side] - main[key]) / 2 + parallax) / own[key] : 0);
+      return { locate: screenLocator(homography_px_to_uv), toPixel: invert3(homography_px_to_uv), u_range, rimU: rim("width", "widthMeters"), rimV: rim("height", "heightMeters") };
+    });
+    return (x, y) => pieces.some(({ locate, toPixel, u_range, rimU, rimV }) => {
+      const uv = locate((x * probeW) / width, (y * probeH) / height);
+      return uv !== null && uv[0] >= u_range[0] - rimU && uv[0] <= u_range[1] + rimU && uv[1] >= -rimV && uv[1] <= 1 + rimV && place(toPixel, ...uv) !== null;
+    });
+  };
   try {
     return await use({
       timeline,
@@ -1345,17 +1373,10 @@ async function withMomentScene<T>(timeline: NormalizedTimeline, runtimeOverrides
           .map((screen) => ({ ...screen, toPixel: invert3(screen.homography_px_to_uv) }));
         return {
           toFrame: (u, v) => {
-            const m = pieces.find(({ visible, u_range }) => visible && u >= u_range[0] - 1e-6 && u <= u_range[1] + 1e-6)?.toPixel;
-            const w = m ? m[6]! * u + m[7]! * v + m[8]! : 0;
-            if (!m || w <= 1e-5) return null;
-            return [((m[0]! * u + m[1]! * v + m[2]!) / w) * (width / probeW), ((m[3]! * u + m[4]! * v + m[5]!) / w) * (height / probeH)];
+            const piece = pieces.find(({ visible, u_range }) => visible && u >= u_range[0] - 1e-6 && u <= u_range[1] + 1e-6);
+            return piece ? place(piece.toPixel, u, v) : null;
           },
-          inFront: shot.devices.slice(deviceIndex + 1).flatMap((_, i) =>
-            screensAt(shot, deviceIndex + 1 + i, localFrame).filter((screen) => screen.visible).map((screen) => {
-              const locate = screenLocator(screen.homography_px_to_uv);
-              return (x: number, y: number) => locate((x * probeW) / width, (y * probeH) / height);
-            }),
-          ),
+          inFront: shot.devices.slice(deviceIndex + 1).map((_, i) => bodyAt(shot, deviceIndex + 1 + i, localFrame)),
           blurPx: computeEffectiveDeviceBlurPx(device, localFrame, timeline.fps, width, height),
           opacity: computeEffectiveDeviceOpacity(device, localFrame, timeline.fps),
         };
