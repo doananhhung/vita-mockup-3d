@@ -283,6 +283,8 @@ export function buildAudioFilterGraph(params: {
   if (mixInputs.length === 0) {
     return { inputArgs: [], filterParts: [], mapAudioLabel: null, activeTracks: [], duckingApplied: false };
   }
-  const mapAudioLabel = appendFinalAudioMix(filterParts, mixInputs, Boolean(params.audioConfig?.normalizeLoudness), params.outputDurationSec);
+  // Alone, a click or the hiss of a recording would be raised to the loudness of music.
+  const normalizeLoudness = params.audioConfig?.normalizeLoudness ?? Boolean(params.audioConfig?.bgm ?? params.audioConfig?.voiceover);
+  const mapAudioLabel = appendFinalAudioMix(filterParts, mixInputs, normalizeLoudness, params.outputDurationSec);
   return { inputArgs, filterParts, mapAudioLabel, activeTracks, duckingApplied: willDuck };
 }

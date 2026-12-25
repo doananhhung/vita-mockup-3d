@@ -21,6 +21,7 @@
 - The 9:16 storyboards keep their texts clear of the TikTok, Reels and Shorts buttons.
 
 ### Changed
+- `audio.normalizeLoudness` is on for a mix with music or a voice unless the scene says otherwise, so an ad is as loud as others.
 - The back of the Galaxy S26 Ultra looks like frosted glass. It looked like polished metal, and turned from white to dark grey as the phone turned.
 - A final render refuses template text in square brackets. `--draft` and `--skip-critique` still render it.
 - Recordings are read by their timestamps, so variable frame rates, trims and late sound stay in sync.

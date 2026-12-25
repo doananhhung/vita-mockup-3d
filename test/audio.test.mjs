@@ -1,9 +1,10 @@
 // Clip audio follows the video's source range and offset, and never changes the video's length.
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { renderVideo } from "../dist/index.js";
+import { buildAudioFilterGraph, renderVideo } from "../dist/index.js";
 import { ffmpeg, ffprobeJson, freshDir, frontalScene } from "./helpers.mjs";
 
 const dir = freshDir("audio");
@@ -202,4 +203,32 @@ test("the finished file keeps its peaks under -1 dBTP", async () => {
     const peakDb = 20 * Math.log10(levels.reduce((max, v) => Math.max(max, Math.abs(v)), 0));
     assert.ok(peakDb < -1 && peakDb > -20, `${name}: ${peakDb.toFixed(2)} dBTP`);
   }
+});
+
+test("quiet music is raised to the loudness of other ads, effects alone and silence are left as they are", async () => {
+  const sound = (name, source) => {
+    ffmpeg(["-f", "lavfi", "-i", source, "-t", "6", file(name)]);
+    return file(name);
+  };
+  const quiet = sound("quiet.wav", `sine=f=440:r=${RATE},volume=-20dB`);
+  const click = sound("click.wav", `sine=f=900:r=${RATE}:d=0.1,volume=-12dB`);
+  const silence = sound("silence.wav", `anullsrc=r=${RATE}:cl=stereo`);
+  const loudness = async (name, audio) => {
+    const outputPath = file(`${name}.mp4`);
+    await renderVideo({
+      scene: { schemaVersion: "2.0", resolution: { width: 180, height: 320 }, fps: 10, shots: [{ id: "a", kind: "graphic", durationSec: 6 }], audio },
+      outputPath, cacheDir: file("cache"),
+    });
+    const { stderr } = spawnSync("ffmpeg", ["-nostats", "-i", outputPath, "-af", "ebur128", "-f", "null", "-"], { encoding: "utf8" });
+    return Number(stderr.split("Summary:")[1].match(/I: +(\S+) LUFS/)[1]);
+  };
+  const raised = await loudness("quiet-music", { bgm: { path: quiet } });
+  assert.ok(Math.abs(raised + 14) < 1.5, `${raised} LUFS`);
+  assert.ok(await loudness("kept-music", { bgm: { path: quiet }, normalizeLoudness: false }) < -30);
+  assert.ok(await loudness("click-only", { sfx: [{ path: click, startSec: 2 }] }) < -25);
+  assert.ok(await loudness("silent-music", { bgm: { path: silence } }) <= -70);
+  const filters = (audioConfig) => buildAudioFilterGraph({ outputDurationSec: 6, baseInputIndex: 0, audioConfig }).filterParts.join();
+  const track = { startSec: 0, volumeDb: 0, fadeInSec: 0, fadeOutSec: 0 };
+  assert.match(filters({ voiceover: { path: quiet, ...track } }), /loudnorm/);
+  assert.doesNotMatch(filters({ sfx: [{ path: click, ...track }] }), /loudnorm/);
 });

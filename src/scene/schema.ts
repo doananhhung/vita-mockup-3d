@@ -393,7 +393,8 @@ export const audioV2Schema = strictV2({
     })
     .optional(),
   sfx: z.array(sfxTrackSchema).max(32).optional(),
-  normalizeLoudness: z.boolean().default(false),
+  /** Left out, the mix is normalized when it has music or a voice. */
+  normalizeLoudness: z.boolean().optional(),
 });
 
 export type AudioConfigV2 = z.infer<typeof audioV2Schema>;

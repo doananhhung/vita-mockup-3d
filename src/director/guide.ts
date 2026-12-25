@@ -495,7 +495,7 @@ const SCHEMA_SECTIONS: Readonly<Record<Exclude<SchemaSectionId, "all">, string>>
     '- voiceover?: { path, startSec?, volumeDb?: -60..12, fadeInSec?, fadeOutSec? }',
     '- ducking?: { enabled?, thresholdDb?: -60..-6, ratio?: 1.5..20, attackMs?: 5..500, releaseMs?: 50..2000 }',
     '- sfx?: [{ path, startSec: 0..60, volumeDb?: -60..12, fadeInSec?, fadeOutSec? }] (max 32)',
-    '- normalizeLoudness?: boolean (default false)',
+    '- normalizeLoudness?: boolean (brings the mix to -14 LUFS, as loud as other ads; default true with music or a voiceover, false keeps your levels)',
   ].join("\n"),
 };
 

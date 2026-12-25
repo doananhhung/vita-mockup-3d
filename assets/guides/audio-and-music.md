@@ -22,7 +22,7 @@ Khi cả `audio.bgm` và `audio.voiceover` đều hoạt động và `ducking.en
 
 - Ngưỡng khuyên dùng: `thresholdDb: -26`, `ratio: 6`, `attackMs: 25`, `releaseMs: 260`.
 - Hệ thống tự đệm im lặng `apad` cho toàn bộ rãnh nên nhạc ngắn (`loop: false`) hoặc tiếng clip ngắn không bao giờ làm cắt cụt khung hình video.
-- Đặt `normalizeLoudness: true` khi cần chuẩn đầu ra `-14 LUFS` cho nền tảng xã hội.
+- Video có nhạc hoặc giọng đọc được tự chỉnh về `-14 LUFS`, mức của nền tảng xã hội. Đặt `normalizeLoudness: false` để giữ mức âm lượng bạn chọn.
 
 ## Công Thức Viết Prompt Cho Công Cụ `Generate music`
 
