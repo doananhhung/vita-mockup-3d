@@ -109,22 +109,21 @@ test("the compact schema reference names only fields, values and ranges the sche
   const values = new Set();
   const ranges = new Set();
   const walk = (schema, key) => {
-    const def = schema._def;
-    if (def.shape) {
+    const { def } = schema;
+    if (def.type === "object") {
       for (const [name, child] of Object.entries(schema.shape)) {
         keys.add(name);
         walk(child, name);
       }
-    } else if (def.typeName === "ZodEnum") {
-      for (const value of def.values) values.add(value);
-    } else if (def.options) {
+    } else if (def.type === "enum") {
+      for (const value of schema.options) values.add(value);
+    } else if (def.type === "union") {
       for (const option of def.options) walk(option, key);
-    } else if (def.typeName === "ZodLiteral") values.add(def.value);
-    else if (def.typeName === "ZodNumber") {
-      const limit = (kind) => def.checks.find((check) => check.kind === kind)?.value;
-      ranges.add(`${key} ${limit("min")}..${limit("max")}`);
-    } else {
-      const inner = def.innerType ?? def.schema ?? def.type;
+    } else if (def.type === "literal") {
+      for (const value of def.values) values.add(value);
+    } else if (def.type === "number") ranges.add(`${key} ${schema.minValue}..${schema.maxValue}`);
+    else {
+      const inner = def.innerType ?? def.element;
       if (inner) walk(inner, key);
     }
   };
@@ -148,4 +147,22 @@ test("the compact schema reference names only fields, values and ranges the sche
   for (const [, key, min, max] of reference.matchAll(/(\w+)\??: (-?[\d.]+)\.\.(-?[\d.]+)/g)) {
     assert.ok(ranges.has(`${key} ${Number(min)}..${Number(max)}`), `${key} is not ${min}..${max}`);
   }
+});
+
+test("an oversized list is refused at once, with one short error", () => {
+  const junk = Array(200_000).fill(0);
+  const shot = { id: "a", durationSec: 1 };
+  const scenes = {
+    shots: { schemaVersion: "2.0", shots: junk },
+    "shots[0].motion.keyframes": { schemaVersion: "2.0", shots: [{ ...shot, motion: { preset: "rise_in", keyframes: junk } }] },
+    "shots[0].devices[0].motion.keyframes": { schemaVersion: "2.0", shots: [{ ...shot, devices: [{ id: "d", motion: { preset: "rise_in", keyframes: junk } }] }] },
+    "motion.keyframes": { ...base(), motion: { keyframes: junk } },
+  };
+  for (const [where, scene] of Object.entries(scenes)) {
+    assert.throws(() => validateSceneAny(scene), (err) => err instanceof Error && err.issues.length === 1 && err.message.includes(`${where}: `), where);
+  }
+});
+
+test("a missing field is called required", () => {
+  assert.throws(() => validateSceneAny({ schemaVersion: "2.0", shots: [{ id: "a" }] }), /shots\[0\]\.durationSec: Required$/);
 });

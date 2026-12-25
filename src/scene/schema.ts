@@ -14,18 +14,17 @@ import { assertActionAllowed } from "../director/action.js";
 /** Every place in a scene where `key` is valid, for keys written at the wrong level. */
 function placesOfKey(version: 1 | 2, key: string): string[] {
   const places: string[] = [];
-  const walk = (schema: z.ZodTypeAny, prefix: string): void => {
+  const walk = (schema: unknown, prefix: string): void => {
     if (schema instanceof z.ZodObject) {
-      for (const [name, child] of Object.entries(schema.shape as z.ZodRawShape)) {
+      for (const [name, child] of Object.entries(schema.shape)) {
         if (name === key && prefix) places.push(prefix + name);
         walk(child, `${prefix}${name}.`);
       }
-    } else if (schema instanceof z.ZodOptional) walk(schema.unwrap() as z.ZodTypeAny, prefix);
-    else if (schema instanceof z.ZodDefault) walk(schema.removeDefault() as z.ZodTypeAny, prefix);
-    else if (schema instanceof z.ZodEffects) walk(schema.innerType() as z.ZodTypeAny, prefix);
-    else if (schema instanceof z.ZodArray) walk(schema.element as z.ZodTypeAny, `${prefix.slice(0, -1)}[].`);
+    } else if (schema instanceof z.ZodOptional) walk(schema.unwrap(), prefix);
+    else if (schema instanceof z.ZodDefault || schema instanceof z.ZodPrefault) walk(schema.unwrap(), prefix);
+    else if (schema instanceof z.ZodArray) walk(schema.element, `${prefix.slice(0, -1)}[].`);
     else if (schema instanceof z.ZodDiscriminatedUnion)
-      for (const option of schema.options as z.ZodTypeAny[]) walk(option, prefix);
+      for (const option of schema.options) walk(option, prefix);
   };
   walk(version === 2 ? sceneConfigV2Schema : sceneConfigSchema, "");
   return [...new Set(places)];
@@ -34,16 +33,12 @@ function placesOfKey(version: 1 | 2, key: string): string[] {
 /** `z.object` that rejects unknown keys and suggests the closest valid one. */
 function strictObject<T extends z.ZodRawShape>(shape: T, version: 1 | 2 = 1) {
   const keys = Object.keys(shape);
-  return z
-    .object(shape, {
-      errorMap: (issue, context) => ({
-        message:
-          issue.code === z.ZodIssueCode.unrecognized_keys
-            ? issue.keys.map((key) => describeUnknownName("key", key, keys, placesOfKey(version, key))).join(" ")
-            : context.defaultError,
-      }),
-    })
-    .strict();
+  return z.strictObject(shape, {
+    error: (issue) =>
+      issue.code === "unrecognized_keys"
+        ? issue.keys.map((key) => describeUnknownName("key", key, keys, placesOfKey(version, key))).join(" ")
+        : undefined,
+  });
 }
 
 /** `strictObject` for version 2.0 scenes, whose "belongs at" hints name version 2.0 places. */
@@ -338,27 +333,27 @@ export const overlaySchema = strictV2({
   .superRefine((item, ctx) => {
     if (item.kind === "logo") {
       if (!item.imagePath || item.imagePath.trim() === "") {
-        ctx.addIssue({ code: z.ZodIssueCode.custom, message: `Overlay "${item.id}" (logo) requires non-empty imagePath`, path: ["imagePath"] });
+        ctx.addIssue({ code: "custom", message: `Overlay "${item.id}" (logo) requires non-empty imagePath`, path: ["imagePath"] });
       }
     } else if (item.kind === "counter") {
       if (!item.counter) {
-        ctx.addIssue({ code: z.ZodIssueCode.custom, message: `Overlay "${item.id}" (counter) requires counter config`, path: ["counter"] });
+        ctx.addIssue({ code: "custom", message: `Overlay "${item.id}" (counter) requires counter config`, path: ["counter"] });
       }
     } else if (item.kind === "donut_chart") {
       if (!item.donut) {
-        ctx.addIssue({ code: z.ZodIssueCode.custom, message: `Overlay "${item.id}" (donut_chart) requires donut config`, path: ["donut"] });
+        ctx.addIssue({ code: "custom", message: `Overlay "${item.id}" (donut_chart) requires donut config`, path: ["donut"] });
       }
     } else if (item.kind === "callout") {
       const hasText = Boolean(item.text && item.text.trim() !== "");
       const hasImg = Boolean(item.imagePath && item.imagePath.trim() !== "");
       if (!hasText && !hasImg) {
-        ctx.addIssue({ code: z.ZodIssueCode.custom, message: `Overlay "${item.id}" (callout) requires text or imagePath`, path: ["text"] });
+        ctx.addIssue({ code: "custom", message: `Overlay "${item.id}" (callout) requires text or imagePath`, path: ["text"] });
       }
     } else if (!item.text || item.text.trim() === "") {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, message: `Overlay "${item.id}" (${item.kind}) requires non-empty text`, path: ["text"] });
+      ctx.addIssue({ code: "custom", message: `Overlay "${item.id}" (${item.kind}) requires non-empty text`, path: ["text"] });
     }
     if (item.startSec !== undefined && item.endSec !== undefined && item.endSec <= item.startSec) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, message: `Overlay "${item.id}" endSec must be strictly greater than startSec`, path: ["endSec"] });
+      ctx.addIssue({ code: "custom", message: `Overlay "${item.id}" endSec must be strictly greater than startSec`, path: ["endSec"] });
     }
   });
 
@@ -548,6 +543,9 @@ export const motionArchetypeSchema = z.enum([
   "keyframes",
 ]);
 
+/** 60 seconds at 60 fps. More keyframes than frames cannot be shown, and a list without a limit can use up the memory. */
+const MAX_SCENE_FRAMES = 3600;
+
 export const motionKeyframeSchema = strictObject({
   /** Timestamp in seconds from the start of the video. */
   timeSec: z.number().min(0),
@@ -577,7 +575,7 @@ export const sceneConfigSchema = strictObject({
   resolution: strictObject({
     width: z.number().int().min(64).max(3840),
     height: z.number().int().min(64).max(3840),
-  }).default({ width: 1080, height: 1920 }),
+  }).prefault({ width: 1080, height: 1920 }),
   fps: z.number().int().min(1).max(60).default(30),
   durationSec: z.number().positive().max(60),
   motion: strictObject({
@@ -591,7 +589,7 @@ export const sceneConfigSchema = strictObject({
     cameraDistance: z.number().positive().default(0.42),
     cameraFovDeg: z.number().min(15).max(80).default(34),
     /** Multi-beat timeline keyframes (used when `archetype === "keyframes"` or >= 2 points provided). */
-    keyframes: z.array(motionKeyframeSchema).optional(),
+    keyframes: z.array(motionKeyframeSchema).max(MAX_SCENE_FRAMES).optional(),
   }),
   lighting: strictObject({
     envPreset: z.string().min(1).default("studio"),
@@ -601,7 +599,7 @@ export const sceneConfigSchema = strictObject({
     toneMapping: z.enum(["aces", "neutral", "linear"]).default("aces"),
     /** Finite-distance soft spotlight pool intensity (default: 0.32 for `studio`, 0.10 for `studio_bright`). */
     spotIntensity: z.number().min(0).max(5).optional(),
-  }).default({
+  }).prefault({
     envPreset: "studio",
     envIntensity: 1.0,
     envRotationDeg: 0,
@@ -612,12 +610,12 @@ export const sceneConfigSchema = strictObject({
     mode: z.enum(["floating", "floor", "none"]).default("floating"),
     opacity: z.number().min(0).max(1).default(0.52),
     offsetY: z.number().finite().optional(),
-  }).default({
+  }).prefault({
     mode: "floating",
     opacity: 0.52,
   }),
   glassReflectionIntensity: z.number().min(0).max(1).optional(),
-  background: backgroundSchema.default({
+  background: backgroundSchema.prefault({
     type: "linear_gradient",
     topRgb: [244, 246, 250],
     bottomRgb: [222, 228, 238],
@@ -639,7 +637,7 @@ export const sceneConfigSchema = strictObject({
     .superRefine((clip, context) => {
       if (clip.sourceEndSec !== undefined && clip.sourceEndSec <= clip.sourceStartSec) {
         context.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: "custom",
           path: ["sourceEndSec"],
           message: `sourceEndSec (${clip.sourceEndSec}) must be greater than sourceStartSec (${clip.sourceStartSec}).`,
         });
@@ -651,7 +649,7 @@ export const sceneConfigSchema = strictObject({
 export type SceneConfig = z.infer<typeof sceneConfigSchema>;
 export type SceneConfigInput = z.input<typeof sceneConfigSchema>;
 
-const shadowV2Schema = strictV2(sceneConfigSchema.shape.shadow.removeDefault().shape);
+const shadowV2Schema = strictV2(sceneConfigSchema.shape.shadow.unwrap().shape);
 
 export const lightingV2Schema = strictV2({
   preset: lightingPresetIdSchema.optional(),
@@ -676,7 +674,7 @@ export const shotMotionV2Schema = strictV2({
   floatAmplitude: z.number().finite().default(0.003),
   cameraDistance: z.number().positive().default(0.42),
   cameraFovDeg: z.number().min(15).max(80).default(34),
-  keyframes: z.array(motionKeyframeV2Schema).optional(),
+  keyframes: z.array(motionKeyframeV2Schema).max(MAX_SCENE_FRAMES).optional(),
 });
 
 export const deviceLayerSchema = strictV2({
@@ -685,7 +683,7 @@ export const deviceLayerSchema = strictV2({
   zIndex: z.number().finite().default(0),
   framing: framingPresetSchema.default("center"),
   viewport: viewportPlacementSchema.optional(),
-  motion: shotMotionV2Schema.default({
+  motion: shotMotionV2Schema.prefault({
     preset: "rise_in",
     easing: "ease_in_out_cubic",
     floatAmplitude: 0.003,
@@ -734,7 +732,7 @@ export const shotSchema = strictV2({
     foldKeyframes: z.array(foldKeyframeSchema).min(1).max(32).optional(),
     /** The recording on the outer display of a foldable phone. Default: the same as `screenSegment`. */
     coverScreenSegment: screenSegmentSchema.optional(),
-    motion: shotMotionV2Schema.default({
+    motion: shotMotionV2Schema.prefault({
       preset: "rise_in",
       easing: "ease_in_out_cubic",
       floatAmplitude: 0.003,
@@ -754,13 +752,13 @@ export const shotSchema = strictV2({
   })
   .superRefine((shot, ctx) => {
     if (shot.kind === "graphic" && shot.devices && shot.devices.length > 0) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, message: `Graphic shot "${shot.id}" cannot declare devices[]`, path: ["devices"] });
+      ctx.addIssue({ code: "custom", message: `Graphic shot "${shot.id}" cannot declare devices[]`, path: ["devices"] });
     }
     if (shot.devices) {
       const seen = new Set<string>();
       for (const dev of shot.devices) {
         if (seen.has(dev.id)) {
-          ctx.addIssue({ code: z.ZodIssueCode.custom, message: `Duplicate device id "${dev.id}" in shot "${shot.id}"`, path: ["devices"] });
+          ctx.addIssue({ code: "custom", message: `Duplicate device id "${dev.id}" in shot "${shot.id}"`, path: ["devices"] });
         }
         seen.add(dev.id);
       }
@@ -778,12 +776,12 @@ export const sceneConfigV2Schema = strictV2({
         width: z.number().int().min(64).max(3840),
         height: z.number().int().min(64).max(3840),
       })
-      .default({ width: 1080, height: 1920 }),
+      .prefault({ width: 1080, height: 1920 }),
     fps: z.number().int().min(1).max(60).default(30),
-    lighting: lightingV2Schema.default({ preset: "studio_dark" }),
-    shadow: shadowV2Schema.default({ mode: "floating", opacity: 0.52 }),
+    lighting: lightingV2Schema.prefault({ preset: "studio_dark" }),
+    shadow: shadowV2Schema.prefault({ mode: "floating", opacity: 0.52 }),
     glassReflectionIntensity: z.number().min(0).max(1).optional(),
-    background: backgroundV2Schema.default({
+    background: backgroundV2Schema.prefault({
       type: "linear_gradient",
       topRgb: [10, 14, 24],
       bottomRgb: [26, 34, 52],
@@ -808,7 +806,7 @@ export const sceneConfigV2Schema = strictV2({
       try {
         assertActionAllowed(shot, scene.screenClip !== undefined);
       } catch (error) {
-        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["shots", index], message: (error as Error).message });
+        ctx.addIssue({ code: "custom", path: ["shots", index], message: (error as Error).message });
       }
     });
   });
@@ -1013,18 +1011,18 @@ export const deviceMetaSchema = z.object({
 
 export type DeviceMeta = z.infer<typeof deviceMetaSchema>;
 
-/** A `ZodError` whose message names each field in plain words. */
-export class SceneValidationError extends z.ZodError {
-  override get message(): string {
-    const lines = this.issues.map((issue) => `  ${formatPath(issue.path)}: ${issue.message}`);
-    return `Invalid scene:\n${lines.join("\n")}`;
+/** A scene that does not fit the schema. The message names each field in plain words. */
+export class SceneValidationError extends Error {
+  constructor(readonly issues: readonly z.core.$ZodIssue[]) {
+    super(`Invalid scene:\n${issues.map((issue) => `  ${formatPath(issue.path)}: ${issue.message}`).join("\n")}`);
+    this.name = "SceneValidationError";
   }
 }
 
-function formatPath(segments: Array<string | number>): string {
+function formatPath(segments: readonly PropertyKey[]): string {
   const path = segments.reduce<string>(
     (text, segment) =>
-      typeof segment === "number" ? `${text}[${segment}]` : text ? `${text}.${segment}` : segment,
+      typeof segment === "number" ? `${text}[${segment}]` : text ? `${text}.${String(segment)}` : String(segment),
     "",
   );
   return path || "scene";
@@ -1039,9 +1037,10 @@ function parseScene<T extends z.ZodTypeAny>(schema: T, input: unknown): z.output
   if (result.success) return result.data;
   const issues = result.error.issues.map((issue) => {
     let value: unknown = input;
-    for (const segment of issue.path) value = (value as Record<string | number, unknown> | undefined)?.[segment];
+    for (const segment of issue.path) value = (value as Record<PropertyKey, unknown> | undefined)?.[segment];
+    if (value === undefined && issue.code !== "custom") return { ...issue, message: "Required" };
     // Range errors do not say what was given; add it.
-    const ranged = issue.code === z.ZodIssueCode.too_small || issue.code === z.ZodIssueCode.too_big;
+    const ranged = issue.code === "too_small" || issue.code === "too_big";
     return ranged && typeof value !== "object"
       ? { ...issue, message: `${issue.message} (got ${JSON.stringify(value)})` }
       : issue;

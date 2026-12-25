@@ -21,6 +21,7 @@
 - Source files are grouped into `src/scene`, `src/media`, `src/render` and `src/director`; benchmark files are in `bench/` and reports in `docs/`. The public API is unchanged.
 
 ### Fixed
+- A scene with a huge list of invalid items could use up the memory (zod GHSA-mrhx-c7xc-m3w5). zod is now version 4, and `motion.keyframes` holds at most 3600 entries.
 - A caption card stood empty until its first word arrived.
 - Cross-fades failed on FFmpeg 7.1.
 - The last frame of a recording was lost when the file gave it less than a millisecond.
