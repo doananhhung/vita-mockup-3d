@@ -380,6 +380,17 @@ function writeSolidRgb24(out: Uint8Array, rgb: [number, number, number]): void {
   }
 }
 
+// 4x4 Bayer ordered dither matrix normalized to [-0.46875, +0.46875] to suppress
+// 8-bit dark-gradient banding in H.264 yuv420p without altering solid fills.
+const BAYER_4X4 = (() => {
+  const raw = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+  const out = new Float32Array(16);
+  for (let i = 0; i < 16; i++) {
+    out[i] = ((raw[i]! + 0.5) / 16 - 0.5) * 0.95;
+  }
+  return out;
+})();
+
 function writeLinearGradientRgb24(
   out: Uint8Array,
   width: number,
@@ -390,15 +401,17 @@ function writeLinearGradientRgb24(
   const denom = Math.max(1, height - 1);
   for (let y = 0; y < height; y++) {
     const t = y / denom;
-    const r = clampByte(topRgb[0] + (bottomRgb[0] - topRgb[0]) * t);
-    const g = clampByte(topRgb[1] + (bottomRgb[1] - topRgb[1]) * t);
-    const b = clampByte(topRgb[2] + (bottomRgb[2] - topRgb[2]) * t);
+    const baseR = topRgb[0] + (bottomRgb[0] - topRgb[0]) * t;
+    const baseG = topRgb[1] + (bottomRgb[1] - topRgb[1]) * t;
+    const baseB = topRgb[2] + (bottomRgb[2] - topRgb[2]) * t;
+    const bayerRow = (y & 3) << 2;
     const rowOff = y * width * 3;
     for (let x = 0; x < width; x++) {
+      const dither = BAYER_4X4[bayerRow | (x & 3)]!;
       const idx = rowOff + x * 3;
-      out[idx] = r;
-      out[idx + 1] = g;
-      out[idx + 2] = b;
+      out[idx] = clampByte(baseR + dither);
+      out[idx + 1] = clampByte(baseG + dither);
+      out[idx + 2] = clampByte(baseB + dither);
     }
   }
 }
@@ -415,15 +428,17 @@ function writeRadialGradientRgb24(
   for (let y = 0; y < height; y++) {
     const ny = y * invH;
     const dy = ny - bg.centerY;
+    const bayerRow = (y & 3) << 2;
     const rowOff = y * width * 3;
     for (let x = 0; x < width; x++) {
       const dx = x * invW - bg.centerX;
       const dist = Math.min(1, Math.hypot(dx, dy) * invRad);
       const t = dist * dist * (3 - 2 * dist);
+      const dither = BAYER_4X4[bayerRow | (x & 3)]!;
       const idx = rowOff + x * 3;
-      out[idx] = clampByte(bg.innerRgb[0] + (bg.outerRgb[0] - bg.innerRgb[0]) * t);
-      out[idx + 1] = clampByte(bg.innerRgb[1] + (bg.outerRgb[1] - bg.innerRgb[1]) * t);
-      out[idx + 2] = clampByte(bg.innerRgb[2] + (bg.outerRgb[2] - bg.innerRgb[2]) * t);
+      out[idx] = clampByte(bg.innerRgb[0] + (bg.outerRgb[0] - bg.innerRgb[0]) * t + dither);
+      out[idx + 1] = clampByte(bg.innerRgb[1] + (bg.outerRgb[1] - bg.innerRgb[1]) * t + dither);
+      out[idx + 2] = clampByte(bg.innerRgb[2] + (bg.outerRgb[2] - bg.innerRgb[2]) * t + dither);
     }
   }
 }
@@ -438,14 +453,16 @@ function writeMeshGradientRgb24(
   const invH = 1 / Math.max(1, height - 1);
   for (let y = 0; y < height; y++) {
     const v = y * invH;
+    const bayerRow = (y & 3) << 2;
     const rowOff = y * width * 3;
     for (let x = 0; x < width; x++) {
       const u = x * invW;
+      const dither = BAYER_4X4[bayerRow | (x & 3)]!;
       const idx = rowOff + x * 3;
       for (let c = 0; c < 3; c++) {
         const top = bg.topLeftRgb[c]! + (bg.topRightRgb[c]! - bg.topLeftRgb[c]!) * u;
         const bot = bg.bottomLeftRgb[c]! + (bg.bottomRightRgb[c]! - bg.bottomLeftRgb[c]!) * u;
-        out[idx + c] = clampByte(top + (bot - top) * v);
+        out[idx + c] = clampByte(top + (bot - top) * v + dither);
       }
     }
   }

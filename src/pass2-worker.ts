@@ -217,6 +217,13 @@ function runFastWorkerLoop(
   });
 }
 
+interface CachedWorkerScreen {
+  screenId: number;
+  screenRgb?: Uint8Array | undefined;
+  screenW: number;
+  screenH: number;
+}
+
 function runLayeredWorkerLoop(
   port: NonNullable<typeof parentPort>,
   wasm: WasmPass2Bindings,
@@ -231,6 +238,11 @@ function runLayeredWorkerLoop(
     layered.fastSingleParamsJson && layered.staticBgRgb && layered.devices.length === 1
       ? new wasm.VideoCompositor(init.width, init.height, layered.fastSingleParamsJson, layered.staticBgRgb)
       : null;
+  const cachedScreens: CachedWorkerScreen[] = layered.devices.map(() => ({
+    screenId: -2,
+    screenW: 0,
+    screenH: 0,
+  }));
   const lastScreenIds = new Array<number>(layered.devices.length).fill(-2);
   let fastLastScreenId = -2;
   const refScale = computeReferenceScale(init.width, init.height);
@@ -253,6 +265,21 @@ function runLayeredWorkerLoop(
         const frames: CachedPass1Frame[] = [];
         for (let i = 0; i < layered.devices.length; i++) {
           const ref = msg.layers[i]!;
+          // Preserve latest screen buffer per device BEFORE fast-path or opacity<=0 branches
+          // so switching between deviceCompositors[0] and fastSingleCompositor (or fading in
+          // from opacity=0) never drops a held/static screen texture.
+          const cached = cachedScreens[i]!;
+          if (ref.screenRgb !== undefined) {
+            cached.screenId = ref.screenId;
+            cached.screenRgb = ref.screenRgb;
+            cached.screenW = ref.screenW;
+            cached.screenH = ref.screenH;
+          } else if (ref.screenId !== cached.screenId) {
+            cached.screenId = ref.screenId;
+            cached.screenRgb = undefined;
+            cached.screenW = 0;
+            cached.screenH = 0;
+          }
           let frame = ref.pass1;
           if (!frame) {
             const loaded = await diskCache.get(ref.step1Key, msg.localFrame);
@@ -267,7 +294,7 @@ function runLayeredWorkerLoop(
 
         if (fastSingleCompositor) {
           const dev = layered.devices[0]!;
-          const ref = msg.layers[0]!;
+          const cached0 = cachedScreens[0]!;
           const opacity = dev.opacityKeyframes.length > 0
             ? Math.max(0, Math.min(1, evaluateScalarKeyframes(dev.opacityKeyframes, localSec, 1)))
             : 1;
@@ -275,7 +302,14 @@ function runLayeredWorkerLoop(
             ? Math.max(0, evaluateScalarKeyframes(dev.blurKeyframes, localSec, 0)) * refScale
             : 0;
           if (opacity >= 0.9999 && blurPx <= 0.4) {
-            fastLastScreenId = syncScreenTexture(fastSingleCompositor, fastLastScreenId, ref.screenId, ref.screenRgb, ref.screenW, ref.screenH);
+            fastLastScreenId = syncScreenTexture(
+              fastSingleCompositor,
+              fastLastScreenId,
+              cached0.screenId,
+              cached0.screenRgb,
+              cached0.screenW,
+              cached0.screenH,
+            );
             const fastRgb = fastSingleCompositor.composite_frame(
               frames[0]!.metaJson,
               frames[0]!.bodyRgba,
@@ -293,13 +327,20 @@ function runLayeredWorkerLoop(
 
         for (let i = 0; i < layered.devices.length; i++) {
           const dev = layered.devices[i]!;
-          const ref = msg.layers[i]!;
+          const cached = cachedScreens[i]!;
           const opacity = dev.opacityKeyframes.length > 0
             ? Math.max(0, Math.min(1, evaluateScalarKeyframes(dev.opacityKeyframes, localSec, 1)))
             : 1;
           if (opacity <= 1e-4) continue;
           const comp = deviceCompositors[i]!;
-          lastScreenIds[i] = syncScreenTexture(comp, lastScreenIds[i]!, ref.screenId, ref.screenRgb, ref.screenW, ref.screenH);
+          lastScreenIds[i] = syncScreenTexture(
+            comp,
+            lastScreenIds[i]!,
+            cached.screenId,
+            cached.screenRgb,
+            cached.screenW,
+            cached.screenH,
+          );
           const frame = frames[i]!;
           let devRgba = comp.composite_frame(
             frame.metaJson,

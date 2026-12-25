@@ -5,7 +5,7 @@ import {
   type MeasuredOverlayPlacement,
   type PixelRect,
 } from "./overlay.js";
-import { computeReferenceScale } from "./presets.js";
+import { computeReferenceScale, resolveFramingViewport } from "./presets.js";
 import { listDevices, projectSceneCheckpoints, type ProjectedCheckpoint } from "./renderer.js";
 import {
   normalizeScene,
@@ -32,7 +32,12 @@ export type CritiqueIssueCode =
   | "TEXT_READING_SPEED_HIGH"
   | "TIGHT_VIETNAMESE_LINE_HEIGHT"
   | "LOW_BOTTOM_MARGIN"
-  | "MACRO_BACKDROP_OVER_SCREEN";
+  | "MACRO_BACKDROP_OVER_SCREEN"
+  | "MONOTONOUS_SHOT_LAYOUT"
+  | "REPETITIVE_MOTION_PRESET"
+  | "MISSING_VISUAL_VARIETY"
+  | "TEXT_ON_EVERY_SHOT"
+  | "REPETITIVE_OVERLAY_ANIMATION";
 
 export interface CritiqueIssue {
   code: CritiqueIssueCode;
@@ -515,9 +520,185 @@ function checkPlacementContrast(
   });
 }
 
+const CINEMA_CLOSEUP_PRESETS: ReadonlySet<string> = new Set([
+  "low_angle_pitch_reveal",
+  "diagonal_macro_glide",
+  "focus_zoom",
+  "keyframes",
+]);
+
+function getActiveShotTextOverlays(shot: ResolvedShot, overlays: ResolvedOverlay[], fps: number): ResolvedOverlay[] {
+  const safeFps = Math.max(1, fps);
+  const startSec = shot.outputStartFrame / safeFps;
+  const endSec = (shot.outputStartFrame + shot.frameCount) / safeFps;
+  const midSec = (startSec + endSec) * 0.5;
+  return overlays.filter((ov) => {
+    if (ov.kind !== "headline" && ov.kind !== "subheadline" && ov.kind !== "eyebrow") return false;
+    if (ov.shotId) return ov.shotId === shot.id;
+    return ov.startSec <= midSec && ov.endSec >= midSec;
+  });
+}
+
+function checkSceneChoreographyAndPacing(
+  timeline: NormalizedTimeline,
+  issues: CritiqueIssue[],
+  seen: Set<string>,
+): void {
+  const aspectRatio = timeline.resolution.width / Math.max(1, timeline.resolution.height);
+  const deviceShots = timeline.shots.filter((s) => s.kind !== "graphic" && s.devices.length > 0);
+
+  // 1. MONOTONOUS_SHOT_LAYOUT: >= 3 consecutive standard single-device shots with nearly identical framing & same text slot
+  let monoStreak: Array<{ id: string; slot: string }> = [];
+  let prevCenterY = Number.NaN;
+  let prevHeightRatio = Number.NaN;
+  let prevSlot = "";
+  const flushMono = (): void => {
+    if (monoStreak.length >= 3) {
+      pushUniqueIssue(issues, seen, {
+        code: "MONOTONOUS_SHOT_LAYOUT",
+        severity: "warning",
+        shotId: monoStreak[0]!.id,
+        measuredValue: `${monoStreak.length} consecutive shots (${monoStreak.map((m) => m.id).join(" -> ")}) in slot "${monoStreak[0]!.slot}"`,
+        threshold: "< 3 consecutive identical upright layouts",
+        message: `${monoStreak.length} consecutive device shots reuse the same single-device viewport and "${monoStreak[0]!.slot}" text layout, creating a slide-deck feel.`,
+        suggestedFix: `Break the streak by inserting a graphic card, low_angle_pitch_reveal, diagonal_macro_glide (text-free), DOF blurKeyframes + callout/donut_chart, or a multi-device trio.`,
+      });
+    }
+    monoStreak = [];
+    prevCenterY = Number.NaN;
+    prevHeightRatio = Number.NaN;
+    prevSlot = "";
+  };
+  for (const shot of timeline.shots) {
+    if (shot.kind === "graphic" || shot.devices.length !== 1) {
+      flushMono();
+      continue;
+    }
+    const dev = shot.devices[0]!;
+    if (CINEMA_CLOSEUP_PRESETS.has(dev.motionPreset)) {
+      flushMono();
+      continue;
+    }
+    const vp = dev.viewport ?? resolveFramingViewport(dev.framing, aspectRatio);
+    const texts = getActiveShotTextOverlays(shot, timeline.overlays, timeline.fps);
+    const primarySlot = texts[0]?.slot ?? "";
+    if (!primarySlot) {
+      flushMono();
+      continue;
+    }
+    if (
+      monoStreak.length > 0 &&
+      Math.abs(vp.centerY - prevCenterY) <= 0.05 &&
+      Math.abs(vp.heightRatio - prevHeightRatio) <= 0.06 &&
+      primarySlot === prevSlot
+    ) {
+      monoStreak.push({ id: shot.id, slot: primarySlot });
+    } else {
+      flushMono();
+      monoStreak = [{ id: shot.id, slot: primarySlot }];
+    }
+    prevCenterY = vp.centerY;
+    prevHeightRatio = vp.heightRatio;
+    prevSlot = primarySlot;
+  }
+  flushMono();
+
+  // 2. REPETITIVE_MOTION_PRESET: adjacent same non-keyframes preset OR > 60% of >= 4 device shots
+  for (let i = 1; i < deviceShots.length; i++) {
+    const prevPreset = deviceShots[i - 1]!.devices[0]!.motionPreset;
+    const curPreset = deviceShots[i]!.devices[0]!.motionPreset;
+    if (prevPreset !== "keyframes" && prevPreset === curPreset) {
+      pushUniqueIssue(issues, seen, {
+        code: "REPETITIVE_MOTION_PRESET",
+        severity: "warning",
+        shotId: deviceShots[i]!.id,
+        measuredValue: `"${curPreset}" repeated on "${deviceShots[i - 1]!.id}" -> "${deviceShots[i]!.id}"`,
+        threshold: "distinct motion.preset on adjacent device shots",
+        message: `Adjacent device shots "${deviceShots[i - 1]!.id}" and "${deviceShots[i]!.id}" both use motion preset "${curPreset}".`,
+        suggestedFix: `Change "${deviceShots[i]!.id}" to a contrasting preset (e.g. low_angle_pitch_reveal, diagonal_macro_glide, hero_three_quarter, or tilt_settle).`,
+      });
+    }
+  }
+  if (deviceShots.length >= 4) {
+    const counts = new Map<string, number>();
+    for (const s of deviceShots) {
+      const p = s.devices[0]!.motionPreset;
+      if (p === "keyframes") continue;
+      counts.set(p, (counts.get(p) ?? 0) + 1);
+    }
+    for (const [preset, count] of counts.entries()) {
+      if (count / deviceShots.length > 0.6) {
+        pushUniqueIssue(issues, seen, {
+          code: "REPETITIVE_MOTION_PRESET",
+          severity: "warning",
+          measuredValue: `"${preset}" used in ${count}/${deviceShots.length} device shots (${Math.round((count / deviceShots.length) * 100)}%)`,
+          threshold: "<= 60% of device shots sharing one preset",
+          message: `Motion preset "${preset}" dominates ${count} of ${deviceShots.length} device shots.`,
+          suggestedFix: `Replace 1-2 shots with contrasting 3D camera angles (low_angle_pitch_reveal, diagonal_macro_glide, hero_three_quarter) or DOF blur shots.`,
+        });
+      }
+    }
+  }
+
+  // 3. MISSING_VISUAL_VARIETY: >= 4 device shots & >= 10s with no cinema close-up, DOF blur, or multi-device shot
+  if (deviceShots.length >= 4 && timeline.outputDurationSec >= 10) {
+    const hasVariety = deviceShots.some((shot) => {
+      if (shot.devices.length >= 2) return true;
+      return shot.devices.some((d) => {
+        if (CINEMA_CLOSEUP_PRESETS.has(d.motionPreset)) return true;
+        return d.blurKeyframes.some((kf) => kf.value > 4);
+      });
+    });
+    if (!hasVariety) {
+      pushUniqueIssue(issues, seen, {
+        code: "MISSING_VISUAL_VARIETY",
+        severity: "warning",
+        measuredValue: `${deviceShots.length} device shots (${timeline.outputDurationSec.toFixed(1)}s), 0 cinema/DOF/multi-device shots`,
+        threshold: ">= 1 close-up (low_angle_pitch_reveal/diagonal_macro_glide/focus_zoom), DOF blur (>4px), or multi-device shot",
+        message: `Commercial has ${deviceShots.length} device shots across ${timeline.outputDurationSec.toFixed(1)}s without any scale/depth contrast or multi-device choreography.`,
+        suggestedFix: `Turn the highest-activity UI moment into diagonal_macro_glide or low_angle_pitch_reveal, add a blurKeyframes DOF callout/donut_chart shot, or add a 2-3 phone fan-out.`,
+      });
+    }
+  }
+
+  // 4. TEXT_ON_EVERY_SHOT: >= 5 total shots & >= 4 device shots where 100% of device shots carry text overlays
+  if (timeline.shots.length >= 5 && deviceShots.length >= 4) {
+    const deviceShotsWithText = deviceShots.filter((s) => getActiveShotTextOverlays(s, timeline.overlays, timeline.fps).length > 0).length;
+    if (deviceShotsWithText === deviceShots.length) {
+      pushUniqueIssue(issues, seen, {
+        code: "TEXT_ON_EVERY_SHOT",
+        severity: "warning",
+        measuredValue: `${deviceShotsWithText}/${deviceShots.length} device shots have text overlays`,
+        threshold: ">= 1 clean text-free device shot in ads with >= 5 shots",
+        message: `Every device shot carries text overlays, leaving no visual breathing room for the product UI or 3D craft.`,
+        suggestedFix: `Remove headline/subheadline overlays from at least 1 cinema 3D or macro close-up shot so the UI motion speaks on its own.`,
+      });
+    }
+  }
+
+  // 5. REPETITIVE_OVERLAY_ANIMATION: >= 4 headlines all sharing the exact same non-none enterAnimation
+  const headlines = timeline.overlays.filter(
+    (ov) => ov.kind === "headline" && ov.enterAnimation !== "none" && (ov.keyframes?.length ?? 0) < 2,
+  );
+  if (headlines.length >= 4) {
+    const animSet = new Set(headlines.map((h) => h.enterAnimation));
+    if (animSet.size === 1) {
+      const onlyAnim = [...animSet][0]!;
+      pushUniqueIssue(issues, seen, {
+        code: "REPETITIVE_OVERLAY_ANIMATION",
+        severity: "warning",
+        measuredValue: `All ${headlines.length} headlines use "${onlyAnim}"`,
+        threshold: ">= 2 distinct enterAnimation styles across >= 4 headlines",
+        message: `Every headline uses the exact same "${onlyAnim}" enter animation, flattening typographic rhythm.`,
+        suggestedFix: `Vary headline entrances by role (e.g. word_stagger for hooks, blur_in for hero reveals, fade_up for calm benefits, char_blur_in for brand endcards).`,
+      });
+    }
+  }
+}
+
 /**
  * Runs fast 3D projection + exact Step 3 layout measurement to flag composition, safe-zone,
- * contrast, lighting separation, viewing-angle, and copy-length issues before full MP4 render.
+ * contrast, lighting separation, viewing-angle, copy-length, and choreography issues before full MP4 render.
  */
 export async function critiqueScene(options: CritiqueSceneOptions): Promise<CritiqueReport> {
   const t0 = performance.now();
@@ -538,6 +719,7 @@ export async function critiqueScene(options: CritiqueSceneOptions): Promise<Crit
   const devicesMeta = await listDevices().catch(() => []);
   const bodyLumByDeviceId = new Map<string, number>(devicesMeta.map((m) => [m.deviceId, m.bodyLuminance]));
   checkStaticOverlayCopy(timeline.overlays, issues, seen);
+  checkSceneChoreographyAndPacing(timeline, issues, seen);
   for (const shot of timeline.shots) checkDeviceBackgroundSeparation(shot, aspectRatio, bodyLumByDeviceId, issues, seen);
   for (const checkpoint of checkpoints) {
     const shot = timeline.shots[checkpoint.shotIndex]!;

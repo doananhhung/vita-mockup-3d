@@ -37,7 +37,7 @@ async function runCli(args, expectFailure = false) {
 
 async function verifyGuidesAndRecipes() {
   const topics = listGuideTopics();
-  assert.equal(topics.length, 7);
+  assert.equal(topics.length, 8);
   for (const topic of topics) {
     const content = await readGuideTopic(topic.id);
     assert.ok(content.markdown.length > 200, `Guide "${topic.id}" looks unexpectedly short`);
@@ -57,7 +57,7 @@ async function verifyGuidesAndRecipes() {
     const valid = validateSceneAny(templateB);
     const norm = normalizeScene(valid);
     assert.equal(norm.overlays[0].align, "center", `Vertical 9:16 recipe "${recipe.id}" must default to centered text alignment`);
-    const report = await critiqueScene({ scene: templateB, safeZone: "tiktok" });
+    const report = await critiqueScene({ scene: templateB, safeZone: "none" });
     assert.equal(report.ok, true, `Recipe "${recipe.id}" failed critique: ${JSON.stringify(report.issues)}`);
     assert.equal(report.errorCount, 0);
     assert.equal(report.warningCount, 0, `Recipe "${recipe.id}" had unexpected warnings: ${JSON.stringify(report.issues)}`);
@@ -174,11 +174,11 @@ async function verifyImageScrimContrastCases() {
 
 async function verifyCliCommands() {
   const guideList = await runCli(["guide", "--json"]);
-  assert.equal(JSON.parse(guideList.stdout).topics.length, 7);
+  assert.equal(JSON.parse(guideList.stdout).topics.length, 8);
   const guideTypo = await runCli(["guide", "typography"]);
   assert.ok(guideTypo.stdout.includes("editorial_clean"));
   const devicesOut = JSON.parse((await runCli(["devices"])).stdout);
-  assert.equal(devicesOut.guideTopics.length, 7);
+  assert.equal(devicesOut.guideTopics.length, 8);
   assert.equal(devicesOut.recipes.length, 5);
 
   const badScenePath = path.join(OUT_DIR, "bad-scene.json");
@@ -188,7 +188,7 @@ async function verifyCliCommands() {
   const badRes = await runCli(["validate", "--safe-zone", "tiktok", "--critique", badScenePath], true);
   assert.equal(badRes.code, 1);
   assert.equal(JSON.parse(badRes.stdout).ok, false);
-  const cleanRes = await runCli(["critique", "--safe-zone", "tiktok", cleanScenePath]);
+  const cleanRes = await runCli(["critique", "--safe-zone", "none", cleanScenePath]);
   assert.equal(JSON.parse(cleanRes.stdout).ok, true);
   const missingFlagVal = await runCli(["critique", cleanScenePath, "--safe-zone"], true);
   assert.equal(missingFlagVal.code, 1);

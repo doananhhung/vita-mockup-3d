@@ -28,7 +28,7 @@ Tuyệt đối không dựng cảnh zoom cận bằng cách phóng to thẳng g�
 ### Hai Quy Tắc Chuyển Động Mượt Không Khựng
 
 1. **Một cung chuyển động liên tục hoặc `smooth_spline`:** Khi dùng `motion.keyframes[]` cho một cú lia máy liền mạch, chỉ dùng **2 keyframe đầu và cuối** với 1 đường easing (`ease_out_cubic` hoặc `ease_in_out_sine`). Nếu bắt buộc có `>= 3` điểm uốn lượn, dùng `easing: "smooth_spline"` (Catmull-Rom $C^1$) thay vì nối tiếp nhiều đoạn `ease_out_cubic` làm máy phanh dừng về `0` ở điểm giữa.
-2. **Dùng Hard Cut giữa các góc máy 3D:** Khi cắt từ `hero_three_quarter` sang `low_angle_pitch_reveal` rồi sang `diagonal_macro_glide`, dùng `transitionIn: { type: "cut" }` sạch theo nhịp nhạc. Không dùng `crossfade` kéo dài giữa hai góc máy 3D cùng một chiếc điện thoại vì sẽ tạo bóng ma nhân đôi thân máy.
+2. **Dùng Hard Cut giữa các góc máy 3D:** Khi cắt giữa `hero_three_quarter`, `low_angle_pitch_reveal`, `diagonal_macro_glide`, hoặc chuyển từ cảnh macro góc nghiêng lớn sang cảnh kết đứng thẳng (`hero_outro` / `bottom_peek`), ưu tiên dùng `transitionIn: { type: "cut" }` sạch theo nhịp nhạc. Không dùng `crossfade` kéo dài giữa hai góc máy 3D chênh lệch lớn vì sẽ tạo bóng ma nhân đôi thân máy.
 
 ## 3. Nhịp Quảng Cáo Xen Kẽ 2D & Đa Thiết Bị
 

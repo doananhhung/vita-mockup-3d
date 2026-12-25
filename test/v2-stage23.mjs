@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdir, rm, stat } from "node:fs/promises";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createRequire } from "node:module";
 import {
+  analyzeAppRecording,
   analyzeReferenceVideo,
   buildShotTransitionFilter,
   compareVideos,
@@ -22,6 +23,7 @@ import {
   measureOverlayRectsAtTime,
   normalizeScene,
   probeSceneFrame,
+  renderGraphicBackgroundRgb24,
   renderVideo,
   resolveFocusZoomTarget,
   resolveFramingOffset,
@@ -430,6 +432,227 @@ async function testV231RegressionFixes() {
   });
   assert.equal(inheritTl.shots[0].devices[0].motionPreset, "diagonal_macro_glide", "Single devices[0] must inherit shot-level motion.preset");
   assert.deepEqual(inheritTl.shots[0].devices[0].viewport, { centerX: 0.5, centerY: 0.585, heightRatio: 0.61 }, "Single devices[0] must inherit shot-level viewport");
+
+  const overlaySchemaRef = getCompactSchemaReference("overlay");
+  assert.match(overlaySchemaRef, /NOT nested under `style`/i, "Overlay compact schema must warn that style fields are flat top-level fields");
+}
+
+function measureMp4CenterRgb(mp4Path, frameIndex, w, h) {
+  const cw = Math.max(16, Math.round(w * 0.16));
+  const ch = Math.max(16, Math.round(h * 0.10));
+  const cx = Math.round((w - cw) / 2);
+  const cy = Math.round((h - ch) / 2);
+  const res = spawnSync("ffmpeg", [
+    "-v", "error", "-i", mp4Path,
+    "-vf", `select='eq(n,${frameIndex})',crop=${cw}:${ch}:${cx}:${cy}`,
+    "-frames:v", "1", "-fps_mode", "vfr",
+    "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1",
+  ], { maxBuffer: 4 * 1024 * 1024 });
+  assert.equal(res.status, 0, `ffmpeg probe failed: ${res.stderr?.toString()}`);
+  const buf = res.stdout;
+  assert.ok(buf.length >= 3, `Expected decoded RGB pixels for frame ${frameIndex}`);
+  let r = 0, g = 0, b = 0;
+  const px = buf.length / 3;
+  for (let i = 0; i < buf.length; i += 3) {
+    r += buf[i];
+    g += buf[i + 1];
+    b += buf[i + 2];
+  }
+  return { r: r / px, g: g / px, b: b / px };
+}
+
+async function testLayeredWorkerHeldScreenSync() {
+  const shortCyanPath = path.join(OUT_DIR, "short-cyan-held.mp4");
+  const cyanRun = spawnSync("ffmpeg", [
+    "-v", "error", "-y", "-f", "lavfi",
+    "-i", "color=c=#00d4ff:s=180x390:r=30:d=0.2",
+    "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", shortCyanPath,
+  ]);
+  assert.equal(cyanRun.status, 0, "Failed to generate short cyan screen clip");
+
+  const width = 270;
+  const height = 480;
+  const baseShot = {
+    id: "s1",
+    kind: "device",
+    durationSec: 1.5,
+    background: { type: "solid", rgb: [18, 20, 28] },
+    backgroundOrbs: [{ colorRgb: [220, 40, 80], opacity: 0.16, centerX: 0.5, centerY: 0.5, radius: 0.5, driftX: 0, driftY: 0 }],
+    viewport: { centerX: 0.5, centerY: 0.5, heightRatio: 0.65 },
+    motion: { preset: "hero_three_quarter" },
+  };
+  const cases = [
+    {
+      name: "blur_down_held",
+      shot: { ...baseShot, blurKeyframes: [{ timeSec: 0, value: 12 }, { timeSec: 0.5, value: 0 }], screenSegment: { path: shortCyanPath, holdEndFrame: true } },
+      checkFrame: 35,
+      expectCyan: true,
+    },
+    {
+      name: "opacity_zero_to_one_held",
+      shot: { ...baseShot, opacityKeyframes: [{ timeSec: 0, value: 0 }, { timeSec: 0.35, value: 0 }, { timeSec: 0.7, value: 1 }], screenSegment: { path: shortCyanPath, holdEndFrame: true } },
+      checkFrame: 35,
+      expectCyan: true,
+    },
+    {
+      name: "blur_up_held",
+      shot: { ...baseShot, blurKeyframes: [{ timeSec: 0, value: 0 }, { timeSec: 0.5, value: 0 }, { timeSec: 0.9, value: 10 }], screenSegment: { path: shortCyanPath, holdEndFrame: true } },
+      checkFrame: 38,
+      expectCyan: true,
+    },
+    {
+      name: "hold_end_false_clears",
+      shot: { ...baseShot, blurKeyframes: [{ timeSec: 0, value: 10 }, { timeSec: 0.5, value: 0 }], screenSegment: { path: shortCyanPath, holdEndFrame: false } },
+      checkFrame: 35,
+      expectCyan: false,
+    },
+  ];
+  for (const c of cases) {
+    const outMp4 = path.join(OUT_DIR, `held-${c.name}.mp4`);
+    const cacheDir = path.join(OUT_DIR, `cache-held-${c.name}`);
+    await renderVideo({
+      scene: { schemaVersion: "2.0", resolution: { width, height }, fps: 30, safeZone: "none", shots: [c.shot] },
+      outputPath: outMp4,
+      runtime: { workerCount: 2, msaaSamples: 1, cacheDir, enableStep2Cache: false },
+    });
+    const rgb = measureMp4CenterRgb(outMp4, c.checkFrame, width, height);
+    if (c.expectCyan) {
+      assert.ok(rgb.g > 150 && rgb.b > 180, `${c.name}: expected bright cyan screen at f=${c.checkFrame}, got RGB(${rgb.r.toFixed(0)},${rgb.g.toFixed(0)},${rgb.b.toFixed(0)})`);
+    } else {
+      assert.ok(rgb.g < 80 && rgb.b < 80, `${c.name}: expected cleared dark screen at f=${c.checkFrame}, got RGB(${rgb.r.toFixed(0)},${rgb.g.toFixed(0)},${rgb.b.toFixed(0)})`);
+    }
+  }
+}
+
+async function generateSyntheticAppVideo(outPath) {
+  const width = 360;
+  const height = 640;
+  const fps = 30;
+  const canvas = createCanvas(width, height);
+  const ctx = canvas.getContext("2d");
+  const proc = spawn(
+    "ffmpeg",
+    ["-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", `${width}x${height}`, "-r", String(fps), "-i", "pipe:0", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18", "-pix_fmt", "yuv420p", outPath],
+    { stdio: ["pipe", "ignore", "pipe"] },
+  );
+  const done = new Promise((resolve, reject) => proc.on("close", (code) => (code === 0 ? resolve() : reject(new Error(`ffmpeg ${code}`)))));
+  const totalFrames = fps * 4;
+  for (let f = 0; f < totalFrames; f++) {
+    if (f < 36) {
+      // Static segment 1: dark navy + mint accent card
+      ctx.fillStyle = "#0B1120";
+      ctx.fillRect(0, 0, width, height);
+      ctx.fillStyle = "#3CE8AA";
+      ctx.fillRect(70, 200, width - 140, 120);
+    } else if (f < 78) {
+      // High-activity segment 2: animated cyan/amber UI bars moving smoothly
+      const p = (f - 36) / 42;
+      ctx.fillStyle = "#0C182C";
+      ctx.fillRect(0, 0, width, height);
+      ctx.fillStyle = "#28CDEB";
+      ctx.fillRect(20, 60 + Math.round(p * 300), width - 40, 160);
+      ctx.fillStyle = "#F59E0B";
+      ctx.fillRect(Math.round(p * 180), 420, 150, 140);
+      ctx.fillStyle = "#3CE8AA";
+      ctx.fillRect(24, Math.round(480 - p * 360), 120, 120);
+    } else {
+      // Static segment 3: distinct deep indigo + coral accent
+      ctx.fillStyle = "#1E1B4B";
+      ctx.fillRect(0, 0, width, height);
+      ctx.fillStyle = "#EC4899";
+      ctx.fillRect(90, 240, width - 180, 150);
+    }
+    const px = ctx.getImageData(0, 0, width, height).data;
+    if (!proc.stdin.write(Buffer.from(px.buffer, px.byteOffset, px.byteLength))) {
+      await new Promise((r) => proc.stdin.once("drain", r));
+    }
+  }
+  proc.stdin.end();
+  await done;
+}
+
+async function testV250AppAnalysisAndChoreography() {
+  // 1. analyzeAppRecording API + CLI
+  const appPath = path.join(OUT_DIR, "app-demo.mp4");
+  const appMapPath = path.join(OUT_DIR, "app-map.png");
+  await generateSyntheticAppVideo(appPath);
+  const appReport = await analyzeAppRecording({ videoPath: appPath, outStoryboardPath: appMapPath, sceneThreshold: 8 });
+  assert.ok(appReport.segments.length >= 3, `Expected >= 3 app segments, got ${appReport.segments.length}`);
+  const heroSeg = appReport.segments.find((s) => s.index === appReport.heroSegmentIndex);
+  assert.ok(heroSeg && heroSeg.isHeroMoment && heroSeg.suggestedRole === "macro_highlight", "Hero segment must be tagged macro_highlight");
+  const staticSeg1 = appReport.segments[0];
+  assert.ok(heroSeg.activityScore > staticSeg1.activityScore + 0.08, `Expected animated hero activity (${heroSeg.activityScore}) > static (${staticSeg1.activityScore})`);
+  assert.ok(appReport.recommendedPalette.accentPalette.length >= 1, "Expected >= 1 extracted accent color");
+  assert.equal(appReport.recommendedPalette.recommendedTheme, "midnight_dark", "Dark UI should recommend midnight_dark theme");
+  assert.ok((await stat(appMapPath)).size > 4000, "Expected storyboard PNG > 4KB");
+
+  const cliApp = spawnSync("node", ["dist/cli.js", "analyze-app", appPath, "--out", path.join(OUT_DIR, "app-map-cli.png")], { encoding: "utf8" });
+  assert.equal(cliApp.status, 0, `CLI analyze-app failed: ${cliApp.stderr}`);
+  const cliAppJson = JSON.parse(cliApp.stdout);
+  assert.equal(cliAppJson.heroSegmentIndex, appReport.heroSegmentIndex);
+
+  // 2. All 5 anti-monotony choreography warnings trigger on Round-5-like monotonous slideshow
+  const monoScene = {
+    schemaVersion: "2.0",
+    resolution: { width: 1080, height: 1920 },
+    fps: 30,
+    safeZone: "none",
+    background: { type: "radial_gradient", innerRgb: [52, 72, 118], outerRgb: [10, 14, 26], centerX: 0.5, centerY: 0.58, radius: 0.8 },
+    shots: [
+      { id: "hook", kind: "graphic", durationSec: 2.0 },
+      { id: "tab1", kind: "device", durationSec: 3.0, viewport: { centerX: 0.5, centerY: 0.585, heightRatio: 0.61 }, motion: { preset: "hero_three_quarter" } },
+      { id: "tab2", kind: "device", durationSec: 3.0, viewport: { centerX: 0.5, centerY: 0.585, heightRatio: 0.61 }, motion: { preset: "hero_three_quarter" } },
+      { id: "tab3", kind: "device", durationSec: 3.0, viewport: { centerX: 0.5, centerY: 0.585, heightRatio: 0.61 }, motion: { preset: "hero_three_quarter" } },
+      { id: "tab4", kind: "device", durationSec: 3.0, viewport: { centerX: 0.5, centerY: 0.585, heightRatio: 0.61 }, motion: { preset: "rise_in" } },
+    ],
+    overlays: [
+      { id: "h0", kind: "headline", shotId: "hook", slot: "center", text: "Ngủ sâu hơn", colorRgb: [248, 250, 252], enterAnimation: "blur_in" },
+      { id: "h1", kind: "headline", shotId: "tab1", slot: "top_safe", text: "Điểm số mỗi sáng", colorRgb: [248, 250, 252], enterAnimation: "blur_in" },
+      { id: "h2", kind: "headline", shotId: "tab2", slot: "top_safe", text: "Cấu trúc chu kỳ", colorRgb: [248, 250, 252], enterAnimation: "blur_in" },
+      { id: "h3", kind: "headline", shotId: "tab3", slot: "top_safe", text: "Nhịp tim ổn định", colorRgb: [248, 250, 252], enterAnimation: "blur_in" },
+      { id: "h4", kind: "headline", shotId: "tab4", slot: "top_safe", text: "Thư giãn nhẹ nhàng", colorRgb: [248, 250, 252], enterAnimation: "blur_in" },
+    ],
+  };
+  const monoReport = await critiqueScene({ scene: monoScene, safeZone: "none" });
+  assert.equal(monoReport.ok, true, "Choreography warnings must not turn ok=false");
+  assert.equal(monoReport.errorCount, 0);
+  const monoCodes = new Set(monoReport.issues.map((i) => i.code));
+  for (const expected of [
+    "MONOTONOUS_SHOT_LAYOUT",
+    "REPETITIVE_MOTION_PRESET",
+    "MISSING_VISUAL_VARIETY",
+    "TEXT_ON_EVERY_SHOT",
+    "REPETITIVE_OVERLAY_ANIMATION",
+  ]) {
+    assert.ok(monoCodes.has(expected), `Expected choreography warning "${expected}". Got: ${[...monoCodes].join(", ")}`);
+  }
+
+  // 3. Zero false positives on composed multi-act blueprints
+  for (const bp of ["launch_multi_act", "feature_macro_dof"]) {
+    const bpScene = composeSceneBlueprint({ theme: "midnight_dark", blueprint: bp, aspectRatio: "9:16" });
+    const bpCrit = await critiqueScene({ scene: bpScene, safeZone: "none" });
+    assert.equal(bpCrit.errorCount, 0, `Blueprint ${bp} had errors: ${JSON.stringify(bpCrit.issues)}`);
+    assert.equal(bpCrit.warningCount, 0, `Blueprint ${bp} had warnings: ${JSON.stringify(bpCrit.issues)}`);
+  }
+
+  // 4. Bayer 4x4 ordered dithering on dark radial gradient: smooth micro-variation <= 1 LSB
+  const gradW = 64;
+  const gradH = 64;
+  const gradBg = { type: "radial_gradient", innerRgb: [16, 48, 52], outerRgb: [7, 13, 26], centerX: 0.5, centerY: 0.5, radius: 0.85 };
+  const gradRgb = renderGraphicBackgroundRgb24(gradBg, gradW, gradH);
+  assert.equal(gradRgb.byteLength, gradW * gradH * 3);
+  const distinctValues = new Set();
+  for (let x = 0; x < 16; x++) {
+    distinctValues.add(gradRgb[(0 * gradW + x) * 3]);
+  }
+  assert.ok(distinctValues.size >= 2, "Expected Bayer dither variation across gradient row");
+  // Check exact solid fill stays 100% untouched (no dither)
+  const solidRgb = renderGraphicBackgroundRgb24({ type: "solid", rgb: [12, 34, 56] }, 8, 8);
+  for (let i = 0; i < solidRgb.byteLength; i += 3) {
+    assert.equal(solidRgb[i], 12);
+    assert.equal(solidRgb[i + 1], 34);
+    assert.equal(solidRgb[i + 2], 56);
+  }
 }
 
 async function main() {
@@ -440,6 +663,8 @@ async function main() {
   await testThemeBlueprintMatrix();
   testPixelDiffAndSceneDiff();
   await testV231RegressionFixes();
+  await testLayeredWorkerHeldScreenSync();
+  await testV250AppAnalysisAndChoreography();
   await testVisualToolsEndToEnd();
 }
 

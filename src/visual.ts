@@ -96,6 +96,48 @@ export interface AnalyzeReferenceReport {
   storyboardPath?: string;
 }
 
+export type AppSegmentRole = "hero_overview" | "macro_highlight" | "dof_insight" | "supporting";
+
+export interface AppRecordingSegment {
+  index: number;
+  startSec: number;
+  endSec: number;
+  durationSec: number;
+  midSec: number;
+  avgLuminance: number;
+  mood: "dark" | "mid" | "light";
+  dominantRgb: [number, number, number];
+  accentRgb: [number, number, number];
+  activityScore: number;
+  isHeroMoment: boolean;
+  suggestedRole: AppSegmentRole;
+}
+
+export interface AppRecommendedPalette {
+  mode: "dark" | "light" | "mixed";
+  dominantRgb: [number, number, number];
+  accentPalette: Array<[number, number, number]>;
+  recommendedTheme: "midnight_dark" | "apple_light" | "fintech_ice";
+}
+
+export interface AnalyzeAppOptions {
+  videoPath: string;
+  outStoryboardPath?: string;
+  sceneThreshold?: number;
+  minShotSec?: number;
+  maxScenes?: number;
+  cellWidth?: number;
+}
+
+export interface AnalyzeAppReport {
+  media: MediaInfo;
+  detectedCutCount: number;
+  heroSegmentIndex: number;
+  recommendedPalette: AppRecommendedPalette;
+  segments: AppRecordingSegment[];
+  storyboardPath?: string;
+}
+
 export interface CompareVideosOptions {
   leftPath: string;
   rightPath: string;
@@ -395,6 +437,250 @@ export async function analyzeReferenceVideo(options: AnalyzeReferenceOptions): P
     detectedCutCount: cuts.length,
     overallMood,
     scenes: frames.map((f) => f.seg),
+    ...(options.outStoryboardPath ? { storyboardPath: options.outStoryboardPath } : {}),
+  };
+}
+
+function extractClusterWeightedAccents(
+  rgb: Buffer,
+  width: number,
+  height: number,
+): Array<{ rgb: [number, number, number]; score: number }> {
+  const totalPx = width * height;
+  const minCount = Math.max(8, Math.floor(totalPx * 0.0008));
+  const buckets = new Map<number, { count: number; r: number; g: number; b: number; satSum: number }>();
+  for (let i = 0; i < totalPx; i++) {
+    const r = rgb[i * 3]!;
+    const g = rgb[i * 3 + 1]!;
+    const b = rgb[i * 3 + 2]!;
+    const maxC = Math.max(r, g, b);
+    const minC = Math.min(r, g, b);
+    if (maxC < 80) continue;
+    const sat = (maxC - minC) / maxC;
+    if (sat < 0.25) continue;
+    const key = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
+    const entry = buckets.get(key) ?? { count: 0, r: 0, g: 0, b: 0, satSum: 0 };
+    entry.count += 1;
+    entry.r += r;
+    entry.g += g;
+    entry.b += b;
+    entry.satSum += sat;
+    buckets.set(key, entry);
+  }
+  const ranked: Array<{ rgb: [number, number, number]; score: number }> = [];
+  for (const entry of buckets.values()) {
+    if (entry.count < minCount) continue;
+    const avgSat = entry.satSum / entry.count;
+    ranked.push({
+      rgb: [
+        Math.round(entry.r / entry.count),
+        Math.round(entry.g / entry.count),
+        Math.round(entry.b / entry.count),
+      ],
+      score: avgSat * Math.sqrt(entry.count),
+    });
+  }
+  ranked.sort((a, b) => b.score - a.score);
+  return ranked;
+}
+
+function rgbDistance(a: [number, number, number], b: [number, number, number]): number {
+  const dr = a[0] - b[0];
+  const dg = a[1] - b[1];
+  const db = a[2] - b[2];
+  return Math.sqrt(dr * dr + dg * dg + db * db);
+}
+
+function buildAppRecommendedPalette(
+  segments: readonly AppRecordingSegment[],
+  accentCandidates: Array<{ rgb: [number, number, number]; score: number }>,
+): AppRecommendedPalette {
+  const darkCount = segments.filter((s) => s.mood === "dark").length;
+  const lightCount = segments.filter((s) => s.mood === "light").length;
+  const mode: "dark" | "light" | "mixed" =
+    darkCount > segments.length * 0.6 ? "dark" : lightCount > segments.length * 0.6 ? "light" : "mixed";
+
+  const avgDom: [number, number, number] = segments.length > 0
+    ? [
+        Math.round(segments.reduce((acc, s) => acc + s.dominantRgb[0], 0) / segments.length),
+        Math.round(segments.reduce((acc, s) => acc + s.dominantRgb[1], 0) / segments.length),
+        Math.round(segments.reduce((acc, s) => acc + s.dominantRgb[2], 0) / segments.length),
+      ]
+    : [12, 16, 28];
+
+  const sortedCandidates = [...accentCandidates].sort((a, b) => b.score - a.score);
+  const accentPalette: Array<[number, number, number]> = [];
+  for (const cand of sortedCandidates) {
+    if (accentPalette.length >= 4) break;
+    if (accentPalette.every((existing) => rgbDistance(existing, cand.rgb) >= 52)) {
+      accentPalette.push(cand.rgb);
+    }
+  }
+  if (accentPalette.length === 0 && segments.length > 0) {
+    accentPalette.push([...segments[0]!.accentRgb]);
+  }
+
+  let recommendedTheme: "midnight_dark" | "apple_light" | "fintech_ice" = "apple_light";
+  if (mode === "dark") {
+    recommendedTheme = "midnight_dark";
+  } else {
+    const primaryAccent = accentPalette[0];
+    const isCoolBlueTeal = primaryAccent ? primaryAccent[2] > primaryAccent[0] + 20 : false;
+    recommendedTheme = isCoolBlueTeal ? "fintech_ice" : "apple_light";
+  }
+
+  return { mode, dominantRgb: avgDom, accentPalette, recommendedTheme };
+}
+
+function rgbCss(rgb: [number, number, number]): string {
+  return `rgb(${rgb[0]}, ${rgb[1]}, ${rgb[2]})`;
+}
+
+async function renderAppStoryboardPng(
+  outPath: string,
+  frames: Array<{ seg: AppRecordingSegment; rgb: Buffer }>,
+  cellW: number,
+  cellH: number,
+): Promise<void> {
+  const mod = await requireVisualCanvas();
+  const cols = Math.min(4, Math.max(1, frames.length));
+  const rows = Math.ceil(frames.length / cols);
+  const headerH = 48;
+  const pad = 8;
+  const tileW = cellW + pad;
+  const tileH = cellH + headerH + pad;
+  const canvas = mod.createCanvas(cols * tileW + pad, rows * tileH + pad);
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#0B1120";
+  ctx.fillRect(0, 0, cols * tileW + pad, rows * tileH + pad);
+  for (let i = 0; i < frames.length; i++) {
+    const item = frames[i]!;
+    const col = i % cols;
+    const row = Math.floor(i / cols);
+    const x = pad + col * tileW;
+    const y = pad + row * tileH;
+    ctx.fillStyle = item.seg.isHeroMoment ? "#1E3A5F" : "#1F2937";
+    ctx.fillRect(x, y, cellW, headerH);
+    ctx.fillStyle = "#F9FAFB";
+    ctx.font = "700 11px Arial, sans-serif";
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText(`#${item.seg.index} ${item.seg.startSec.toFixed(1)}-${item.seg.endSec.toFixed(1)}s | act=${item.seg.activityScore.toFixed(2)}`, x + 6, y + 14);
+    ctx.fillStyle = item.seg.isHeroMoment ? "#5EEAD4" : "#CBD5E1";
+    ctx.font = "600 11px Arial, sans-serif";
+    ctx.fillText(item.seg.suggestedRole.toUpperCase(), x + 6, y + 34);
+    const swatchSize = 12;
+    const swX = x + cellW - swatchSize * 2 - 10;
+    ctx.fillStyle = rgbCss(item.seg.dominantRgb);
+    ctx.fillRect(swX, y + 28, swatchSize, swatchSize);
+    ctx.strokeStyle = "rgba(255,255,255,0.45)";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(swX, y + 28, swatchSize, swatchSize);
+    ctx.fillStyle = rgbCss(item.seg.accentRgb);
+    ctx.fillRect(swX + swatchSize + 4, y + 28, swatchSize, swatchSize);
+    ctx.strokeRect(swX + swatchSize + 4, y + 28, swatchSize, swatchSize);
+    putRgb24OnCanvas(ctx, item.rgb, x, y + headerH, cellW, cellH);
+  }
+  await mkdir(path.dirname(path.resolve(outPath)), { recursive: true });
+  await writeFile(outPath, canvas.toBuffer("image/png"));
+}
+
+/**
+ * Dissects an app screen recording into functional segments, ranks visual activity (`activityScore`)
+ * to identify the strongest hero moment for macro/3D emphasis, extracts cluster-weighted accent
+ * colors harmonized with the UI, and optionally writes an annotated storyboard PNG.
+ */
+export async function analyzeAppRecording(options: AnalyzeAppOptions): Promise<AnalyzeAppReport> {
+  const media = await inspectMedia(options.videoPath);
+  const threshold = options.sceneThreshold ?? 8;
+  const minShotSec = options.minShotSec ?? 0.6;
+  const maxScenes = Math.max(1, Math.min(24, options.maxScenes ?? 12));
+  const cuts = await detectSceneCutTimes(options.videoPath, threshold, minShotSec, media.durationSec);
+  let intervals = buildSceneIntervals(cuts, media.durationSec, maxScenes);
+  if (cuts.length === 0 && media.durationSec >= 4.0) {
+    const targetCount = Math.min(maxScenes, Math.max(2, Math.round(media.durationSec / 3.5)));
+    const span = media.durationSec / targetCount;
+    intervals = Array.from({ length: targetCount }, (_, i) => ({
+      startSec: Number((i * span).toFixed(3)),
+      endSec: Number((i === targetCount - 1 ? media.durationSec : (i + 1) * span).toFixed(3)),
+    }));
+  }
+  const cellW = Math.max(80, Math.round((options.cellWidth ?? 200) / 2) * 2);
+  const cellH = Math.max(80, Math.round((cellW * (media.height / Math.max(1, media.width))) / 2) * 2);
+  const maxSampleSec = Math.max(0.05, media.durationSec - 0.04);
+  const clampT = (t: number): number => Number(Math.max(0, Math.min(maxSampleSec, t)).toFixed(3));
+
+  const accentCandidates: Array<{ rgb: [number, number, number]; score: number }> = [];
+  const frames: Array<{ seg: AppRecordingSegment; rgb: Buffer }> = [];
+
+  for (let i = 0; i < intervals.length; i++) {
+    const iv = intervals[i]!;
+    const span = Math.max(0.05, iv.endSec - iv.startSec);
+    const tA = clampT(iv.startSec + span * 0.15);
+    const tMid = clampT(iv.startSec + span * 0.50);
+    const tB = clampT(iv.startSec + span * 0.85);
+    const [rgbA, rgbMid, rgbB] = await Promise.all([
+      extractFrameRgb24(options.videoPath, tA, cellW, cellH),
+      extractFrameRgb24(options.videoPath, tMid, cellW, cellH),
+      extractFrameRgb24(options.videoPath, tB, cellW, cellH),
+    ]);
+    const diffAM = computeFrameDiffMetrics(rgbA, rgbMid, cellW, cellH, false);
+    const diffMB = computeFrameDiffMetrics(rgbMid, rgbB, cellW, cellH, false);
+    const avgChanged = (diffAM.changedPixelRatio + diffMB.changedPixelRatio) * 0.5;
+    const avgDelta = (diffAM.meanColorDelta + diffMB.meanColorDelta) * 0.5;
+    const activityScore = Number(
+      Math.max(0, Math.min(1, avgChanged * 0.65 + Math.min(1, avgDelta / 80) * 0.35)).toFixed(3),
+    );
+    const stats = analyzeFrameColorStats(rgbMid, cellW, cellH);
+    const weightedAccents = extractClusterWeightedAccents(rgbMid, cellW, cellH);
+    accentCandidates.push(...weightedAccents.slice(0, 6));
+    const bestAccent: [number, number, number] = weightedAccents[0]?.rgb ?? stats.accentRgb;
+    frames.push({
+      seg: {
+        index: i + 1,
+        startSec: iv.startSec,
+        endSec: iv.endSec,
+        durationSec: Number((iv.endSec - iv.startSec).toFixed(3)),
+        midSec: tMid,
+        avgLuminance: stats.avgLuminance,
+        mood: stats.mood,
+        dominantRgb: stats.dominantRgb,
+        accentRgb: bestAccent,
+        activityScore,
+        isHeroMoment: false,
+        suggestedRole: "supporting",
+      },
+      rgb: rgbMid,
+    });
+  }
+
+  const rankedByActivity = frames
+    .map((f) => f.seg)
+    .sort((a, b) => (b.activityScore !== a.activityScore ? b.activityScore - a.activityScore : b.durationSec - a.durationSec));
+  const heroSeg = rankedByActivity[0];
+  const heroSegmentIndex = heroSeg?.index ?? 1;
+  if (heroSeg) {
+    heroSeg.isHeroMoment = true;
+    heroSeg.suggestedRole = "macro_highlight";
+  }
+  const overviewSeg = frames.find((f) => f.seg.index !== heroSegmentIndex)?.seg;
+  if (overviewSeg) overviewSeg.suggestedRole = "hero_overview";
+  const dofSeg = rankedByActivity.find(
+    (s) => s.index !== heroSegmentIndex && s.index !== overviewSeg?.index,
+  );
+  if (dofSeg) dofSeg.suggestedRole = "dof_insight";
+
+  if (options.outStoryboardPath) {
+    await renderAppStoryboardPng(options.outStoryboardPath, frames, cellW, cellH);
+  }
+  const segments = frames.map((f) => f.seg);
+  const recommendedPalette = buildAppRecommendedPalette(segments, accentCandidates);
+  return {
+    media,
+    detectedCutCount: cuts.length,
+    heroSegmentIndex,
+    recommendedPalette,
+    segments,
     ...(options.outStoryboardPath ? { storyboardPath: options.outStoryboardPath } : {}),
   };
 }

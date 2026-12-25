@@ -1,6 +1,6 @@
 # 5 Công Thức Dựng Đồng Bộ Theo Ngành Hàng (`recipes`)
 
-Dùng lệnh API `getRecipeTemplate("<id>")` hoặc sao chép cấu trúc dưới đây làm điểm khởi đầu, rồi thay `screenClip.path`, câu chữ tiếng Việt và điểm nhấn thương hiệu. Toàn bộ 5 công thức đều đã hiệu chỉnh quầng sáng tách khối cho mẫu máy **Black Titanium** và vượt qua `critiqueScene` với `0` lỗi, `0` cảnh báo.
+Dùng lệnh API `getRecipeTemplate("<id>")` hoặc sao chép cấu trúc dưới đây cho video cực ngắn (`8-9s`). Với video quảng cáo chính `12-22s`, ưu tiên khởi tạo bằng `npx vita-mockup-3d compose --theme <recommendedTheme> --blueprint launch_multi_act` (hoặc `feature_macro_dof`) sau khi chạy `analyze-app` để tránh lặp bố cục slide. Toàn bộ 5 công thức đều đã hiệu chỉnh quầng sáng tách khối cho mẫu máy **Black Titanium**, mặc định `safeZone: "none"`, dùng hard `cut` và vượt qua `critiqueScene` với `0` lỗi, `0` cảnh báo.
 
 | Mã công thức (`id`) | Ngành hàng | Ánh sáng (`lighting.preset`) | Bộ chữ (`typographyPreset`) | Phong cách nền có điểm nhấn |
 | :--- | :--- | :--- | :--- | :--- |

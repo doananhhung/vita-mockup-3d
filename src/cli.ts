@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { readFile, writeFile } from "node:fs/promises";
 import {
+  analyzeAppRecording,
   analyzeReferenceVideo,
   compareVideos,
   composeSceneBlueprint,
@@ -85,7 +86,7 @@ async function handlePreflight(rest: string[]): Promise<void> {
     JSON.stringify(
       {
         ...report,
-        nextStep: "Run `vita-mockup-3d schema` for compact JSON fields, `analyze-ref <ref.mp4>` if matching a reference, or `compose` to scaffold a scene.",
+        nextStep: "Run `vita-mockup-3d schema` for compact JSON fields, `analyze-app <clip.mp4>` to map app UI segments/colors/activity, `analyze-ref <ref.mp4>` if matching a reference, or `compose` to scaffold a scene.",
       },
       null,
       2,
@@ -289,6 +290,28 @@ async function handleRender(rest: string[]): Promise<void> {
   );
 }
 
+async function handleAnalyzeApp(rest: string[]): Promise<void> {
+  const valueFlags = new Set(["--out", "--threshold", "--min-shot", "--max-scenes", "--cell-width"]);
+  const videoPath = findPositionalArg(rest, valueFlags);
+  if (!videoPath) {
+    throw new Error("Usage: vita-mockup-3d analyze-app <clip.mp4> [--out <storyboard.png>] [--threshold 8] [--min-shot 0.6] [--max-scenes 12] [--cell-width 200]");
+  }
+  const outStoryboardPath = parseFlag(rest, "--out");
+  const sceneThreshold = parseFiniteNumberFlag(rest, "--threshold");
+  const minShotSec = parseFiniteNumberFlag(rest, "--min-shot");
+  const maxScenes = parseFiniteNumberFlag(rest, "--max-scenes");
+  const cellWidth = parseFiniteNumberFlag(rest, "--cell-width");
+  const report = await analyzeAppRecording({
+    videoPath,
+    ...(outStoryboardPath ? { outStoryboardPath } : {}),
+    ...(sceneThreshold !== undefined ? { sceneThreshold } : {}),
+    ...(minShotSec !== undefined ? { minShotSec } : {}),
+    ...(maxScenes !== undefined ? { maxScenes } : {}),
+    ...(cellWidth !== undefined ? { cellWidth } : {}),
+  });
+  console.log(JSON.stringify(report, null, 2));
+}
+
 async function handleAnalyzeRef(rest: string[]): Promise<void> {
   const valueFlags = new Set(["--out", "--threshold", "--min-shot", "--max-scenes", "--cell-width"]);
   const videoPath = findPositionalArg(rest, valueFlags);
@@ -449,6 +472,8 @@ async function main(): Promise<void> {
       return handleContactSheet(rest);
     case "render":
       return handleRender(rest);
+    case "analyze-app":
+      return handleAnalyzeApp(rest);
     case "analyze-ref":
       return handleAnalyzeRef(rest);
     case "compare":
@@ -463,7 +488,7 @@ async function main(): Promise<void> {
       return handleBench(rest);
     default:
       console.error(
-        "Commands: preflight | schema [scene|shot|overlay|audio] | devices | guide [topic] [--json] | compose [--theme ...] [--blueprint ...] [--aspect ...] [--out <f>] | inspect <file> | analyze-ref <ref.mp4> [--out <png>] | compare <a.mp4> <b.mp4> --out <png> [--times ...] [--diff-mask] | probe --scene <f> --out <png> [--time N | --shot id] | diff-scene <v1.json> <v2.json> | validate <scene.json> [--critique] | critique <scene.json> | preview --scene <f> --out <png> | contact-sheet --scene <f> --out <png> | render --scene <f> --out <mp4> [--draft] [--skip-critique] | bench [--v2]",
+        "Commands: preflight | schema [scene|shot|overlay|audio] | devices | guide [topic] [--json] | compose [--theme ...] [--blueprint ...] [--aspect ...] [--out <f>] | inspect <file> | analyze-app <clip.mp4> [--out <png>] | analyze-ref <ref.mp4> [--out <png>] | compare <a.mp4> <b.mp4> --out <png> [--times ...] [--diff-mask] | probe --scene <f> --out <png> [--time N | --shot id] | diff-scene <v1.json> <v2.json> | validate <scene.json> [--critique] | critique <scene.json> | preview --scene <f> --out <png> | contact-sheet --scene <f> --out <png> | render --scene <f> --out <mp4> [--draft] [--skip-critique] | bench [--v2]",
       );
       process.exitCode = 1;
   }

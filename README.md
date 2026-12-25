@@ -9,12 +9,12 @@ Do not grep `dist/schema.d.ts` or write manual `ffmpeg`/`PIL` frame-inspection s
 | Step | Command | Purpose |
 | :--- | :--- | :--- |
 | 1. Setup & Schema | `npx vita-mockup-3d preflight` / `npx vita-mockup-3d schema` | Verify runtime and print the compact JSON schema (`< 80` lines) |
-| 2. Reference / Start | `npx vita-mockup-3d analyze-ref ref.mp4 --out ref.png` or `compose --theme midnight_dark --blueprint launch_multi_act --aspect 9:16 --out scene.v1.json` | Dissect a reference video or scaffold a `Theme x Blueprint` scene |
+| 2. Dissect & Start | `npx vita-mockup-3d analyze-app clip.mp4 --out app-map.png` then `compose --theme midnight_dark --blueprint launch_multi_act --aspect 9:16 --out scene.v1.json` | Map UI segments/activity/palette from the app clip (or `analyze-ref` for a reference video) and scaffold a multi-act scene |
 | 3. Check & Inspect | `npx vita-mockup-3d validate scene.v1.json --critique` & `probe --scene scene.v1.json --time 2.5 --out probe.png` | Catch overlaps/contrast (`0` errors) and inspect 1 Full HD frame with `0.1-0.9` coordinate grid (`< 1s`) |
 | 4. Sheet & Render | `npx vita-mockup-3d contact-sheet --scene scene.v1.json --out sheet.png` then `render --scene scene.v1.json --out final.mp4` | `render` auto-runs `critique` before encoding (`--skip-critique` to override) |
 | 5. Before/After QA | `npx vita-mockup-3d diff-scene v1.json v2.json` & `compare a.mp4 b.mp4 --out cmp.png --diff-mask` | Verify targeted edits side-by-side with SSIM and pixel diff heatmap |
 
-## Core 3-Step Architecture (`v2.4.1`)
+## Core 3-Step Architecture (`v2.5.0`)
 
 `vita-mockup-3d` separates rendering into three cache-aware steps so screen swaps, background tweaks, copy edits, transitions, and music changes never re-render 3D geometry unnecessarily:
 
@@ -42,7 +42,7 @@ npm install vita-mockup-3d
 Restricted sandboxes (`EALLOWREMOTE`):
 
 ```bash
-curl -fsSL -o vita-mockup-3d.tgz https://github.com/doananhhung/vita-mockup-3d/releases/download/v2.4.1/vita-mockup-3d-2.4.1.tgz
+curl -fsSL -o vita-mockup-3d.tgz https://github.com/doananhhung/vita-mockup-3d/releases/download/v2.5.0/vita-mockup-3d-2.5.0.tgz
 npm install --no-audit --no-fund ./vita-mockup-3d.tgz
 rm -f ./vita-mockup-3d.tgz
 ```
@@ -56,11 +56,12 @@ npx vita-mockup-3d preflight
 # 2. List bundled devices, lighting/typography presets, recipes, and guide topics
 npx vita-mockup-3d devices
 
-# 3. Read concise domain theory by topic (workflow | lighting | camera-and-shots | color-and-background | typography | audio-and-music | recipes)
-npx vita-mockup-3d guide typography
+# 3. Read concise domain theory by topic (8 topics: workflow | storytelling-and-copy | lighting | camera-and-shots | color-and-background | typography | audio-and-music | recipes)
+npx vita-mockup-3d guide storytelling-and-copy
 
-# 4. Inspect a screen recording (resolution, VFR detection, audio)
+# 4. Inspect a screen recording (technical metadata + functional segments/activity/palette)
 npx vita-mockup-3d inspect ./recording.mp4
+npx vita-mockup-3d analyze-app ./recording.mp4 --out ./app-map.png
 
 # 5. Validate schema AND run aesthetic critique with platform safe-zone checks
 npx vita-mockup-3d validate ./scene.v2.json --critique --safe-zone tiktok

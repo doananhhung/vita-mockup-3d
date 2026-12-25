@@ -157,9 +157,6 @@ function buildBlueprintOverlays(theme: ThemePresetDefinition, shots: BlueprintSh
   if (hasShot("hero")) {
     overlays.push({ id: "bp-hero", kind: "headline", slot: textSlot, shotId: "hero", text: "Thiết kế cho\n*trải nghiệm mượt.*", fontSizePx: 104, fontWeight: 800, colorRgb: [...theme.inkRgb], accentRgb: [...theme.accentRgb], enterAnimation: "blur_in", exitAnimation: "none" });
   }
-  if (hasShot("macro")) {
-    overlays.push({ id: "bp-macro", kind: "headline", slot: "bottom_safe", shotId: "macro", text: "Chính xác *từng chạm.*", fontSizePx: 108, fontWeight: 800, colorRgb: [...theme.inkRgb], accentRgb: [...theme.accentRgb], allowScreenOverlap: true, enterAnimation: "blur_in", exitAnimation: "none" });
-  }
   if (hasShot("dof")) {
     overlays.push({ id: "bp-dof", kind: "counter", slot: "center", shotId: "dof", fontSizePx: 260, fontWeight: 800, colorRgb: [...theme.inkRgb], counter: { from: 0, to: 98, decimals: 0, suffix: "%", unit: "hài lòng", caption: "đo thực tế", locale: "vi-VN", staggerSec: 0.14 }, enterAnimation: "spring_pop", exitAnimation: "none" });
   }
@@ -167,7 +164,7 @@ function buildBlueprintOverlays(theme: ThemePresetDefinition, shots: BlueprintSh
     overlays.push({ id: "bp-duo", kind: "headline", slot: textSlot, shotId: "duo", text: "Trước và *sau.*", fontSizePx: 112, fontWeight: 800, colorRgb: [...theme.inkRgb], accentRgb: [...theme.accentRgb], enterAnimation: "blur_in", exitAnimation: "none" });
   }
   if (hasShot("trio")) {
-    overlays.push({ id: "bp-trio", kind: "headline", slot: textSlot, shotId: "trio", text: "Mọi màn hình.\n*Một trải nghiệm.*", fontSizePx: 104, fontWeight: 800, colorRgb: [...theme.inkRgb], accentRgb: [...theme.accentRgb], enterAnimation: "blur_in", exitAnimation: "none" });
+    overlays.push({ id: "bp-trio", kind: "headline", slot: textSlot, shotId: "trio", text: "Mọi màn hình.\n*Một trải nghiệm.*", fontSizePx: 104, fontWeight: 800, colorRgb: [...theme.inkRgb], accentRgb: [...theme.accentRgb], enterAnimation: "fade_up", exitAnimation: "none" });
   }
   if (hasShot("endcard")) {
     overlays.push({ id: "bp-end-title", kind: "headline", slot: "center", shotId: "endcard", text: "Bắt đầu ngay", fontSizePx: 120, fontWeight: 800, colorRgb: [...theme.inkRgb], enterAnimation: "char_blur_in", exitAnimation: "none" });
@@ -223,6 +220,7 @@ const GUIDES_DIR = path.resolve(__dirname, "..", "assets", "guides");
 
 export type GuideTopicId =
   | "workflow"
+  | "storytelling-and-copy"
   | "lighting"
   | "camera-and-shots"
   | "color-and-background"
@@ -253,6 +251,7 @@ export interface RecipeTemplateSummary {
 
 const GUIDE_CATALOG: readonly GuideTopicSummary[] = [
   { id: "workflow", title: "Quy trình 3 bước & tương tác", summary: "Hỏi 1 vòng vs tự làm thẳng, quản lý phiên bản và tái dùng bộ đệm." },
+  { id: "storytelling-and-copy", title: "Kể chuyện, phân tích app & chống trùng lặp", summary: "Bóc tách clip bằng analyze-app, cấu trúc 5 nhịp, viết copy tiếng Việt và ma trận chống lặp." },
   { id: "lighting", title: "Ánh sáng 3 điểm & bảo vệ OLED", summary: "6 mẫu đèn dựng sẵn, tọa độ cầu và cách tách máy đen khỏi nền tối." },
   { id: "camera-and-shots", title: "Cảnh quay, góc máy & 3 hồi", summary: "Hook-Demo-CTA, ghép framing theo tỷ lệ, giới hạn góc nghiêng và focusRect." },
   { id: "color-and-background", title: "Phối màu & dựng nền có điểm nhấn", summary: "Tách khối máy Black Titanium, nền sáng studio, spotlight halo và ảnh hậu cảnh." },
@@ -286,20 +285,20 @@ function buildThreeActRecipe(params: {
     schemaVersion: "2.0",
     resolution: { width: 1080, height: 1920 },
     fps: 30,
-    safeZone: "tiktok",
+    safeZone: "none",
     lighting: { preset: params.lightingPreset },
     typographyPreset: params.typographyPreset,
     beatSync: { bpm: params.bpm, offsetSec: 0, snapMode: "nearest" },
     shots: [
       { id: "hook", durationSec: 2.6, framing: "bottom_peek", motion: { preset: "rise_in" }, background: structuredClone(params.bgHook) },
-      { id: "demo", durationSec: 3.4, framing: "bottom_peek", motion: { preset: "tilt_settle" }, transitionIn: { type: "crossfade", durationSec: 0.3 }, background: structuredClone(params.bgDemo) },
+      { id: "demo", durationSec: 3.4, framing: "bottom_peek", motion: { preset: "tilt_settle" }, transitionIn: { type: "cut" }, background: structuredClone(params.bgDemo) },
       { id: "cta", durationSec: 2.2, framing: "top_heavy", motion: { preset: "hero_outro" }, background: structuredClone(params.bgCta) },
     ],
     overlays: [
-      { id: "headline-hook", kind: "headline", slot: "top_safe", shotId: "hook", text: params.hookHeadline, colorRgb: [...params.inkRgb], enterAnimation: "mask_reveal" },
+      { id: "headline-hook", kind: "headline", slot: "top_safe", shotId: "hook", text: params.hookHeadline, colorRgb: [...params.inkRgb], enterAnimation: "word_stagger" },
       { id: "sub-hook", kind: "subheadline", slot: "top_safe", shotId: "hook", text: params.hookSub, colorRgb: [...params.mutedRgb], enterAnimation: "fade_up" },
-      { id: "headline-demo", kind: "headline", slot: "top_safe", shotId: "demo", text: params.demoHeadline, colorRgb: [...params.inkRgb], enterAnimation: "fade_up" },
-      { id: "cta-main", kind: "cta_pill", slot: "bottom_safe", shotId: "cta", text: params.ctaLabel, accentRgb: [...params.ctaFillRgb], colorRgb: [...params.ctaTextRgb], enterAnimation: "scale_pop", exitAnimation: "none" },
+      { id: "headline-demo", kind: "headline", slot: "top_safe", shotId: "demo", text: params.demoHeadline, colorRgb: [...params.inkRgb], enterAnimation: "blur_in" },
+      { id: "cta-main", kind: "cta_pill", slot: "bottom_safe", shotId: "cta", text: params.ctaLabel, accentRgb: [...params.ctaFillRgb], colorRgb: [...params.ctaTextRgb], enterAnimation: "spring_pop", exitAnimation: "none" },
     ],
   };
 }
@@ -436,7 +435,7 @@ const SCHEMA_SECTIONS: Readonly<Record<Exclude<SchemaSectionId, "all">, string>>
     "- timing: shotId? AND/OR startSec?, endSec? (defaults to full shot)",
     "- placement: slot?: \"top_safe\"|\"bottom_safe\"|\"left_col\"|\"right_col\"|\"center\" OR anchor?: { xRatio: 0.05..0.95, yRatio: 0.05..0.95 }, offsetXPx?, offsetYPx?, rotationDeg?: -180..180, zIndex?",
     "- text?: string (supports inline *accent* highlight), imagePath?, fontFamily?, fontPath?, fontSizePx?: 1..420, fontWeight?: 100..900, lineHeight?: 0.85..2.0 (uppercase Vietnamese auto-defaults to 1.24, or 1.28 with stacked diacritics), letterSpacingEm?: -0.04..0.25, uppercase?, align?: \"left\"|\"center\"|\"right\"",
-    "- style: colorRgb, accentRgb, buttonShape?: \"pill\"|\"square\", paddingXPx?, paddingYPx?, maxWidthRatio?: 0.1..0.95, maxHeightPx?: 1..600, opacity?: 0..1, elevationShadow?, allowScreenOverlap?, glow?: { colorRgb, opacity, radiusPx }, backdrop?: { colorRgb, opacity, radiusPx, paddingPx }",
+    "- flat style fields (top-level on each overlay object, NOT nested under `style`): colorRgb, accentRgb, buttonShape?: \"pill\"|\"square\", paddingXPx?, paddingYPx?, maxWidthRatio?: 0.1..0.95, maxHeightPx?: 1..600, opacity?: 0..1, elevationShadow?, allowScreenOverlap?, glow?: { colorRgb, opacity, radiusPx }, backdrop?: { colorRgb, opacity, radiusPx, paddingPx }",
     "- animations: enterAnimation / exitAnimation: \"none\"|\"fade_up\"|\"slide_in\"|\"scale_pop\"|\"mask_reveal\"|\"blur_in\"|\"word_stagger\"|\"spring_pop\"|\"char_blur_in\", enterDurationSec?, exitDurationSec?, keyframes?: [{ timeSec, easing?, offsetXPx?, offsetYPx?, scale?, rotationDeg?, opacity?, blurPx? }]",
     "- counter?: { from, to, decimals?: 0..4, prefix?, suffix?, unit?, caption?, locale?, countDurationSec?, staggerSec?: 0..1, unitSizePx?, captionSizePx? }",
     "- callout?: { badgeText?, metaRightText?, subtitle?, iconPath?, cardFillRgb?, cardOpacity?, radiusPx?, minWidthRatio?: 0.1..0.95, paddingXPx?, paddingYPx?, iconSizePx? }",

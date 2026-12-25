@@ -23,7 +23,7 @@
    - `glassReflectionIntensity` chỉ tác động lên lớp kính màn hình `SCREEN_0` ở Bước 2, hoàn toàn không làm sáng thân máy.
    - Cảnh đứng thẳng trên nền sáng (`studio_bright`): giữ `0.02-0.06` để màn hình UI sạch tuyệt đối.
    - Cảnh 3/4 nền tối (`hero_three_quarter`): đặt `0.16-0.26`.
-   - Cảnh ngả sâu / cận cảnh chéo (`low_angle_pitch_reveal`, `diagonal_macro_glide`): đặt `0.45-1.55` kết hợp đèn `key` ở `azimuthDeg: -10, elevationDeg: 55` để tạo vệt phản xạ softbox trắng mịn tự quét qua mặt kính khi máy nghiêng.
+   - Cảnh ngả sâu / cận cảnh chéo (`low_angle_pitch_reveal`, `diagonal_macro_glide`): đặt `0.15-0.45` khi dùng preset `dramatic_rim` mặc định (`envIntensity` cao), hoặc `1.2-1.55` chỉ khi chủ động hạ `lighting.envIntensity` xuống `0.40-0.50` kèm đèn `key` ở `azimuthDeg: -10, elevationDeg: 55` để tạo vệt phản xạ softbox trắng mịn tự quét qua mặt kính mà không làm mờ giao diện tối.
 
 ## 3. Chỉnh Tinh Theo Tọa Độ Cầu (`lighting.lights[]`)
 

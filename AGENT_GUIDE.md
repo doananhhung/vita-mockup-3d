@@ -1,4 +1,4 @@
-# AGENT_GUIDE.md: Operating `vita-mockup-3d` v2.4.1 in Vita Dream Sandbox
+# AGENT_GUIDE.md: Operating `vita-mockup-3d` v2.5.0 in Vita Dream Sandbox
 
 Follow this playbook when building 3D device mockup commercials in a CPU-only sandbox (Node 20+, FFmpeg 5.1+, preinstalled `@napi-rs/canvas` via `NODE_PATH`, no GPU). Never patch files inside `node_modules/vita-mockup-3d`.
 
@@ -6,13 +6,13 @@ Follow this playbook when building 3D device mockup commercials in a CPU-only sa
 
 1. **Install locally (`EALLOWREMOTE` safe):**
    ```bash
-   curl -fsSL -o vita-mockup-3d.tgz https://github.com/doananhhung/vita-mockup-3d/releases/download/v2.4.1/vita-mockup-3d-2.4.1.tgz
+   curl -fsSL -o vita-mockup-3d.tgz https://github.com/doananhhung/vita-mockup-3d/releases/download/v2.5.0/vita-mockup-3d-2.5.0.tgz
    npm install --no-audit --no-fund ./vita-mockup-3d.tgz
    rm -f ./vita-mockup-3d.tgz
    ```
 2. **Never grep `dist/schema.d.ts`:** Run `npx vita-mockup-3d schema` (or `schema overlay` / `schema shot`) for the complete compact JSON field reference (`< 80` lines).
-3. **Never write ad-hoc `ffmpeg`/`PIL` frame-check scripts:** Use `npx vita-mockup-3d probe --scene scene.v1.json --time 2.5 --out probe.png` (1 Full HD frame with `0.1-0.9` grid + `overlayId`/`screen` boxes in `< 1s`), `contact-sheet`, `analyze-ref <ref.mp4>`, `diff-scene`, and `compare <a.mp4> <b.mp4> --out cmp.png --diff-mask`.
-4. **Auto-Critique Guard:** `npx vita-mockup-3d render` automatically runs `critiqueScene` first and aborts on `errorCount > 0` (`--skip-critique` to override). Uppercase multi-line Vietnamese headlines auto-default to `lineHeight >= 1.24` (`1.28` with stacked diacritics such as `Ế`, `Ố`, `Ấ`, `Ứ`), and opaque `backdrop` boxes over sharp `diagonal_macro_glide` / `low_angle_pitch_reveal` screens trigger `MACRO_BACKDROP_OVER_SCREEN`.
+3. **Never write ad-hoc `ffmpeg`/`PIL` frame-check scripts:** Use `npx vita-mockup-3d analyze-app <clip.mp4> --out app-map.png` to dissect app recordings, `probe --scene scene.v1.json --time 2.5 --out probe.png` (1 Full HD frame with `0.1-0.9` grid + `overlayId`/`screen` boxes in `< 1s`), `contact-sheet`, `analyze-ref <ref.mp4>`, `diff-scene`, and `compare <a.mp4> <b.mp4> --out cmp.png --diff-mask`.
+4. **Auto-Critique & Choreography Guard:** `npx vita-mockup-3d render` automatically runs `critiqueScene` first and aborts on `errorCount > 0` (`--skip-critique` to override). Always fix BOTH `error` issues AND anti-monotony `warning` issues (`MONOTONOUS_SHOT_LAYOUT`, `REPETITIVE_MOTION_PRESET`, `MISSING_VISUAL_VARIETY`, `TEXT_ON_EVERY_SHOT`, `REPETITIVE_OVERLAY_ANIMATION`) before final render. Uppercase multi-line Vietnamese headlines auto-default to `lineHeight >= 1.24` (`1.28` with stacked diacritics such as `Ế`, `Ố`, `Ấ`, `Ứ`), and opaque `backdrop` boxes over sharp `diagonal_macro_glide` / `low_angle_pitch_reveal` screens trigger `MACRO_BACKDROP_OVER_SCREEN`.
 5. **Independent App Branding:** When the user asks to omit workspace branding (or advertises an independent app whose UI has its own palette), match backdrop and accent colors to the app UI rather than mixing workspace brand colors.
 
 Caches default to `<cwd>/.cache/vita-mockup-3d` (override with `VITA_CACHE_DIR`) under a single shared LRU cap (`VITA_MAX_CACHE_DISK_BYTES`), keeping `node_modules/vita-mockup-3d` small. `@napi-rs/canvas` is declared as an optional peer dependency and loaded dynamically from `NODE_PATH` in Sandbox.
@@ -20,18 +20,18 @@ Caches default to `<cwd>/.cache/vita-mockup-3d` (override with `VITA_CACHE_DIR`)
 ## 1. Two Interaction Modes With Creators
 
 1. **Clarify 1 round (default):** Use `Ask to clarify` with at most 3-4 focused questions (video goal, visual mood, aspect ratio `9:16` / `4:5` / `1:1` / `16:9`, text/music/voiceover needs), then propose a v2 storyboard and contact sheet before final render.
-2. **Direct build mode:** When the user asks to build directly without questions, pick the closest template from `guide recipes`, adapt copy and brand accents, run `validate --critique`, inspect `contact-sheet`, and render the MP4.
+2. **Direct build mode:** When the user asks to build directly without questions, run `analyze-app <clip.mp4> --out app-map.png`, read `guide storytelling-and-copy`, scaffold with `compose --theme <recommendedTheme> --blueprint launch_multi_act --aspect 9:16 --out scene.v1.json` (or `feature_macro_dof` for shorter ads), adapt copy and app accents, run `validate --critique` (fixing all errors AND choreography warnings), inspect `contact-sheet`, and render the MP4.
 
 ## 2. Standard 3-Step Workflow
 
-1. **Preflight & catalog check:** Run `npx vita-mockup-3d preflight` and `npx vita-mockup-3d devices` once per session to verify WASM SIMD, FFmpeg, `@napi-rs/canvas`, lighting/typography presets, and recipes.
-2. **Consult focused theory on demand:** Run `npx vita-mockup-3d guide <topic>` for only the area you are tuning (`workflow`, `lighting`, `camera-and-shots`, `color-and-background`, `typography`, `audio-and-music`, `recipes`).
-3. **Inspect source media:** Run `npx vita-mockup-3d inspect <clip.mp4>` to verify resolution, duration, VFR status, and audio tracks.
-4. **Author versioned scenes (`scene.v1.json`, `scene.v2.json`):** Never overwrite an approved scene config. Keep `safeZone: "none"` by default (only pass `--safe-zone tiktok` when the user explicitly targets TikTok chrome). For vertical `9:16` shots with top headlines, use `viewport: { centerX: 0.5, centerY: 0.585, heightRatio: 0.61 }` so top and bottom margins stay balanced (`~11%` bottom clearance). Validate schema and aesthetics together:
+1. **Preflight & app dissection:** Run `npx vita-mockup-3d preflight`, `npx vita-mockup-3d inspect <clip.mp4>`, and `npx vita-mockup-3d analyze-app <clip.mp4> --out app-map.png` once per session to verify runtime, map functional segments, detect the highest-activity Hero Moment, and extract `recommendedPalette` (`dominantRgb`, `accentPalette`, `recommendedTheme`).
+2. **Consult storytelling & focused theory on demand:** Read `npx vita-mockup-3d guide storytelling-and-copy` before scripting, plus targeted guides only for what you tune (`workflow`, `lighting`, `camera-and-shots`, `color-and-background`, `typography`, `audio-and-music`, `recipes`).
+3. **Scaffold multi-act choreography (`compose`):** Start from `npx vita-mockup-3d compose --theme <recommendedTheme> --blueprint launch_multi_act --aspect 9:16 --out scene.v1.json` (or `feature_macro_dof`) instead of repeating identical upright `bottom_peek` slides.
+4. **Author versioned scenes (`scene.v1.json`, `scene.v2.json`):** Never overwrite an approved scene config. Keep `safeZone: "none"` by default (only pass `--safe-zone tiktok` when the user explicitly targets TikTok chrome). For vertical `9:16` shots with top headlines, use `viewport: { centerX: 0.5, centerY: 0.585, heightRatio: 0.61 }` so top and bottom margins stay balanced (`~11%` bottom clearance). Validate schema, aesthetics, and choreography together:
    ```bash
    npx vita-mockup-3d validate scene.v1.json --critique
    ```
-   Fix every `error` issue using its `suggestedFix` before rendering.
+   Fix every `error` AND anti-monotony `warning` (`MONOTONOUS_SHOT_LAYOUT`, `REPETITIVE_MOTION_PRESET`, `MISSING_VISUAL_VARIETY`, `TEXT_ON_EVERY_SHOT`, `REPETITIVE_OVERLAY_ANIMATION`) using its `suggestedFix` before rendering.
 5. **Visual QA on 3x3 contact sheet:** Render all 3 steps (phone + screen/bg + typography):
    ```bash
    npx vita-mockup-3d contact-sheet --scene scene.v1.json --out sheet.v1.png
