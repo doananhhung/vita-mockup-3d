@@ -725,14 +725,14 @@ function classifyShotModification(a: ResolvedShot, b: ResolvedShot): { invalidat
   const fields: string[] = [];
   let inv: InvalidationLevel = "none";
   const eq = (x: unknown, y: unknown) => JSON.stringify(x) === JSON.stringify(y);
-  const step1A = { act: a.action, kind: a.kind, dur: a.durationSec, devs: a.devices.map((d) => ({ id: d.id, dev: d.deviceId, z: d.zIndex, fr: d.framing, vp: d.viewport, m: d.motion, l: d.lighting, s: d.shadow, f: d.focusRect })) };
-  const step1B = { act: b.action, kind: b.kind, dur: b.durationSec, devs: b.devices.map((d) => ({ id: d.id, dev: d.deviceId, z: d.zIndex, fr: d.framing, vp: d.viewport, m: d.motion, l: d.lighting, s: d.shadow, f: d.focusRect })) };
+  const step1A = { act: a.action, src: a.action && a.devices.map((d) => d.screenSegment), kind: a.kind, dur: a.durationSec, devs: a.devices.map((d) => ({ fold: d.foldKeyframes, id: d.id, dev: d.deviceId, z: d.zIndex, fr: d.framing, vp: d.viewport, m: d.motion, l: d.lighting, s: d.shadow, f: d.focusRect })) };
+  const step1B = { act: b.action, src: b.action && b.devices.map((d) => d.screenSegment), kind: b.kind, dur: b.durationSec, devs: b.devices.map((d) => ({ fold: d.foldKeyframes, id: d.id, dev: d.deviceId, z: d.zIndex, fr: d.framing, vp: d.viewport, m: d.motion, l: d.lighting, s: d.shadow, f: d.focusRect })) };
   if (!eq(step1A, step1B)) {
     fields.push("step1_3d_geometry_or_lighting");
     inv = maxInvalidation(inv, "step1");
   }
-  const step2A = { bg: a.background, orbs: a.backgroundOrbs, devs: a.devices.map((d) => ({ seg: d.screenSegment, g: d.glassReflectionIntensity, bl: d.blurKeyframes, op: d.opacityKeyframes })) };
-  const step2B = { bg: b.background, orbs: b.backgroundOrbs, devs: b.devices.map((d) => ({ seg: d.screenSegment, g: d.glassReflectionIntensity, bl: d.blurKeyframes, op: d.opacityKeyframes })) };
+  const step2A = { bg: a.background, orbs: a.backgroundOrbs, devs: a.devices.map((d) => ({ seg: d.screenSegment, cover: d.coverScreenSegment, g: d.glassReflectionIntensity, bl: d.blurKeyframes, op: d.opacityKeyframes })) };
+  const step2B = { bg: b.background, orbs: b.backgroundOrbs, devs: b.devices.map((d) => ({ seg: d.screenSegment, cover: d.coverScreenSegment, g: d.glassReflectionIntensity, bl: d.blurKeyframes, op: d.opacityKeyframes })) };
   if (!eq(step2A, step2B)) {
     fields.push("step2_screen_bg_or_dof");
     inv = maxInvalidation(inv, "step2");
