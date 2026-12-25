@@ -275,8 +275,11 @@ fn standard(
         let n_dot_h = n.dot(h).max(0.0);
         let v_dot_h = v.dot(h).max(0.0);
         let fresnel = f0 + (Vec3::ONE - f0) * (1.0 - v_dot_h).powi(5);
-        let specular = fresnel * (ggx(n_dot_h, alpha) * smith_visibility(n_dot_l, n_dot_v, alpha));
-        let mut lit = (diffuse * (Vec3::ONE - fresnel) / PI + specular) * radiance * n_dot_l;
+        let mut specular = fresnel * (ggx(n_dot_h, alpha) * smith_visibility(n_dot_l, n_dot_v, alpha)) * radiance * n_dot_l;
+        if !matches!(light.kind, LightKind::Directional { .. }) {
+            specular = soft_highlight(specular);
+        }
+        let mut lit = diffuse * (Vec3::ONE - fresnel) / PI * radiance * n_dot_l + specular;
         if clearcoat > 0.0 {
             let fc = (0.04 + 0.96 * (1.0 - v_dot_h).powi(5)) * clearcoat;
             let coat = ggx(n_dot_h, cc_alpha) * smith_visibility(n_dot_l, n_dot_v, cc_alpha) * fc;
@@ -350,6 +353,19 @@ pub(crate) fn attenuation(distance: f32, cutoff: f32, decay: f32) -> f32 {
     att
 }
 
+/// Keeps the reflection of a lamp below white. A point has no size, so a lamp near bright metal
+/// would burn a large spot into it, where a real softbox leaves a glow. Dim reflections stay as they are.
+#[inline]
+fn soft_highlight(reflected: Vec3) -> Vec3 {
+    const KNEE: f32 = 0.25;
+    const ROOM: f32 = 0.35;
+    let over = reflected.max_element() - KNEE;
+    if over <= 0.0 {
+        return reflected;
+    }
+    reflected * ((KNEE + over * ROOM / (over + ROOM)) / (KNEE + over))
+}
+
 #[inline]
 fn ggx(n_dot_h: f32, alpha: f32) -> f32 {
     let a2 = alpha * alpha;
@@ -374,4 +390,22 @@ fn env_brdf(roughness: f32, n_dot_v: f32) -> (f32, f32) {
     let r = c0 * roughness + c1;
     let a004 = (r.x * r.x).min((-9.28 * n_dot_v).exp2()) * r.x + r.y;
     (a004 * -1.04 + r.z, a004 * 1.04 + r.w)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lamp_never_burns_out_and_dim_reflections_stay() {
+        let dim = Vec3::new(0.2, 0.1, 0.05);
+        assert_eq!(soft_highlight(dim), dim);
+        let mut last = 0.0;
+        for step in 1..200 {
+            let bright = soft_highlight(Vec3::new(1.0, 0.5, 0.25) * (step as f32 * 0.1));
+            assert!(bright.x > last && bright.x < 0.6, "{bright}");
+            assert!((bright.y / bright.x - 0.5).abs() < 1e-5, "the hue changed: {bright}");
+            last = bright.x;
+        }
+    }
 }
