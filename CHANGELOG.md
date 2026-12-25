@@ -17,6 +17,7 @@
 - `--overwrite`. Without it, an existing output file is an error.
 - `npm test` runs every test, also on Linux ARM64 with FFmpeg 7.1 for each push.
 - `critique` warns with `FLAT_CAMERA` when most phone shots show an upright phone from the front, and with `LATE_PHONE` when the ad opens with text only for more than two seconds.
+- `critique` warns with `REPEATED_PART` when a change of the recording, such as a page that opens, plays in two shots.
 - In `kinetic_launch` the back of the phone rises under the last opening text, 1.5 s into the ad.
 - The 9:16 storyboards keep their texts clear of the TikTok, Reels and Shorts buttons.
 

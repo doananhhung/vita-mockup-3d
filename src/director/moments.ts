@@ -10,9 +10,10 @@ import path from "node:path";
 import { TIME_TOLERANCE_SEC } from "../media/clip.js";
 import type { LayerClip } from "../media/screen.js";
 import type { MeasuredOverlayPlacement } from "../render/overlay.js";
+import { analyzeRecording, type RecordingRect } from "./recording.js";
 import type { MomentConfig, NormalizedTimeline, RecordingConfig, ResolvedOverlay, ResolvedShot } from "../scene/schema.js";
 
-export type MomentIssueCode = "PLACEHOLDER_TEXT" | "RECORDING_CHANGED" | "RECORDING_NOT_CONFIRMED" | "MOMENT_NOT_SHOWN" | "MOMENT_HIDDEN";
+export type MomentIssueCode = "PLACEHOLDER_TEXT" | "RECORDING_CHANGED" | "RECORDING_NOT_CONFIRMED" | "MOMENT_NOT_SHOWN" | "MOMENT_HIDDEN" | "REPEATED_PART";
 
 export interface MomentIssue {
   code: MomentIssueCode;
@@ -288,6 +289,62 @@ function findImpossibleTime(moment: MomentConfig, showings: Showing[]): string |
 export interface MomentReport {
   issues: MomentIssue[];
   sightings: MomentSighting[];
+}
+
+/** A change counts as played when this much of it, with the moment before and after, is played. */
+const MIN_REPEATED_SHARE = 0.6;
+const AROUND_CHANGE_SEC = 0.05;
+/** Share of the recording a change has to cover. A blinking cursor or the clock may play twice; a typed word may not. */
+const MIN_NOTICED_AREA = 0.005;
+
+/** Changes of a recording that the viewer sees play in more than one shot, such as the same page opening twice. */
+export async function findRepeatedParts(scene: MomentScene): Promise<MomentIssue[]> {
+  const { timeline } = scene;
+  const issues: MomentIssue[] = [];
+  const byFile = new Map<string, Showing[]>();
+  // A draft may name a recording that is not there yet. Rendering reports that; here there is nothing to compare.
+  const readable: MomentScene = { ...scene, clipsOf: (shot, deviceIndex) => scene.clipsOf(shot, deviceIndex).catch(() => undefined) };
+  for (const showing of await findShowings(readable)) {
+    if (showing.clip.probe.timeline.still) continue;
+    const file = path.resolve(showing.clip.segment.path);
+    byFile.set(file, [...(byFile.get(file) ?? []), showing]);
+  }
+  for (const [file, showings] of byFile) {
+    if (new Set(showings.map(({ shot }) => shot)).size < 2) continue;
+    const { media, events } = await analyzeRecording({ videoPath: file, maxEvents: Number.MAX_SAFE_INTEGER });
+    for (const event of events) {
+      if (event.rect[2] * event.rect[3] < MIN_NOTICED_AREA * media.displayWidth * media.displayHeight) continue;
+      const part = { startSec: Math.max(0, event.startSec - AROUND_CHANGE_SEC), endSec: event.endSec + AROUND_CHANGE_SEC };
+      const playing = showings.flatMap((showing) => {
+        const step = showing.clip.range.playbackRate / timeline.fps;
+        const frames = showing.clip.frames.flatMap(({ hold, sourceTimeSec }, i) =>
+          i < showing.shot.frameCount && hold === null && sourceTimeSec + step > part.startSec && sourceTimeSec < part.endSec ? [i] : []);
+        return playedSec([{ showing, frames }], part, timeline.fps) >= (part.endSec - part.startSec) * MIN_REPEATED_SHARE ? [{ showing, frame: frames[frames.length >> 1]! }] : [];
+      });
+      // Where the phone is takes far longer to find out than what it plays.
+      if (new Set(playing.map(({ showing }) => showing.shot)).size < 2) continue;
+      const shots = [...new Set(playing.filter(({ showing, frame }) => isCentreInView(scene, showing, frame, event.rect)).map(({ showing }) => showing.shot))];
+      const again = shots[1];
+      if (!again || issues.some((issue) => issue.shotId === again.id)) continue;
+      issues.push({
+        code: "REPEATED_PART", shotId: again.id, timeSec: Number((again.outputStartFrame / timeline.fps).toFixed(2)),
+        measuredValue: `${seconds(event.startSec)} to ${seconds(event.endSec)} of the recording plays in ${shots.map(({ id }) => id).join(", ")}`,
+        threshold: "each change of the recording plays once",
+        message: `Shot "${again.id}" plays a change that the viewer has just seen in "${shots[0]!.id}".`,
+        suggestedFix: `Start the recording in "${again.id}" after ${seconds(event.endSec)}, when the picture has settled, or show another part.`,
+      });
+    }
+  }
+  return issues;
+}
+
+function isCentreInView(scene: MomentScene, { shot, deviceIndex, display, clip }: Showing, frame: number, rect: RecordingRect): boolean {
+  const view = scene.viewAt(shot, deviceIndex, frame, display);
+  const { width, height } = scene.timeline.resolution;
+  if (view.opacity < 0.5 || view.blurPx > (MAX_READABLE_BLUR_PX * Math.min(width, height)) / 1080) return false;
+  const { area } = areaOnDisplay(clip, rect);
+  const at = view.toFrame(area.x + area.width / 2, area.y + area.height / 2);
+  return at !== null && at[0] >= 0 && at[0] < width && at[1] >= 0 && at[1] < height;
 }
 
 /** Finds unreplaced template text, recordings that have changed, and moments a viewer does not get to see. */

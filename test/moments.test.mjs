@@ -66,6 +66,24 @@ test("a video that ends before the result is refused, a held last picture counts
   assert.deepEqual((await check(held)).issues, []);
 });
 
+test("a page that opens in two shots is reported, a settled picture or a shot from behind is not", async () => {
+  const play = (id, startSec, durationSec, extra = {}) => ({ id, durationSec, motion: { preset: "tilt_settle" }, screenSegment: { path: original, startSec }, ...extra });
+  const repeated = async (...shots) => (await critiqueScene({ scene: { ...base, shots } })).issues.filter(({ code }) => code === "REPEATED_PART");
+  const [issue, ...more] = await repeated(play("first", 0, 3), play("second", 2.3, 1));
+  assert.deepEqual([issue.shotId, issue.severity, more.length], ["second", "warning", 0]);
+  assert.match(issue.measuredValue, /plays in first, second$/);
+  assert.deepEqual(await repeated(play("first", 0, 3), play("second", 2.7, 1)), []);
+  assert.deepEqual(await repeated(play("first", 0, 2), play("second", 2, 1)), []);
+  // Only a cursor blinks.
+  const cursor = file("cursor.mp4");
+  ffmpeg(["-f", "lavfi", "-i", `color=c=0x181820:s=${W}x${H}:r=20:d=4`, "-vf", "drawbox=x=40:y=200:w=4:h=16:color=white:t=fill:enable='lt(mod(t,0.8),0.4)'", "-crf", "16", "-pix_fmt", "yuv420p", cursor]);
+  const blink = (id) => play(id, 0, 2, { screenSegment: { path: cursor } });
+  assert.deepEqual(await repeated(blink("first"), blink("second")), []);
+  const back = { deviceRotationDeg: [0, 180, 0], cameraPosition: [0, 0, 0.4], cameraTarget: [0, 0, 0] };
+  const behind = { motion: { preset: "keyframes", keyframes: [{ timeSec: 0, ...back }, { timeSec: 1, ...back }] } };
+  assert.deepEqual(await repeated(play("behind", 2.3, 1, behind), play("front", 2.3, 1)), []);
+});
+
 test("a result outside the close-up is found although it plays", async () => {
   const { issues } = await check(await confirmRecordings(withMoments([zoom(4)])));
   assert.deepEqual(codes(issues), ["MOMENT_HIDDEN"]);

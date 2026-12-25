@@ -48,7 +48,7 @@ import {
 } from "../media/ffmpeg.js";
 import { renderClipSoundBed } from "../media/clip-sound.js";
 import { solveActionShot, type ActionWarning } from "../director/action.js";
-import { checkSceneMoments, findPlaceholders, screenLocator, type MomentReport, type MomentSighting } from "../director/moments.js";
+import { checkSceneMoments, findPlaceholders, findRepeatedParts, screenLocator, type MomentIssue, type MomentReport, type MomentScene, type MomentSighting } from "../director/moments.js";
 import { prepareOutput, publishOutput } from "../media/publish.js";
 import { createLayerClips, openScreenFrames, prepareDeviceClip, type DeviceScreens, type LayerClip, type ScreenFrames } from "../media/screen.js";
 import {
@@ -1291,6 +1291,16 @@ function invert3([a, b, c, d, e, f, g, h, i]: number[]): number[] | null {
  */
 export async function checkMoments(timeline: NormalizedTimeline, runtimeOverrides?: Partial<RuntimeConfig>): Promise<MomentReport> {
   if (timeline.recordings.length === 0) return { issues: findPlaceholders(timeline.overlays), sightings: [] };
+  return withMomentScene(timeline, runtimeOverrides, checkSceneMoments);
+}
+
+/** Parts of a recording that play in more than one shot. Reads the recordings, so only `critique` asks. */
+export async function checkRepeatedParts(timeline: NormalizedTimeline, runtimeOverrides?: Partial<RuntimeConfig>): Promise<MomentIssue[]> {
+  if (timeline.shots.filter((shot) => shot.kind === "device").length < 2) return [];
+  return withMomentScene(timeline, runtimeOverrides, findRepeatedParts);
+}
+
+async function withMomentScene<T>(timeline: NormalizedTimeline, runtimeOverrides: Partial<RuntimeConfig> | undefined, use: (scene: MomentScene) => Promise<T>): Promise<T> {
   const runtime: RuntimeConfig = { ...resolveRuntimeConfig(runtimeOverrides), msaaSamples: 1 };
   const { width, height } = timeline.resolution;
   const probeW = Math.max(120, Math.min(180, width)) & ~1;
@@ -1322,7 +1332,7 @@ export async function checkMoments(timeline: NormalizedTimeline, runtimeOverride
     return screens;
   };
   try {
-    return await checkSceneMoments({
+    return await use({
       timeline,
       clipsOf: async (shot, deviceIndex) => {
         const device = shot.devices[deviceIndex]!;
