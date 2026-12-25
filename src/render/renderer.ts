@@ -58,6 +58,7 @@ import {
   findOverlayFontProblems,
   getOverlaySlotBounds,
   getSafeZoneRects,
+  measureOverlayRectsAtTime,
   type OverlaySession,
 } from "./overlay.js";
 import type { WorkerShotGroup } from "./pass1-worker.js";
@@ -877,8 +878,27 @@ export async function renderMissingPass1GroupsInWorkers(params: {
   }
 }
 
-/** The part of the frame clear of platform UI and of the text slots used during the shot. */
-function actionFreeRegion(timeline: NormalizedTimeline, shot: ResolvedShot): { x: number; y: number; width: number; height: number } {
+type Region = { x: number; y: number; width: number; height: number };
+
+/** A text that would leave less than this share of the region is overlapped instead: the action must stay readable. */
+const MIN_REGION_SHARE = 0.4;
+
+/** The largest part of `region` beside, above or below `rect`. */
+function regionBeside(region: Region, rect: Region): Region {
+  const [right, bottom] = [region.x + region.width, region.y + region.height];
+  if (rect.x >= right || rect.y >= bottom || rect.x + rect.width <= region.x || rect.y + rect.height <= region.y) return region;
+  const parts: Region[] = [
+    { ...region, height: rect.y - region.y },
+    { ...region, y: rect.y + rect.height, height: bottom - rect.y - rect.height },
+    { ...region, width: rect.x - region.x },
+    { ...region, x: rect.x + rect.width, width: right - rect.x - rect.width },
+  ];
+  const area = (part: Region): number => Math.max(0, part.width) * Math.max(0, part.height);
+  return parts.reduce((best, part) => (area(part) > area(best) ? part : best));
+}
+
+/** The part of the frame clear of platform UI and of the texts shown during the shot. */
+async function actionFreeRegion(timeline: NormalizedTimeline, shot: ResolvedShot): Promise<Region> {
   const { width, height } = timeline.resolution;
   const safe = getSafeZoneRects(timeline.safeZone, width, height).safeRect;
   const from = shot.outputStartFrame / timeline.fps;
@@ -892,7 +912,18 @@ function actionFreeRegion(timeline: NormalizedTimeline, shot: ResolvedShot): { x
   const top = slotBounds("top_safe");
   const bottom = slotBounds("bottom_safe");
   const y = top ? top.y + top.height : safe.y;
-  return { x: safe.x, y, width: safe.width, height: (bottom ? bottom.y : safe.y + safe.height) - y };
+  let region: Region = { x: safe.x, y, width: safe.width, height: (bottom ? bottom.y : safe.y + safe.height) - y };
+  const smallest = region.width * region.height * MIN_REGION_SHARE;
+  // Titles placed freely. Floating cards belong on top of the phone, so they do not push it away.
+  for (const overlay of timeline.overlays) {
+    if (!overlay.anchor || !overlay.text || overlay.kind === "callout" || overlay.startSec >= to || overlay.endSec <= from) continue;
+    const timeSec = (Math.max(from, overlay.startSec) + Math.min(to, overlay.endSec)) / 2;
+    for (const { rect } of await measureOverlayRectsAtTime({ width, height, overlays: [overlay], timeSec })) {
+      const rest = regionBeside(region, rect);
+      if (rest.width * rest.height >= smallest) region = rest;
+    }
+  }
+  return region;
 }
 
 /**
@@ -934,12 +965,13 @@ export async function applyActions(
         endSec: shot.action.endSec,
         rect: shot.action.rect,
         ...(shot.action.textPx !== undefined ? { textPx: shot.action.textPx } : {}),
+        tilt: shot.action.tilt,
       },
       segment: { startSec: segment.startSec, playbackRate: segment.playbackRate, ...(endSec !== undefined ? { endSec } : {}) },
       shotDurationSec: shot.frameCount / timeline.fps,
       fps: timeline.fps,
       ...(device.viewport ? { viewport: device.viewport } : {}),
-      freeRegion: actionFreeRegion(timeline, shot),
+      freeRegion: await actionFreeRegion(timeline, shot),
     });
     warnings.push(...solved.warnings);
     const framed = <T extends ResolvedShot | ResolvedDeviceLayer>(target: T): T => {
@@ -951,7 +983,7 @@ export async function applyActions(
         focusRect: solved.focusRect,
       };
     };
-    shots.push({ ...framed(shot), devices: [framed(device)] });
+    shots.push({ ...framed(shot), devices: [{ ...framed(device), actionTarget: solved.target }] });
   }
   return { timeline: { ...timeline, shots }, warnings };
 }

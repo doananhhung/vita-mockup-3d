@@ -401,13 +401,18 @@ function checkFocusRectOverlap(
   rect: PixelRect,
   shot: ResolvedShot,
   checkpoint: ProjectedCheckpoint,
+  timeline: NormalizedTimeline,
   issues: CritiqueIssue[],
   seen: Set<string>,
 ): void {
   const device = shot.devices.find((d) => d.id === checkpoint.deviceLayerId) ?? shot.devices[0];
   if (!checkpoint.screenVisible || !device?.focusRect) return;
   const [fx, fy, fw, fh] = device.focusRect;
-  const focusPx: PixelRect = {
+  const target = device.actionTarget;
+  // A computed close-up knows its target exactly; a text may lie there before and after the action.
+  const shotStartSec = shot.outputStartFrame / timeline.fps;
+  if (target && (overlay.startSec >= shotStartSec + target.toSec || overlay.endSec <= shotStartSec + target.fromSec)) return;
+  const focusPx: PixelRect = target ?? {
     x: Math.round(checkpoint.screenBbox.x + fx * checkpoint.screenBbox.width),
     y: Math.round(checkpoint.screenBbox.y + fy * checkpoint.screenBbox.height),
     width: Math.round(fw * checkpoint.screenBbox.width),
@@ -464,7 +469,7 @@ function checkPlacementOverlapAndSafeZone(
         : `Pair shot "${shot.id}" framing ("bottom_peek"/"top_heavy") with the opposite slot ("top_safe"/"bottom_safe") or adjust offsetYPx.`,
     });
   }
-  checkFocusRectOverlap(overlay, rect, shot, checkpoint, issues, seen);
+  checkFocusRectOverlap(overlay, rect, shot, checkpoint, timeline, issues, seen);
   const hitZone = obstructedZones.find((zone) => rectsIntersect(rect, zone, 2));
   if (hitZone) {
     pushUniqueIssue(issues, seen, {

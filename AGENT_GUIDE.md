@@ -110,7 +110,8 @@ A whole phone in a vertical video leaves the text on its screen too small to rea
 
 - `startSec` and `endSec` are seconds of the recording; `rect` is `[x, y, width, height]` and `textPx` the letter height, both in recording pixels.
 - The shot must be long enough to reach the end of the action, and takes no `devices`, `focusRect` or keyframes.
-- This close-up is straight and flat. Use it for one or two shots in an ad; `critique` reports `FLAT_CAMERA` when most shots are like that.
+- The phone leans to the left in the close-up, so it looks like an object and not like a screenshot. Set `"tilt": "right"` for the second close-up of an ad. It leans less when the text would become too small; `"tilt": "none"` keeps it flat.
+- Keep `rect` to the part that matters. The camera moves that part clear of the titles of the shot, which a `rect` of the whole screen does not allow.
 - The close-up fills the frame, so give titles on that shot a `backdrop` (opacity 0.35 or more), and look at the frame with `probe`: the card must lie on an empty part of the app or below the phone, never on a row, number or button. Move it with `offsetYPx`.
 - Heed `ACTION_TEXT_TOO_SMALL` and `RECORDING_TOO_SMALL` warnings from `critique` and `render`.
 

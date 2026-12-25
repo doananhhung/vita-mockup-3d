@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import { test } from "node:test";
-import { renderPreview, renderVideo } from "../dist/index.js";
+import { critiqueScene, renderPreview, renderVideo } from "../dist/index.js";
 import { applyActions } from "../dist/render/renderer.js";
 import { normalizeScene } from "../dist/scene/schema.js";
 import { ffmpeg, freshDir } from "./helpers.mjs";
@@ -28,7 +28,7 @@ const scene = (deviceId, width, height) => ({
   background: { type: "solid", rgb: [20, 60, 40] },
   shots: [{
     id: "act", durationSec: 4, motion: { preset: "focus_zoom" }, screenSegment: { path: recording },
-    action: { startSec: 2, endSec: 3, rect: RECT },
+    action: { startSec: 2, endSec: 3, rect: RECT, tilt: "none" },
   }],
 });
 
@@ -89,6 +89,34 @@ for (const deviceId of ["iphone-15-pro-max", "android-pixel-8"]) {
     });
   }
 }
+
+for (const tilt of ["left", "right"]) {
+  test(`a close-up leaning ${tilt} still shows the action where the solver says`, { timeout: 120000 }, async () => {
+    const input = scene("iphone-15-pro-max", 360, 640);
+    input.shots[0].action.tilt = tilt;
+    const { timeline } = await applyActions(normalizeScene(input));
+    const [{ actionTarget: target, motion }] = timeline.shots[0].devices;
+    assert.ok(Math.abs(motion.keyframes.at(-1).deviceRotationDeg[1]) > 4);
+    const outputPath = file(`tilt-${tilt}.png`);
+    await renderPreview({ scene: input, outputPath, frameIndex: 25, transparent: false });
+    const [seen] = boxes(outputPath, 360, 640);
+    const expected = [target.x, target.y, target.x + target.width, target.y + target.height];
+    seen.forEach((value, i) => assert.ok(Math.abs(value - expected[i]) <= [360, 640][i % 2] * 0.02,
+      `rendered ${seen} but predicted ${expected.map(Math.round)}`));
+  });
+}
+
+test("a close-up keeps its action clear of a title placed by anchor", { timeout: 120000 }, async () => {
+  for (const yRatio of [0.2, 0.75]) {
+    const input = { ...scene("iphone-15-pro-max", 1080, 1920), overlays: [{
+      id: "title", kind: "headline", shotId: "act", text: "Two lines\nof text", fontSizePx: 92,
+      anchor: { xRatio: 0.5, yRatio }, backdrop: { colorRgb: [0, 0, 0], opacity: 0.9, paddingPx: 36 },
+    }] };
+    input.shots[0].action.rect = yRatio < 0.5 ? [30, 60, 330, 200] : [30, 560, 330, 240];
+    const { issues } = await critiqueScene({ scene: input });
+    assert.deepEqual(issues.filter((issue) => issue.code === "TEXT_OVERLAPS_FOCUS_RECT"), [], `title at ${yRatio}`);
+  }
+});
 
 test("an action works on a still image, and on the scene's own screenClip", { timeout: 120000 }, async () => {
   const picture = file("still.jpg");

@@ -186,6 +186,41 @@ test("without a measured screen centre the target still stays in the region", ()
   }
 });
 
+test("a tilted close-up keeps the whole target in the region, or stays flat to keep text readable", () => {
+  // The renderer turns the phone about x, then y, then z.
+  const turn = ([x, y, z], [a, b, c]) => {
+    const rad = Math.PI / 180;
+    const spin = (p, q, deg) => [p * Math.cos(deg * rad) - q * Math.sin(deg * rad), p * Math.sin(deg * rad) + q * Math.cos(deg * rad)];
+    [x, y] = spin(x, y, c);
+    [z, x] = spin(z, x, b);
+    [y, z] = spin(y, z, a);
+    return [x, y, z];
+  };
+  let tilted = 0;
+  let cases = 0;
+  for (const device of DEVICES) for (const tilt of ["left", "right"]) for (const frame of [{ width: 1080, height: 1920 }, { width: 1920, height: 1080 }]) {
+    for (const rect of [[40, 200, 300, 160], [20, 20, 500, 1100], [400, 1000, 120, 120], [0, 600, 540, 90]]) {
+      const freeRegion = { x: frame.width * 0.08, y: frame.height * 0.2, width: frame.width * 0.8, height: frame.height * 0.6 };
+      const input = base({ ...device, frame, freeRegion, action: { startSec: 2, endSec: 4, rect, textPx: 20, tilt } });
+      const result = solveActionShot(input);
+      const flat = solveActionShot({ ...input, action: { ...input.action, tilt: "none" } });
+      const pose = result.keyframes.at(-1);
+      const [x, y, w, h] = rect;
+      for (const [u, v] of [[x, y], [x + w, y], [x, y + h], [x + w, y + h]]) {
+        const local = worldOf(input, { devicePosition: [0, 0, 0] }, u, v);
+        const world = turn(local, pose.deviceRotationDeg).map((value, i) => value + pose.devicePosition[i]);
+        const [px, py] = project(pose, world, frame);
+        assert.ok(px >= freeRegion.x && px <= freeRegion.x + freeRegion.width && py >= freeRegion.y && py <= freeRegion.y + freeRegion.height,
+          `${tilt} ${rect} in ${frame.width}: ${px}, ${py}`);
+      }
+      assert.equal(result.warnings.length, flat.warnings.length);
+      cases++;
+      if (pose.deviceRotationDeg[1] !== 0) tilted++;
+    }
+  }
+  assert.ok(tilted > cases / 2, `only ${tilted} of ${cases} were tilted`);
+});
+
 test("the camera is still from 0.25 s before the action to its end", () => {
   const cases = [
     { startSec: 4, rate: 1, moves: true },

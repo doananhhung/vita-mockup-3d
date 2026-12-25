@@ -2,12 +2,13 @@
  * Turns "the agent did X in this part of the recording" into ordinary camera keyframes for a still,
  * readable close-up. Pure: numbers in, keyframes out.
  *
- * World units are metres. The phone is not rotated, the camera looks straight down -Z and `cameraFovDeg`
- * is vertical, as in the renderer.
+ * World units are metres. The camera looks straight down -Z and `cameraFovDeg` is vertical, as in the
+ * renderer. With a `tilt` the phone turns about the target, so the target stays where it was framed.
  */
 
 export type ActionRect = [x: number, y: number, w: number, h: number];
 type Vec3 = [number, number, number];
+export type ActionTilt = "left" | "right" | "none";
 
 export interface ActionShotInput {
   shotId: string;
@@ -23,7 +24,7 @@ export interface ActionShotInput {
   /** Size of the recording as displayed (after rotation). */
   recording: { width: number; height: number };
   fit: "contain" | "cover";
-  action: { startSec: number; endSec: number; rect: ActionRect; textPx?: number };
+  action: { startSec: number; endSec: number; rect: ActionRect; textPx?: number; tilt?: ActionTilt };
   /** `endSec` is the end of the segment, or the length of the recording when the segment has none. */
   segment: { startSec: number; endSec?: number; playbackRate: number };
   shotDurationSec: number;
@@ -54,6 +55,8 @@ export interface ActionShot {
   floatAmplitude: 0;
   /** The target as shares of the screen: [x, y, w, h]. */
   focusRect: ActionRect;
+  /** Where the target is in the close view, in pixels of the frame, and when the shot holds it (seconds of the shot). */
+  target: { x: number; y: number; width: number; height: number; fromSec: number; toSec: number };
   /** Output pixels per recording pixel in the close view. */
   k: number;
   warnings: ActionWarning[];
@@ -84,6 +87,14 @@ const MAX_PAN_PER_SEC = 0.25;
 const MAX_ZOOM_PER_SEC = 1.2;
 /** Peak speed of a sine ease-in-out relative to its average speed. */
 const SINE_PEAK = Math.PI / 2;
+/** How the phone leans in a tilted close-up: enough to show its depth, with text still easy to read. */
+const TILT_DEG: Vec3 = [-12, 16, 9];
+/** Weaker tilts to try when the full one would make the text too small. */
+const TILT_STRENGTHS = [1, 0.6, 0.3];
+/** A shot that opens on the close view starts this much more tilted and settles. */
+const OPENING_TILT = 1.7;
+/** A shorter settling reads as a twitch. */
+const MIN_SETTLE_SEC = 0.3;
 /** Rounding noise allowed in comparisons. */
 const EPS = 1e-9;
 
@@ -115,6 +126,14 @@ export function assertActionAllowed(
   if (shot.screenSegment === undefined && !hasSceneClip) {
     fail(shot.id, "screenSegment", null, "Add a screenSegment to the shot, or a screenClip to the scene.");
   }
+}
+
+/** Turns a vector the way the renderer turns the phone: about x, then y, then z. */
+function rotate([x, y, z]: Vec3, rotationDeg: Vec3): Vec3 {
+  const [a, b, c] = rotationDeg.map((deg) => (deg * Math.PI) / 180) as Vec3;
+  const [x1, y1] = [x * Math.cos(c) - y * Math.sin(c), x * Math.sin(c) + y * Math.cos(c)];
+  const [x2, z2] = [x1 * Math.cos(b) + z * Math.sin(b), z * Math.cos(b) - x1 * Math.sin(b)];
+  return [x2, y1 * Math.cos(a) - z2 * Math.sin(a), y1 * Math.sin(a) + z2 * Math.cos(a)];
 }
 
 export function solveActionShot(input: ActionShotInput): ActionShot {
@@ -202,21 +221,58 @@ export function solveActionShot(input: ActionShotInput): ActionShot {
   const kView = Math.min(rw / Math.max(w, CONTEXT_WIDTH_SHARE * sw), rh / Math.max(h, CONTEXT_HEIGHT_SHARE * sh));
   const kRead = (MIN_TEXT_PX * (Math.min(frame.width, frame.height) / 1080)) / textPx;
   const kWide = enlargementAt(openZ);
-  const k = Math.min(kFit, enlargementAt(MIN_CAMERA_DISTANCE), Math.max(kRead, kWide, Math.min(kView, MAX_SHARP_ENLARGEMENT)));
-  const closeZ = surfaceZ + (m * focal) / k;
+  let k = Math.min(kFit, enlargementAt(MIN_CAMERA_DISTANCE), Math.max(kRead, kWide, Math.min(kView, MAX_SHARP_ENLARGEMENT)));
+  let closeZ = surfaceZ + (m * focal) / k;
 
   // Where a centred phone would put the target, moved as little as needed to keep all of it in the region.
   const clamp = (value: number, low: number, high: number): number => Math.min(high, Math.max(low, value));
-  const tx = clamp(frame.width / 2 + (x + w / 2 - sw / 2) * k, rx + (w * k) / 2, rx + rw - (w * k) / 2);
-  const ty = clamp(frame.height / 2 + (y + h / 2 - sh / 2) * k, ry + (h * k) / 2, ry + rh - (h * k) / 2);
+  let tx = clamp(frame.width / 2 + (x + w / 2 - sw / 2) * k, rx + (w * k) / 2, rx + rw - (w * k) / 2);
+  let ty = clamp(frame.height / 2 + (y + h / 2 - sh / 2) * k, ry + (h * k) / 2, ry + rh - (h * k) / 2);
+  let target = { x: tx - (w * k) / 2, y: ty - (h * k) / 2, width: w * k, height: h * k };
+  let closeRotation: Vec3 = [0, 0, 0];
+  const tilt = action.tilt ?? "none";
+  const mirror = tilt === "right" ? -1 : 1;
+  for (const strength of tilt === "none" ? [] : TILT_STRENGTHS) {
+    const rotation: Vec3 = [TILT_DEG[0] * strength, TILT_DEG[1] * strength * mirror, TILT_DEG[2] * strength * mirror];
+    const corners = [[-1, -1], [1, -1], [-1, 1], [1, 1]].map(([sx, sy]) => rotate([(sx! * w * m) / 2, (sy! * h * m) / 2, 0], rotation));
+    // Perspective makes the near corners larger, so pull back and shift until all four are in the region.
+    let [tk, px, py] = [k, tx, ty];
+    let box = target;
+    let inside = false;
+    for (let i = 0; i < 60 && !inside; i++) {
+      const distance = (m * focal) / tk;
+      const at = corners.map(([cx, cy, cz]) => {
+        const scale = distance / (distance - cz);
+        return [frame.width / 2 + (px - frame.width / 2 + cx * (focal / distance)) * scale, frame.height / 2 + (py - frame.height / 2 - cy * (focal / distance)) * scale] as const;
+      });
+      const [left, right] = [Math.min(...at.map((p) => p[0])), Math.max(...at.map((p) => p[0]))];
+      const [top, bottom] = [Math.min(...at.map((p) => p[1])), Math.max(...at.map((p) => p[1]))];
+      box = { x: left, y: top, width: right - left, height: bottom - top };
+      inside = left >= rx - 0.5 && right <= rx + rw + 0.5 && top >= ry - 0.5 && bottom <= ry + rh + 0.5;
+      if (inside) break;
+      tk *= Math.min(1, rw / box.width, rh / box.height);
+      px += clamp(left, rx, Math.max(rx, rx + rw - box.width)) - left;
+      py += clamp(top, ry, Math.max(ry, ry + rh - box.height)) - top;
+    }
+    if (!inside || tk < Math.min(k, kRead) * (1 - EPS)) continue;
+    [k, tx, ty, target, closeRotation] = [tk, px, py, box, rotation];
+    closeZ = surfaceZ + (m * focal) / k;
+    break;
+  }
   const camX = worldX - ((tx - frame.width / 2) * (closeZ - surfaceZ)) / focal;
   const camY = worldY + ((ty - frame.height / 2) * (closeZ - surfaceZ)) / focal;
 
-  const pose = (timeSec: number, camera: Vec3, easing: ActionKeyframe["easing"] = "linear"): ActionKeyframe => ({
+  /** Where the phone must be so that turning it leaves the target in place. */
+  const turnedAboutTarget = (rotation: Vec3): Vec3 => {
+    const arm: Vec3 = [worldX - devicePosition[0], worldY - devicePosition[1], surfaceZ];
+    const turned = rotate(arm, rotation);
+    return devicePosition.map((value, i) => value + arm[i]! - turned[i]!) as Vec3;
+  };
+  const pose = (timeSec: number, camera: Vec3, easing: ActionKeyframe["easing"] = "linear", rotation: Vec3 = [0, 0, 0]): ActionKeyframe => ({
     timeSec,
     easing,
-    devicePosition: [...devicePosition],
-    deviceRotationDeg: [0, 0, 0],
+    devicePosition: turnedAboutTarget(rotation),
+    deviceRotationDeg: [...rotation],
     deviceScale: 1,
     cameraPosition: [...camera],
     cameraTarget: [camera[0], camera[1], 0],
@@ -238,11 +294,14 @@ export function solveActionShot(input: ActionShotInput): ActionShot {
   if (arrive >= move - EPS) {
     keyframes = [pose(0, open)];
     if (arrive - move > EPS) keyframes.push(pose(arrive - move, open));
-    keyframes.push(pose(arrive, close, "ease_in_out_sine"));
-    if (duration - arrive > EPS) keyframes.push(pose(duration, close));
+    keyframes.push(pose(arrive, close, "ease_in_out_sine", closeRotation));
+    if (duration - arrive > EPS) keyframes.push(pose(duration, close, "linear", closeRotation));
   } else {
     // The renderer ignores a list with fewer than two keyframes.
-    keyframes = [pose(0, close), pose(duration, close)];
+    const settles = arrive >= MIN_SETTLE_SEC && closeRotation.some((deg) => deg !== 0);
+    keyframes = settles
+      ? [pose(0, close, "linear", closeRotation.map((deg) => deg * OPENING_TILT) as Vec3), pose(arrive, close, "ease_in_out_sine", closeRotation), pose(duration, close, "linear", closeRotation)]
+      : [pose(0, close, "linear", closeRotation), pose(duration, close, "linear", closeRotation)];
   }
 
   const share = (start01: number, size01: number): [number, number] => {
@@ -265,5 +324,5 @@ export function solveActionShot(input: ActionShotInput): ActionShot {
       message: `Shot "${shotId}": recording width = ${sw} is enlarged ${k.toFixed(2)} times (limit ${MAX_SHARP_ENLARGEMENT}). Record at ${Math.ceil((sw * k) / MAX_SHARP_ENLARGEMENT)} px wide or more.`,
     });
   }
-  return { keyframes, floatAmplitude: 0, focusRect: [fx, fy, fw, fh], k, warnings };
+  return { keyframes, floatAmplitude: 0, focusRect: [fx, fy, fw, fh], target: { ...target, fromSec: Math.max(0, start), toSec: end }, k, warnings };
 }

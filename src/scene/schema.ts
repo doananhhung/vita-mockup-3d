@@ -715,6 +715,8 @@ export const actionSchema = strictV2({
   rect: z.tuple([z.number().min(0), z.number().min(0), z.number().positive(), z.number().positive()]),
   /** Letter height in pixels of the recording. */
   textPx: z.number().positive().optional(),
+  /** Which way the phone leans in the close-up; "none" keeps it upright and flat. */
+  tilt: z.enum(["left", "right", "none"]).default("left"),
 });
 export type ActionConfig = z.infer<typeof actionSchema>;
 
@@ -887,6 +889,8 @@ export interface ResolvedOverlay {
 }
 
 export interface ResolvedDeviceLayer {
+  /** Set by a computed close-up: its target in pixels of the frame, and when the shot holds it (seconds of the shot). */
+  actionTarget?: { x: number; y: number; width: number; height: number; fromSec: number; toSec: number };
   id: string;
   deviceId: string;
   zIndex: number;

@@ -3,7 +3,7 @@
 ## Unreleased
 
 ### Added
-- `shot.action` with the motion preset `focus_zoom`: name when and where something happens in the recording, and the camera frames a readable close-up of it.
+- `shot.action` with the motion preset `focus_zoom`: name when and where something happens in the recording, and the camera frames a readable close-up of it, with the phone leaning left or right (`tilt`) and the action clear of the shot's titles.
 - Be Vietnam Pro ships with the package, and a warning names text that a font cannot draw.
 - `fit` (`contain` or `cover`), `padRgb`, `playbackRate` and a clip's own sound work the same in version 1.0 and 2.0 scenes.
 - `--overwrite`. Without it, an existing output file is an error.
