@@ -1,0 +1,377 @@
+/**
+ * Checks that a finished video really shows what its author says it shows. A scene can name the moments
+ * of a recording that matter: an action such as typing, and the result it leads to. Times and places
+ * belong to one recording, so they are tied to the content of its file and not to its name.
+ */
+import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { stat } from "node:fs/promises";
+import path from "node:path";
+import { TIME_TOLERANCE_SEC } from "../media/clip.js";
+import type { LayerClip } from "../media/screen.js";
+import type { MeasuredOverlayPlacement } from "../render/overlay.js";
+import type { MomentConfig, NormalizedTimeline, RecordingConfig, ResolvedOverlay, ResolvedShot } from "../scene/schema.js";
+
+export type MomentIssueCode = "PLACEHOLDER_TEXT" | "RECORDING_CHANGED" | "RECORDING_NOT_CONFIRMED" | "MOMENT_NOT_SHOWN" | "MOMENT_HIDDEN";
+
+export interface MomentIssue {
+  code: MomentIssueCode;
+  shotId?: string;
+  overlayId?: string;
+  momentId?: string;
+  timeSec?: number;
+  measuredValue: string;
+  threshold: string;
+  message: string;
+  suggestedFix: string;
+}
+
+/** Where one moment can be seen in the finished video. */
+export interface MomentSighting {
+  recording: string;
+  momentId: string;
+  kind: MomentConfig["kind"];
+  /** Seconds of the finished video during which the moment is on, in one shot. */
+  shots: Array<{ shotId: string; deviceId: string; fromSec: number; toSec: number }>;
+  /** How long it is on screen, and how much of that a viewer can see. */
+  shownSec: number;
+  readableSec: number;
+}
+
+/** A display in one frame: takes a point of the frame in pixels to its place on the display, both 0 to 1 inside. */
+export type ScreenLocator = (x: number, y: number) => [u: number, v: number] | null;
+
+export interface FrameView {
+  /** From a place on the display to the frame; `null` behind the camera or when the display faces away. */
+  toFrame(u: number, v: number): [x: number, y: number] | null;
+  /** Displays of phones drawn later, which cover this one. */
+  inFront: ScreenLocator[];
+  blurPx: number;
+  opacity: number;
+}
+
+/** What the checks need from the renderer. */
+export interface MomentScene {
+  timeline: NormalizedTimeline;
+  /** The recordings of one phone, prepared as for rendering. */
+  clipsOf(shot: ResolvedShot, deviceIndex: number): Promise<LayerClip | undefined>;
+  viewAt(shot: ResolvedShot, deviceIndex: number, localFrame: number, display: "main" | "cover"): FrameView;
+  overlaysAt(timeSec: number): MeasuredOverlayPlacement[];
+}
+
+/** A result needs this long on screen to be understood, unless the moment says otherwise. */
+const DEFAULT_RESULT_SEC = 1;
+/** Share of an action that has to be played. The rest may fall to rounding and to cuts between keystrokes. */
+const MIN_ACTION_SHARE = 0.9;
+/** Share of the area of a moment that has to be in view, and share of its time during which it is. */
+const MIN_AREA_IN_VIEW = 0.85;
+const MIN_ACTION_READABLE_SHARE = 0.6;
+/** Views are checked this often, up to this many per phone and moment. */
+const VIEW_STEP_SEC = 0.2;
+const MAX_VIEWS = 24;
+/** The area of a moment is checked at this many points per side. */
+const GRID = 8;
+/** On a frame whose short side is 1080. */
+const MAX_READABLE_BLUR_PX = 4;
+
+const seconds = (value: number): string => `${Number(value.toFixed(2))} s`;
+const samePath = (a: string, b: string): boolean => path.resolve(a) === path.resolve(b);
+
+const hashes = new Map<string, Promise<string>>();
+
+/** SHA-256 of a file's content, read again only when the file has changed. */
+export async function hashRecording(file: string): Promise<string> {
+  const { size, mtimeMs, ctimeMs } = await stat(file);
+  const key = `${path.resolve(file)}|${size}|${mtimeMs}|${ctimeMs}`;
+  let found = hashes.get(key);
+  if (!found) {
+    found = (async () => {
+      const hash = createHash("sha256");
+      for await (const chunk of createReadStream(file)) hash.update(chunk as Buffer);
+      return hash.digest("hex");
+    })();
+    hashes.set(key, found);
+    found.catch(() => hashes.delete(key));
+  }
+  return found;
+}
+
+/** Copy of a template that nobody has replaced: the whole text stands in square brackets. */
+export function findPlaceholders(overlays: ResolvedOverlay[]): MomentIssue[] {
+  const isPlaceholder = (text: string | undefined): text is string => text !== undefined && /^\s*\[[^[\]]*\]\s*$/.test(text);
+  return overlays.flatMap((overlay) => {
+    const text = [overlay.text, overlay.callout?.subtitle, overlay.callout?.badgeText, overlay.counter?.caption].find(isPlaceholder);
+    if (text === undefined) return [];
+    return [{
+      code: "PLACEHOLDER_TEXT" as const, overlayId: overlay.id, timeSec: Number(overlay.startSec.toFixed(2)),
+      measuredValue: text, threshold: "no text in square brackets",
+      message: `Overlay "${overlay.id}" still shows the template text ${JSON.stringify(text)}.`,
+      suggestedFix: `Write the real text of "${overlay.id}", or remove the overlay.`,
+    }];
+  });
+}
+
+async function findRecordingProblem(recording: RecordingConfig): Promise<MomentIssue | null> {
+  const actual = await hashRecording(recording.path).catch(() => null);
+  if (actual === null) {
+    return {
+      code: "RECORDING_CHANGED", measuredValue: "file not found", threshold: "a readable file",
+      message: `recordings lists "${recording.path}", which cannot be read.`,
+      suggestedFix: "Give the path of the recording the shots play.",
+    };
+  }
+  const confirm = "Look at the moments in it (moments <scene.json> --out moments.png), correct their times and rects, then run moments <scene.json> --confirm --save <new-scene.json>.";
+  if (recording.sha256 === undefined) {
+    return {
+      code: "RECORDING_NOT_CONFIRMED", measuredValue: "no sha256", threshold: "sha256 of the recording the times were read from",
+      message: `Nobody has confirmed that the times and places in this scene fit the recording "${recording.path}".`, suggestedFix: confirm,
+    };
+  }
+  if (recording.sha256.toLowerCase() === actual) return null;
+  return {
+    code: "RECORDING_CHANGED", measuredValue: actual, threshold: recording.sha256,
+    message: `The content of "${recording.path}" is not the recording this scene was made for, so its times and places may be wrong.`,
+    suggestedFix: `If it was replaced on purpose, use swap-recording. Otherwise: ${confirm}`,
+  };
+}
+
+interface Showing {
+  shot: ResolvedShot;
+  deviceIndex: number;
+  display: "main" | "cover";
+  clip: LayerClip;
+}
+
+async function findShowings(scene: MomentScene): Promise<Showing[]> {
+  const showings: Showing[] = [];
+  for (const shot of scene.timeline.shots) {
+    for (let deviceIndex = 0; deviceIndex < shot.devices.length; deviceIndex++) {
+      const clip = await scene.clipsOf(shot, deviceIndex);
+      if (!clip) continue;
+      showings.push({ shot, deviceIndex, display: "main", clip });
+      if (clip.cover) showings.push({ shot, deviceIndex, display: "cover", clip: clip.cover });
+    }
+  }
+  return showings;
+}
+
+/** Frames of the shot that show the moment on their own, without a crossfade. */
+function framesShowing(showing: Showing, moment: MomentConfig, timeline: NormalizedTimeline): number[] {
+  const { shot, clip } = showing;
+  const next = timeline.shots[shot.shotIndex + 1];
+  const first = shot.transitionIn.overlapFrames;
+  const last = shot.frameCount - (next?.transitionIn.overlapFrames ?? 0);
+  const times = clip.probe.timeline.frameTimesSec;
+  const frames: number[] = [];
+  for (let i = first; i < last; i++) {
+    const choice = clip.frames[i]!;
+    if (choice.hold === "after" && !clip.segment.holdEndFrame) continue;
+    // The picture on screen decides, not the clock: a held last frame goes on showing what is in it.
+    const from = times[choice.sourceIndex]!;
+    const until = times[choice.sourceIndex + 1] ?? clip.probe.timeline.endSec;
+    if (from < (moment.endSec ?? Number.POSITIVE_INFINITY) - TIME_TOLERANCE_SEC && until > moment.startSec + TIME_TOLERANCE_SEC) frames.push(i);
+  }
+  return frames;
+}
+
+/** Seconds of the recording between the start and end of the moment that are played, in any shot. */
+function playedSec(played: Array<{ showing: Showing; frames: number[] }>, moment: { startSec: number; endSec: number }, fps: number): number {
+  const parts = played.flatMap(({ showing: { clip }, frames }) =>
+    frames.filter((i) => clip.frames[i]!.hold === null).map((i) => {
+      const from = clip.frames[i]!.sourceTimeSec;
+      return [Math.max(moment.startSec, from), Math.min(moment.endSec, from + clip.range.playbackRate / fps)] as const;
+    }),
+  ).sort((a, b) => a[0] - b[0]);
+  let total = 0;
+  let reached = moment.startSec;
+  for (const [from, to] of parts) {
+    if (to <= reached) continue;
+    total += to - Math.max(from, reached);
+    reached = to;
+  }
+  return total;
+}
+
+type Obstacle = "outside the frame" | "turned away or out of the picture" | "blurred" | "faded out" | "behind another phone" | `behind the overlay "${string}"`;
+
+/** Why most of the area cannot be seen, or `null` when it can. */
+function findObstacle(area: Rect01, view: FrameView, placements: MeasuredOverlayPlacement[], frame: { width: number; height: number }): Obstacle | null {
+  if (view.opacity < 0.5) return "faded out";
+  if (view.blurPx > (MAX_READABLE_BLUR_PX * Math.min(frame.width, frame.height)) / 1080) return "blurred";
+  const lost = new Map<Obstacle, number>();
+  for (let row = 0; row < GRID; row++) {
+    for (let col = 0; col < GRID; col++) {
+      const at = view.toFrame(area.x + (area.width * (col + 0.5)) / GRID, area.y + (area.height * (row + 0.5)) / GRID);
+      let obstacle: Obstacle | undefined;
+      if (!at) obstacle = "turned away or out of the picture";
+      else if (at[0] < 0 || at[1] < 0 || at[0] > frame.width || at[1] > frame.height) obstacle = "outside the frame";
+      else if (view.inFront.some((locate) => { const uv = locate(...at); return uv !== null && uv[0] >= 0 && uv[0] <= 1 && uv[1] >= 0 && uv[1] <= 1; })) obstacle = "behind another phone";
+      else {
+        const covering = placements.find(({ rect }) => at[0] >= rect.x && at[0] <= rect.x + rect.width && at[1] >= rect.y && at[1] <= rect.y + rect.height);
+        if (covering) obstacle = `behind the overlay "${covering.overlay.id}"`;
+      }
+      if (obstacle) lost.set(obstacle, (lost.get(obstacle) ?? 0) + 1);
+    }
+  }
+  const total = [...lost.values()].reduce((sum, n) => sum + n, 0);
+  if (total <= (1 - MIN_AREA_IN_VIEW) * GRID * GRID) return null;
+  return [...lost].reduce((most, entry) => (entry[1] > most[1] ? entry : most))[0];
+}
+
+interface Rect01 { x: number; y: number; width: number; height: number }
+
+/** The area of the moment as shares of the display, or what `fit: "cover"` leaves of it. */
+function areaOnDisplay(clip: LayerClip, rect: MomentConfig["rect"]): { area: Rect01; share: number } {
+  const { visibleSource, screenRect, texture, source } = clip.fit;
+  const [x, y, w, h] = rect ?? [0, 0, source.width, source.height];
+  const left = Math.max(x, visibleSource.x);
+  const top = Math.max(y, visibleSource.y);
+  const width = Math.max(0, Math.min(x + w, visibleSource.x + visibleSource.width) - left);
+  const height = Math.max(0, Math.min(y + h, visibleSource.y + visibleSource.height) - top);
+  const scaleX = screenRect.width / visibleSource.width / texture.width;
+  const scaleY = screenRect.height / visibleSource.height / texture.height;
+  return {
+    area: { x: screenRect.x / texture.width + (left - visibleSource.x) * scaleX, y: screenRect.y / texture.height + (top - visibleSource.y) * scaleY, width: width * scaleX, height: height * scaleY },
+    share: (width * height) / (w * h),
+  };
+}
+
+function readableFrames(scene: MomentScene, showing: Showing, frames: number[], moment: MomentConfig): { count: number; obstacle?: { what: string; timeSec: number } } {
+  if (!moment.rect) return { count: frames.length };
+  const { timeline } = scene;
+  const { shot, deviceIndex, display, clip } = showing;
+  const { area, share } = areaOnDisplay(clip, moment.rect);
+  const timeAt = (frame: number) => (shot.outputStartFrame + frame) / timeline.fps;
+  if (share < MIN_AREA_IN_VIEW) return { count: 0, obstacle: { what: 'cropped by fit "cover"', timeSec: timeAt(frames[0]!) } };
+  const step = Math.max(1, Math.round(VIEW_STEP_SEC * timeline.fps), Math.ceil(frames.length / MAX_VIEWS));
+  let count = 0;
+  let obstacle: { what: string; timeSec: number } | undefined;
+  for (let i = 0; i < frames.length; i += step) {
+    const group = Math.min(step, frames.length - i);
+    const frame = frames[i + (group >> 1)]!;
+    const what = findObstacle(area, scene.viewAt(shot, deviceIndex, frame, display), scene.overlaysAt(timeAt(frame)), timeline.resolution);
+    if (what === null) count += group;
+    else obstacle ??= { what, timeSec: timeAt(frame) };
+  }
+  return { count, ...(obstacle ? { obstacle } : {}) };
+}
+
+/** What to change so that the recording reaches the moment. */
+function adviseTiming(showings: Showing[], moment: MomentConfig, needSec: number, fps: number): string {
+  if (showings.length === 0) return "No shot plays this recording: set its path in a screenSegment, or remove it from recordings.";
+  const reach = ({ clip, shot }: Showing) => clip.range.sourceStartSec + (shot.frameCount / fps - clip.range.playAtSec) * clip.range.playbackRate;
+  const startsBefore = showings.filter(({ clip }) => clip.range.sourceStartSec <= moment.startSec + TIME_TOLERANCE_SEC);
+  const nearest = (startsBefore.length ? startsBefore : showings).reduce((a, b) => (reach(b) > reach(a) ? b : a));
+  const { shot, clip } = nearest;
+  const { sourceStartSec, sourceEndSec, playbackRate, playAtSec } = clip.range;
+  if (sourceStartSec > moment.startSec + TIME_TOLERANCE_SEC) return `Shot "${shot.id}" starts the recording at ${seconds(sourceStartSec)}; set its startSec to ${seconds(moment.startSec)} or earlier.`;
+  if (sourceEndSec <= moment.startSec + TIME_TOLERANCE_SEC) return `Shot "${shot.id}" ends the recording at ${seconds(sourceEndSec)}; set its endSec to more than ${seconds(moment.startSec)}, or leave it out.`;
+  const needed = playAtSec + (moment.startSec - sourceStartSec) / playbackRate + needSec;
+  return `Shot "${shot.id}" plays the recording from ${seconds(sourceStartSec)} to ${seconds(Math.min(sourceEndSec, reach(nearest)))}. ` +
+    `Make it at least ${seconds(Math.ceil(needed * fps - 1e-6) / fps)} long, or start the recording later. If the length of the video is fixed, take the time from another shot.`;
+}
+
+/** Times in the recording that do not exist in it. */
+function findImpossibleTime(moment: MomentConfig, showings: Showing[]): string | null {
+  const clip = showings[0]?.clip;
+  if (!clip) return null;
+  const { timeline, info } = clip.probe;
+  if (!timeline.still && moment.startSec >= timeline.endSec - TIME_TOLERANCE_SEC) return `it starts at ${seconds(moment.startSec)}, but the recording is ${seconds(timeline.endSec)} long`;
+  if (!timeline.still && moment.endSec !== undefined && moment.endSec > timeline.endSec + 0.05) return `it ends at ${seconds(moment.endSec)}, but the recording is ${seconds(timeline.endSec)} long`;
+  if (!moment.rect) return null;
+  const [x, y, w, h] = moment.rect;
+  return x + w > info.displayWidth + 0.5 || y + h > info.displayHeight + 0.5
+    ? `its rect [${moment.rect.join(", ")}] is not inside the ${Math.round(info.displayWidth)}x${Math.round(info.displayHeight)} recording`
+    : null;
+}
+
+export interface MomentReport {
+  issues: MomentIssue[];
+  sightings: MomentSighting[];
+}
+
+/** Finds unreplaced template text, recordings that have changed, and moments a viewer does not get to see. */
+export async function checkSceneMoments(scene: MomentScene): Promise<MomentReport> {
+  const { timeline } = scene;
+  const { fps } = timeline;
+  const issues = findPlaceholders(timeline.overlays);
+  const sightings: MomentSighting[] = [];
+  if (timeline.recordings.length === 0) return { issues, sightings };
+  const allShowings = await findShowings(scene);
+  for (const recording of timeline.recordings) {
+    const problem = await findRecordingProblem(recording);
+    if (problem) issues.push(problem);
+    const showings = allShowings.filter(({ clip }) => samePath(clip.segment.path, recording.path));
+    for (const moment of recording.moments) {
+      const name = `The ${moment.kind} "${moment.id}"${moment.expect ? ` (${moment.expect})` : ""}`;
+      const impossible = findImpossibleTime(moment, showings);
+      const played = showings.map((showing) => ({ showing, frames: framesShowing(showing, moment, timeline) })).filter(({ frames }) => frames.length > 0);
+      const views = played.map((entry) => ({ ...entry, view: readableFrames(scene, entry.showing, entry.frames, moment) }));
+      // Two phones may show it at the same time; the better view counts.
+      const best = (count: (entry: (typeof views)[number]) => number) =>
+        [...new Set(views.map(({ showing }) => showing.shot))].reduce((sum, shot) => sum + Math.max(...views.filter((v) => v.showing.shot === shot).map(count)), 0) / fps;
+      const shownSec = best(({ frames }) => frames.length);
+      const readableSec = best(({ view }) => view.count);
+      sightings.push({
+        recording: recording.path, momentId: moment.id, kind: moment.kind, shownSec: Number(shownSec.toFixed(3)), readableSec: Number(readableSec.toFixed(3)),
+        shots: played.map(({ showing: { shot, deviceIndex }, frames }) => ({
+          shotId: shot.id, deviceId: shot.devices[deviceIndex]!.id,
+          fromSec: Number(((shot.outputStartFrame + frames[0]!) / fps).toFixed(3)), toSec: Number(((shot.outputStartFrame + frames[frames.length - 1]! + 1) / fps).toFixed(3)),
+        })),
+      });
+      const at = played[0] ? { shotId: played[0].showing.shot.id } : {};
+      if (impossible) {
+        issues.push({
+          code: "MOMENT_NOT_SHOWN", momentId: moment.id, ...at, measuredValue: impossible, threshold: "a time and place inside the recording",
+          message: `${name} is not in "${recording.path}": ${impossible}.`,
+          suggestedFix: "Read the time and place again from this recording. If it does not contain the moment, use a recording that does, or remove the moment and the shot about it.",
+        });
+        continue;
+      }
+      let needSec: number;
+      let enough: boolean;
+      let measured: string;
+      if (moment.kind === "result") {
+        needSec = moment.minVisibleSec ?? DEFAULT_RESULT_SEC;
+        enough = shownSec >= needSec - 0.5 / fps;
+        measured = `${seconds(shownSec)} on screen`;
+      } else {
+        const endSec = moment.endSec!;
+        const length = endSec - moment.startSec;
+        const covered = playedSec(played, { startSec: moment.startSec, endSec }, fps);
+        needSec = length;
+        enough = covered >= length * MIN_ACTION_SHARE - 1 / fps;
+        measured = `${seconds(covered)} of ${seconds(length)} played`;
+      }
+      if (!enough) {
+        issues.push({
+          code: "MOMENT_NOT_SHOWN", momentId: moment.id, ...at, measuredValue: measured,
+          threshold: moment.kind === "result" ? `>= ${seconds(needSec)}` : `>= ${MIN_ACTION_SHARE * 100}% of the action`,
+          message: `${name} is ${shownSec > 0 ? "cut short" : "never shown"}: ${measured}.`,
+          suggestedFix: adviseTiming(showings, moment, needSec, fps),
+        });
+        continue;
+      }
+      const needReadable = moment.kind === "result" ? needSec : shownSec * MIN_ACTION_READABLE_SHARE;
+      if (readableSec >= needReadable - 0.5 / fps) continue;
+      const hidden = views.find(({ view }) => view.obstacle)!;
+      const { what, timeSec } = hidden.view.obstacle!;
+      issues.push({
+        code: "MOMENT_HIDDEN", momentId: moment.id, shotId: hidden.showing.shot.id, timeSec: Number(timeSec.toFixed(2)),
+        measuredValue: `${seconds(readableSec)} in view of ${seconds(shownSec)} on screen`, threshold: `>= ${seconds(needReadable)} in view`,
+        message: `${name} plays but cannot be seen for long enough: at ${seconds(timeSec)} it is ${what}.`,
+        suggestedFix: `Look at the frame with probe --time ${timeSec.toFixed(2)}, then move the camera of shot "${hidden.showing.shot.id}" or what lies in front. A close-up made with action keeps its rect clear.`,
+      });
+    }
+  }
+  return { issues, sightings };
+}
+
+/** Homography from the renderer, row by row: pixel (x, y, 1) to (u w, v w, w). */
+export function screenLocator(h: readonly number[]): ScreenLocator {
+  return (x, y) => {
+    const w = h[6]! * x + h[7]! * y + h[8]!;
+    if (Math.abs(w) < 1e-12) return null;
+    return [(h[0]! * x + h[1]! * y + h[2]!) / w, (h[3]! * x + h[4]! * y + h[5]!) / w];
+  };
+}

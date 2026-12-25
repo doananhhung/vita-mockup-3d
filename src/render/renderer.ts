@@ -48,10 +48,12 @@ import {
 } from "../media/ffmpeg.js";
 import { renderClipSoundBed } from "../media/clip-sound.js";
 import { solveActionShot, type ActionWarning } from "../director/action.js";
+import { checkSceneMoments, findPlaceholders, screenLocator, type MomentReport, type MomentSighting } from "../director/moments.js";
 import { prepareOutput, publishOutput } from "../media/publish.js";
 import { createLayerClips, openScreenFrames, prepareDeviceClip, type DeviceScreens, type LayerClip, type ScreenFrames } from "../media/screen.js";
 import {
   blendRgbaOverRgba,
+  createOverlayMeasurer,
   createOverlaySession,
   probeCanvasSupport,
   validateOverlayAssets,
@@ -1115,9 +1117,13 @@ interface ParsedPass1Meta {
   bboxW: number;
   bboxH: number;
   screens: Array<{
+    /** 0: the main display, in several pieces when it bends. 1: the outer display. */
+    screen_id: number;
     visible: boolean;
     screen_bbox: { x: number; y: number; w: number; h: number };
     projected_width_px: number;
+    homography_px_to_uv: number[];
+    u_range: [number, number];
   }>;
 }
 
@@ -1147,6 +1153,27 @@ function viewAngleDeg(pose: ReturnType<typeof computeDeviceFramePose>): number {
   return (Math.acos(Math.max(-1, Math.min(1, (trace - 1) / 2))) * 180) / Math.PI;
 }
 
+/** Draws one phone small and quickly, to learn where its displays are in the frame. */
+function probePass1(
+  session: WasmMockupSessionHandle,
+  probeTimeline: NormalizedTimeline,
+  shot: ResolvedShot,
+  device: ResolvedDeviceLayer,
+  localFrame: number,
+  probeRuntime: RuntimeConfig,
+  meta: DeviceMeta,
+): { pose: ReturnType<typeof computeDeviceFramePose>; parsed: ParsedPass1Meta } {
+  const aspect = probeTimeline.resolution.width / probeTimeline.resolution.height;
+  const screenDim = meta.screens[0] ? { widthMeters: meta.screens[0].widthMeters, heightMeters: meta.screens[0].heightMeters } : undefined;
+  const pose = computeDeviceFramePose(device, shot.frameCount, localFrame, probeTimeline.fps, aspect, meta.dimensionsMeters.height, screenDim);
+  const handle = session.render_pass1_frame(buildDevicePass1SetupJson(probeTimeline, device, probeRuntime), JSON.stringify(pose));
+  try {
+    return { pose, parsed: JSON.parse(handle.meta_json) as ParsedPass1Meta };
+  } finally {
+    handle.free();
+  }
+}
+
 function projectSingleCheckpoint(
   session: WasmMockupSessionHandle,
   probeTimeline: NormalizedTimeline,
@@ -1158,16 +1185,7 @@ function projectSingleCheckpoint(
   scaleY: number,
   meta: DeviceMeta,
 ): ProjectedCheckpoint {
-  const aspect = probeTimeline.resolution.width / probeTimeline.resolution.height;
-  const screenDim = meta.screens[0] ? { widthMeters: meta.screens[0].widthMeters, heightMeters: meta.screens[0].heightMeters } : undefined;
-  const pose = computeDeviceFramePose(device, shot.frameCount, localFrame, probeTimeline.fps, aspect, meta.dimensionsMeters.height, screenDim);
-  const handle = session.render_pass1_frame(buildDevicePass1SetupJson(probeTimeline, device, probeRuntime), JSON.stringify(pose));
-  let parsed: ParsedPass1Meta;
-  try {
-    parsed = JSON.parse(handle.meta_json) as ParsedPass1Meta;
-  } finally {
-    handle.free();
-  }
+  const { pose, parsed } = probePass1(session, probeTimeline, shot, device, localFrame, probeRuntime, meta);
   const scr = parsed.screens[0];
   const outputFrameIndex = Math.min(probeTimeline.outputTotalFrames - 1, shot.outputStartFrame + localFrame);
   const fullWidth = Math.round(probeTimeline.resolution.width * scaleX);
@@ -1257,6 +1275,86 @@ export async function projectSceneCheckpoints(
     for (const session of sessionsByKey.values()) session.free();
   }
   return results;
+}
+
+/** Row-major 3x3 inverse, or `null` for a display seen exactly from its edge. */
+function invert3([a, b, c, d, e, f, g, h, i]: number[]): number[] | null {
+  const [A, B, C] = [e! * i! - f! * h!, f! * g! - d! * i!, d! * h! - e! * g!];
+  const det = a! * A + b! * B + c! * C;
+  if (!Number.isFinite(1 / det)) return null;
+  return [A, c! * h! - b! * i!, b! * f! - c! * e!, B, a! * i! - c! * g!, c! * d! - a! * f!, C, b! * g! - a! * h!, a! * e! - b! * d!].map((n) => n / det);
+}
+
+/**
+ * Checks what a finished video must get right about its content: template text, and the moments the scene
+ * names in `recordings`. Takes the timeline of `applyActions`.
+ */
+export async function checkMoments(timeline: NormalizedTimeline, runtimeOverrides?: Partial<RuntimeConfig>): Promise<MomentReport> {
+  if (timeline.recordings.length === 0) return { issues: findPlaceholders(timeline.overlays), sightings: [] };
+  const runtime: RuntimeConfig = { ...resolveRuntimeConfig(runtimeOverrides), msaaSamples: 1 };
+  const { width, height } = timeline.resolution;
+  const probeW = Math.max(120, Math.min(180, width)) & ~1;
+  const probeH = Math.max(120, Math.round((probeW * height) / width) & ~1);
+  const probeTimeline: NormalizedTimeline = { ...timeline, resolution: { width: probeW, height: probeH } };
+  const deviceShots = timeline.shots.filter((shot) => shot.kind === "device");
+  const [assets, hdrMap, measurer] = await Promise.all([
+    loadModelAssetsForShots(timeline.deviceId, deviceShots),
+    loadHdrAssetsForShots(deviceShots),
+    createOverlayMeasurer({ width, height, overlays: timeline.overlays, layoutSafeZone: timeline.safeZone }),
+  ]);
+  const prepareClip = createLayerClips(timeline.fps, runtime, []);
+  const wasm = loadWasmBindings();
+  const sessions = new Map<string, WasmMockupSessionHandle>();
+  const projected = new Map<string, ParsedPass1Meta["screens"]>();
+  const screensAt = (shot: ResolvedShot, deviceIndex: number, localFrame: number): ParsedPass1Meta["screens"] => {
+    const key = `${shot.shotIndex}|${deviceIndex}|${localFrame}`;
+    let screens = projected.get(key);
+    if (!screens) {
+      const device = shot.devices[deviceIndex]!;
+      const model = assets.get(device.deviceId)!;
+      const hdr = hdrMap.get(device.lighting.envPreset)!;
+      const sessionKey = `${device.deviceId}|${hdr.hdrPath}`;
+      const session = sessions.get(sessionKey) ?? new wasm.MockupSession(model.glbBytes, hdr.hdrBytes, foldRigJson(model.meta));
+      sessions.set(sessionKey, session);
+      screens = probePass1(session, probeTimeline, shot, device, localFrame, runtime, model.meta).parsed.screens;
+      projected.set(key, screens);
+    }
+    return screens;
+  };
+  try {
+    return await checkSceneMoments({
+      timeline,
+      clipsOf: async (shot, deviceIndex) => {
+        const device = shot.devices[deviceIndex]!;
+        return prepareDeviceClip(prepareClip, device, assets.get(device.deviceId)!.meta, shot.frameCount, clipLabel(shot, device));
+      },
+      viewAt: (shot, deviceIndex, localFrame, display) => {
+        const device = shot.devices[deviceIndex]!;
+        const pieces = screensAt(shot, deviceIndex, localFrame)
+          .filter((screen) => screen.screen_id === (display === "cover" ? 1 : 0))
+          .map((screen) => ({ ...screen, toPixel: invert3(screen.homography_px_to_uv) }));
+        return {
+          toFrame: (u, v) => {
+            const m = pieces.find(({ visible, u_range }) => visible && u >= u_range[0] - 1e-6 && u <= u_range[1] + 1e-6)?.toPixel;
+            const w = m ? m[6]! * u + m[7]! * v + m[8]! : 0;
+            if (!m || w <= 1e-5) return null;
+            return [((m[0]! * u + m[1]! * v + m[2]!) / w) * (width / probeW), ((m[3]! * u + m[4]! * v + m[5]!) / w) * (height / probeH)];
+          },
+          inFront: shot.devices.slice(deviceIndex + 1).flatMap((_, i) =>
+            screensAt(shot, deviceIndex + 1 + i, localFrame).filter((screen) => screen.visible).map((screen) => {
+              const locate = screenLocator(screen.homography_px_to_uv);
+              return (x: number, y: number) => locate((x * probeW) / width, (y * probeH) / height);
+            }),
+          ),
+          blurPx: computeEffectiveDeviceBlurPx(device, localFrame, timeline.fps, width, height),
+          opacity: computeEffectiveDeviceOpacity(device, localFrame, timeline.fps),
+        };
+      },
+      overlaysAt: (timeSec) => measurer.measureAtTime(timeSec),
+    });
+  } finally {
+    for (const session of sessions.values()) session.free();
+  }
 }
 
 async function renderGraphicPreviewPng(params: {
@@ -1572,6 +1670,7 @@ export async function renderContactSheet(
   const t0 = performance.now();
   const actions = await applyActions(normalizeScene(options.scene));
   const baseTimeline = actions.timeline;
+  const content = await checkMoments(baseTimeline, options.runtime);
   const runtime = resolveRuntimeConfig(options.runtime);
   const safeZone: SafeZonePresetId = options.safeZone ?? "none";
   const cols = Math.max(1, Math.min(6, Math.round(options.cols ?? 3)));
@@ -1599,7 +1698,7 @@ export async function renderContactSheet(
   await renderContactSheetCells({ wasm: loadWasmBindings(), cellTimeline, sampledFrameIndices, modelAssetsById, hdrMap, screenFrames, overlaySession, runtime, canvas, sheetW, cols, gapPx });
   await encodeRgbaToPng(canvas, sheetW, sheetH, tempPath);
   await verifyOutput(tempPath, { width: sheetW, height: sheetH, frames: 1 });
-  return { outputPath: options.outputPath, width: sheetW, height: sheetH, cols, rows, cellWidth, cellHeight, sampledFrameIndices, elapsedMs: performance.now() - t0, ...withActionWarnings(warnings, actions.warnings), warnings: [...warnings, ...actions.warnings.map((w) => w.message)] };
+  return { outputPath: options.outputPath, width: sheetW, height: sheetH, cols, rows, cellWidth, cellHeight, sampledFrameIndices, elapsedMs: performance.now() - t0, ...withActionWarnings(warnings, actions.warnings), warnings: [...warnings, ...[...actions.warnings, ...content.issues].map((w) => w.message)] };
   });
 }
 
@@ -1611,6 +1710,11 @@ export interface RenderVideoOptions {
   cacheDir?: string;
   cache?: Pass1Cache;
   draft?: boolean;
+  /**
+   * Render although template text is left or a moment named in `recordings` is not shown, and report it
+   * as warnings. Drafts always do.
+   */
+  allowContentProblems?: boolean;
   runtime?: Partial<RuntimeConfig>;
 }
 
@@ -1634,6 +1738,8 @@ export interface RenderVideoResult {
   step3Ms: number;
   inputMediaInfo?: MediaInfo;
   warnings: string[];
+  /** Where the moments named in `recordings` are in the video. */
+  moments?: MomentSighting[];
   /** The same warnings with a stable `code`. Only for version 1.0 scenes. */
   warningDetails?: RenderWarning[];
   /** Reuse counts of the single-scene renderer. Only for version 1.0 scenes. */
@@ -2142,8 +2248,16 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
   const wallStart = performance.now();
   const draftMode = Boolean(options.draft);
   const actions = await applyActions(normalizeScene(options.scene));
+  const content = await checkMoments(actions.timeline, options.runtime);
+  if (content.issues.length > 0 && !draftMode && !options.allowContentProblems) {
+    throw new Error(
+      `The scene is not ready for a final video:\n${content.issues.map((issue) => `- ${issue.code}: ${issue.message} ${issue.suggestedFix}`).join("\n")}\n` +
+        "Render a draft to look at it as it is.",
+    );
+  }
+  const moments = content.sightings.length > 0 ? { moments: content.sightings } : {};
   const { timeline, runtime } = applyDraftTransform(actions.timeline, resolveRuntimeConfig(options.runtime), draftMode);
-  const warnings: string[] = actions.warnings.map((w) => w.message);
+  const warnings: string[] = [...actions.warnings, ...content.issues].map((w) => w.message);
   const actionDetails = actions.warnings.length > 0 ? { warningDetails: actions.warnings } : {};
   assertEncodable(timeline, options.outputPath);
   // Refuses a bad destination before any rendering.
@@ -2189,7 +2303,7 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
   });
   if (hitResult) {
     await publish();
-    return { ...hitResult, ...actionDetails, outputPath: options.outputPath };
+    return { ...hitResult, ...actionDetails, ...moments, outputPath: options.outputPath };
   }
 
   await validateAllBackgroundImages(timeline);
@@ -2202,7 +2316,7 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
   });
   await verify();
   await publish();
-  return { ...actionDetails, ...buildRenderVideoResult({
+  return { ...actionDetails, ...moments, ...buildRenderVideoResult({
     outputPath: options.outputPath, primaryCacheKey, ...(step2CacheKey ? { step2CacheKey } : {}), draftMode, timeline, step1Stats, step2Timing, wallStart,
     ...(screenProbe.inputMediaInfo ? { inputMediaInfo: screenProbe.inputMediaInfo } : {}), warnings,
   }) };

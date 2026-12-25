@@ -3,6 +3,7 @@ import { execFile } from "node:child_process";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
+import { writeCopy } from "./helpers.mjs";
 import {
   computeWcagContrastRatio,
   critiqueScene,
@@ -57,7 +58,7 @@ async function verifyGuidesAndRecipes() {
     const valid = validateSceneAny(templateB);
     const norm = normalizeScene(valid);
     assert.equal(norm.overlays[0].align, "center", `Vertical 9:16 recipe "${recipe.id}" must default to centered text alignment`);
-    const report = await critiqueScene({ scene: templateB, safeZone: "tiktok" });
+    const report = await critiqueScene({ scene: writeCopy(templateB), safeZone: "tiktok" });
     assert.equal(report.ok, true, `Recipe "${recipe.id}" failed critique: ${JSON.stringify(report.issues)}`);
     assert.equal(report.errorCount, 0);
     // "warm_lifestyle" asks for Playfair Display, which is not installed everywhere. Recipes are three plain shots for a draft.
@@ -189,7 +190,7 @@ async function verifyCliCommands() {
   const badScenePath = path.join(OUT_DIR, "bad-scene.json");
   const cleanScenePath = path.join(OUT_DIR, "clean-scene.json");
   await writeFile(badScenePath, JSON.stringify(buildFlawedCritiqueScene(), null, 2), "utf8");
-  await writeFile(cleanScenePath, JSON.stringify(getRecipeTemplate("fintech_trust"), null, 2), "utf8");
+  await writeFile(cleanScenePath, JSON.stringify(writeCopy(getRecipeTemplate("fintech_trust")), null, 2), "utf8");
   const badRes = await runCli(["validate", "--safe-zone", "tiktok", "--critique", badScenePath], true);
   assert.equal(badRes.code, 1);
   assert.equal(JSON.parse(badRes.stdout).ok, false);

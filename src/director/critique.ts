@@ -11,7 +11,7 @@ import {
   type PixelRect,
 } from "../render/overlay.js";
 import { computeReferenceScale } from "../scene/presets.js";
-import { applyActions, listDevices, projectSceneCheckpoints, renderPreview, type ProjectedCheckpoint } from "../render/renderer.js";
+import { applyActions, checkMoments, listDevices, projectSceneCheckpoints, renderPreview, type ProjectedCheckpoint } from "../render/renderer.js";
 import {
   normalizeScene,
   type AmbientOrbConfig,
@@ -26,8 +26,11 @@ import {
   type ResolvedShot,
   type SafeZonePresetId,
 } from "../scene/schema.js";
+import type { MomentIssueCode } from "./moments.js";
 
 export type CritiqueIssueCode =
+  | MomentIssueCode
+  | "RECORDING_NOT_LISTED"
   | "ACTION_TEXT_TOO_SMALL"
   | "RECORDING_TOO_SMALL"
   | "TEXT_OVERLAPS_SCREEN"
@@ -50,6 +53,7 @@ export interface CritiqueIssue {
   severity: "error" | "warning";
   shotId?: string;
   overlayId?: string;
+  momentId?: string;
   timeSec?: number;
   measuredValue: string;
   threshold: string;
@@ -717,6 +721,17 @@ export async function critiqueScene(options: CritiqueSceneOptions): Promise<Crit
     message: warning.message,
     suggestedFix: "Change action.rect, the frame shape or the recording size as the message says.",
   }));
+  for (const issue of (await checkMoments(timeline, options.runtime)).issues) issues.push({ ...issue, severity: "error" });
+  const playsRecording = (shot: ResolvedShot) => shot.devices.some((d) => d.screenSegment && !/\.(png|jpe?g|webp|bmp|gif)$/i.test(d.screenSegment.path));
+  const unlisted = timeline.recordings.length === 0 ? (timeline.shots.find((shot) => shot.action) ?? timeline.shots.find(playsRecording)) : undefined;
+  if (unlisted) {
+    issues.push({
+      code: "RECORDING_NOT_LISTED", severity: "warning", shotId: unlisted.id,
+      measuredValue: "no recordings in the scene", threshold: "the recording and its moments in recordings",
+      message: `Shot "${unlisted.id}" ${unlisted.action ? "zooms to a time and place of" : "plays"} a recording, but nothing checks that it is still the right one or that its result is shown.`,
+      suggestedFix: "List the recording in recordings with its action and result moments, then run moments <scene.json> --confirm.",
+    });
+  }
   const seen = new Set<string>();
   const aspectRatio = timeline.resolution.width / Math.max(1, timeline.resolution.height);
   const devicesMeta = await listDevices().catch(() => []);

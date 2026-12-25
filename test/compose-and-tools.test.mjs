@@ -4,6 +4,7 @@ import { mkdir, rm, stat } from "node:fs/promises";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { writeCopy } from "./helpers.mjs";
 import {
   analyzeReferenceVideo,
   buildShotTransitionFilter,
@@ -127,7 +128,7 @@ async function testThemeBlueprintMatrix() {
     }
   }
   const sampleLandscape = composeSceneBlueprint({ theme: "midnight_dark", blueprint: "quick_3act", aspectRatio: "16:9" });
-  const crit = await critiqueScene({ scene: sampleLandscape, safeZone: "none" });
+  const crit = await critiqueScene({ scene: writeCopy(sampleLandscape), safeZone: "none" });
   assert.equal(crit.ok, true, `Landscape composed blueprint critique failed: ${JSON.stringify(crit.issues)}`);
   assert.equal(crit.errorCount, 0);
 }

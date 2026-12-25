@@ -454,6 +454,7 @@ const SCHEMA_SECTIONS: Readonly<Record<Exclude<SchemaSectionId, "all">, string>>
     '- ScreenSegment: { path, startSec?, endSec?, playbackRate?: 0.25..4, holdEndFrame?, keepAudio?, fit?: "contain"|"cover", padRgb? }',
     '- beatSync?: { bpm?: 40..240, beatTimesSec?: number[], offsetSec?, snapMode?: "nearest"|"floor"|"ceil" } (bpm or beatTimesSec)',
     '- shots: Shot[] (1..32, total <= 60s), overlays?: Overlay[] (max 64), audio?: Audio',
+    '- recordings?: [{ path, sha256?, moments?: [{ id, kind: "action"|"result", startSec, endSec?, rect?: [x,y,w,h], expect?, minVisibleSec?: 0..30 }] }] (max 8; what the video must show of each recording. Times in seconds and rect in pixels of the recording. An action needs endSec, a result must stay minVisibleSec, default 1. Leave sha256 to the moments command)',
   ].join("\n"),
   shot: [
     '## Shot (shots[])',

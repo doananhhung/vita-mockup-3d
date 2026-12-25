@@ -123,3 +123,10 @@ export async function renderInChild(dir, job, env = process.env) {
   });
   return JSON.parse(stdout.trim().split("\n").pop());
 }
+
+/** A template as its author would complete it: with copy of the same length in place of the bracketed text. */
+export function writeCopy(scene) {
+  const written = structuredClone(scene);
+  for (const overlay of written.overlays ?? []) overlay.text = overlay.text?.replace(/^\s*\[([^[\]]*)\]\s*$/, "$1");
+  return written;
+}

@@ -4,6 +4,7 @@ import { test } from "node:test";
 import {
   composeSceneBlueprint, critiqueScene, getRecipeTemplate, listPacingBlueprints, listRecipeTemplates, listThemePresets, readGuideTopic,
 } from "../dist/index.js";
+import { writeCopy } from "./helpers.mjs";
 
 const scenes = [
   ...listRecipeTemplates().map(({ id }) => [id, getRecipeTemplate(id)]),
@@ -24,7 +25,7 @@ test("all template copy is a placeholder in square brackets, without numbers", a
 
 test("no template is rejected by the critique that guards a render", { timeout: 180000 }, async () => {
   for (const [name, scene] of scenes) {
-    const errors = (await critiqueScene({ scene })).issues.filter((i) => i.severity === "error");
+    const errors = (await critiqueScene({ scene: writeCopy(scene) })).issues.filter((i) => i.severity === "error");
     assert.deepEqual(errors.map((i) => `${i.code} ${i.overlayId}: ${i.measuredValue}`), [], name);
   }
 });
@@ -33,7 +34,7 @@ test("tall storyboards keep every text clear of the TikTok, Reels and Shorts but
   for (const { id } of listPacingBlueprints().slice(0, 3)) {
     for (const safeZone of ["tiktok", "reels", "shorts"]) {
       const scene = composeSceneBlueprint({ theme: "apple_light", blueprint: id, safeZone });
-      const { issues } = await critiqueScene({ scene });
+      const { issues } = await critiqueScene({ scene: writeCopy(scene) });
       assert.deepEqual(issues.filter((i) => i.severity === "error" || i.code === "FLAT_CAMERA").map((i) => `${i.code} ${i.overlayId}: ${i.measuredValue}`), [], `${id} ${safeZone}`);
     }
   }

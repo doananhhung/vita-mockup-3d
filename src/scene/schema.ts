@@ -763,6 +763,35 @@ export const shotSchema = strictV2({
 
 export type ShotConfig = z.infer<typeof shotSchema>;
 
+/** Something in a recording that the video must show. */
+export const momentSchema = strictV2({
+  id: z.string().min(1),
+  /** `action`: something is done from start to end. `result`: what it led to, visible from its start on. */
+  kind: z.enum(["action", "result"]),
+  /** Seconds of the recording. A result without an end lasts until the recording ends. */
+  startSec: z.number().finite().min(0),
+  endSec: z.number().finite().positive().optional(),
+  /** [x, y, width, height] in pixels of the recording. Without it only the time is checked. */
+  rect: z.tuple([z.number().min(0), z.number().min(0), z.number().positive(), z.number().positive()]).optional(),
+  /** What a viewer should see, in words, for whoever looks at the pictures. */
+  expect: z.string().max(200).optional(),
+  /** How long a result must stay on screen (default 1). */
+  minVisibleSec: z.number().positive().max(30).optional(),
+})
+  .refine((moment) => moment.kind === "result" || moment.endSec !== undefined, { path: ["endSec"], message: "An action needs endSec" })
+  .refine((moment) => moment.endSec === undefined || moment.endSec > moment.startSec, { path: ["endSec"], message: "endSec must be greater than startSec" })
+  .refine((moment) => moment.kind === "result" || moment.minVisibleSec === undefined, { path: ["minVisibleSec"], message: "minVisibleSec is for results; an action is on screen while it lasts" });
+export type MomentConfig = z.infer<typeof momentSchema>;
+
+/** A recording the scene was made for. All times and places taken from it are only right for this file. */
+export const recordingSchema = strictV2({
+  path: z.string().min(1),
+  /** SHA-256 of the file the times were read from. Left out until someone has confirmed them. */
+  sha256: z.string().regex(/^[0-9a-f]{64}$/i, "sha256 has 64 hexadecimal digits").optional(),
+  moments: z.array(momentSchema).max(32).default([]),
+});
+export type RecordingConfig = z.infer<typeof recordingSchema>;
+
 export const sceneConfigV2Schema = strictV2({
     schemaVersion: z.literal("2.0"),
     deviceId: z.string().min(1).default(DEFAULT_DEVICE_ID),
@@ -791,12 +820,16 @@ export const sceneConfigV2Schema = strictV2({
     edgeScrims: z.array(edgeScrimSchema).max(2).optional(),
     overlays: z.array(overlaySchema).max(64).optional(),
     audio: audioV2Schema.optional(),
+    recordings: z.array(recordingSchema).max(8).optional(),
   })
   .refine(
     (s) => s.shots.reduce((acc, shot) => acc + shot.durationSec, 0) <= 60.001,
     { message: "Total duration across all shots cannot exceed 60 seconds" },
   )
   .superRefine((scene, ctx) => {
+    const momentIds = (scene.recordings ?? []).flatMap((recording) => recording.moments.map((moment) => moment.id));
+    const repeated = momentIds.find((id, i) => momentIds.indexOf(id) !== i);
+    if (repeated !== undefined) ctx.addIssue({ code: "custom", path: ["recordings"], message: `Duplicate moment id "${repeated}"` });
     scene.shots.forEach((shot, index) => {
       if (!shot.action) return;
       try {
@@ -960,6 +993,7 @@ export interface NormalizedTimeline {
   overlays: ResolvedOverlay[];
   audio?: AudioConfigV2;
   shots: ResolvedShot[];
+  recordings: RecordingConfig[];
 }
 
 export const deviceMetaSchema = z.object({
@@ -1423,6 +1457,7 @@ function normalizeV1Scene(parsed: SceneConfig): NormalizedTimeline {
     totalDurationSec: parsed.durationSec,
     outputTotalFrames: totalFrames,
     outputDurationSec: totalFrames / parsed.fps,
+    recordings: [],
     beatSnappedBoundariesSec: [],
     safeZone: "none",
     typographyPreset: "editorial_clean",
@@ -1602,6 +1637,7 @@ function normalizeV2Scene(parsed: SceneConfigV2): NormalizedTimeline {
     totalFrames: step2Cursor, totalDurationSec: step2Cursor / parsed.fps, outputTotalFrames: outputCursor, outputDurationSec,
     beatSnappedBoundariesSec: beatResult.snappedBoundariesSec, safeZone: parsed.safeZone, typographyPreset: parsed.typographyPreset,
     backgroundOrbs, edgeScrims: parsed.edgeScrims ?? [], overlays, ...(parsed.audio ? { audio: parsed.audio } : {}), shots: resolvedShots,
+    recordings: parsed.recordings ?? [],
   };
 }
 
