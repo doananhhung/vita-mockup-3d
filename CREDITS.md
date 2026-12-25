@@ -4,6 +4,8 @@
 
 - Software CPU rasterizer core (`core/`) adapted from [`fframes-three-d`](https://github.com/dmtrKovalenko/fframes), Copyright (c) 2025-2026 Dmitriy Kovalenko, licensed under the MIT License.
 
+- Ranking of interface colours in `src/director/recording.ts` follows `analyze-app` of vita-mockup-3d 2.5.0 by Hùng Đoàn (466d55f).
+
 ## Downloaded phone models
 
 All three models below are licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Preserve attribution when redistributing them. Each was centered, scaled and adapted with a planar display UV map and SCREEN_0 material for video replacement.

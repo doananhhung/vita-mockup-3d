@@ -6,6 +6,11 @@
 - Scenes now support only `iphone-18-pro-max`, `galaxy-s26-ultra` and `iphone-duo`. Choose a supported device and check the framing before reusing a scene.
 
 ### Added
+- `recordings`: a scene names the action and the result its video must show. `critique` and `render` measure whether both are long enough in the picture, and a final render needs a recording that was confirmed with `moments --confirm` and has not changed since.
+- `swap-recording` finds the same moments in another recording, moves shots and close-ups to them, and reports a moment that is missing or at another place. Camera, texts and cuts stay. Cards made with `cutout` remember where they were cut, so one that still shows the old recording is reported.
+- `analyze-app` lists every change in a recording with its time and place, and the colours of the app. The colour ranking follows `analyze-app` of 2.5.0 by Hùng Đoàn (466d55f).
+- `approve`, and `--allow` for `diff-scene` and `render --approved`: only the named parts of an approved video may change, contents of files included.
+- `TEXT_COVERS_APP` warns when a caption lies on what the app shows, and names a free place. `TEXT_LEAVES_FRAME` warns when a text touches the edge of the frame.
 - `shot.action` with the motion preset `focus_zoom`: name when and where something happens in the recording, and the camera frames a readable close-up of it, with the phone leaning left or right (`tilt`) and the action clear of the shot's titles.
 - Be Vietnam Pro ships with the package, and a warning names text that a font cannot draw.
 - `fit` (`contain` or `cover`), `padRgb`, `playbackRate` and a clip's own sound work the same in version 1.0 and 2.0 scenes.
@@ -15,6 +20,7 @@
 - The 9:16 storyboards keep their texts clear of the TikTok, Reels and Shorts buttons.
 
 ### Changed
+- A final render refuses template text in square brackets. `--draft` and `--skip-critique` still render it.
 - Recordings are read by their timestamps, so variable frame rates, trims and late sound stay in sync.
 - Video is written as tagged BT.709, text included.
 - An output file appears only when it is complete and checked.
@@ -26,6 +32,8 @@
 - Blurred phones and moving backgrounds are drawn up to four times faster, with the same pixels.
 
 ### Fixed
+- `critique` rejected a caption with a backdrop on a close-up while the camera was still on its way in, and advised to add a backdrop.
+- `diff-scene` missed a change of the fold or of the outer display, and called another recording under a computed close-up a change of step 2 only.
 - A phone in `devices` ignored the `motion` of its shot, and an only phone also `framing`, `viewport` and `focusRect`.
 - A scene with a huge list of invalid items could use up the memory (zod GHSA-mrhx-c7xc-m3w5). zod is now version 4, and `motion.keyframes` holds at most 3600 entries.
 - A caption card stood empty until its first word arrived.

@@ -178,7 +178,8 @@ function registerBundledFonts(mod: CanvasModuleLike): void {
   }
 }
 
-async function loadCanvasModule(): Promise<CanvasModuleLike | null> {
+/** The canvas with the bundled fonts, or `null` when it is not installed. */
+export async function loadCanvasModule(): Promise<CanvasModuleLike | null> {
   if (cachedCanvasMod !== undefined) return cachedCanvasMod;
   try {
     const imported: unknown = await import("@napi-rs/canvas");

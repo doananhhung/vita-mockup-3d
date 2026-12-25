@@ -79,6 +79,12 @@ npx vita-mockup-3d render --scene ./scene.v2.json --out ./final.mp4
 npx vita-mockup-3d analyze-ref ./reference.mp4 --out ./ref-storyboard.png
 npx vita-mockup-3d probe --scene ./scene.v2.json --time 10.6 --out ./probe.png
 npx vita-mockup-3d diff-scene ./scene.v1.json ./scene.v2.json
+
+# 8b. Read a recording, check that its action and result are shown, replace it, and keep what was approved
+npx vita-mockup-3d analyze-app ./recording.mp4 --out ./events.png
+npx vita-mockup-3d moments ./scene.v1.json --out ./moments.png
+npx vita-mockup-3d swap-recording ./scene.v2.json --from ./old.mp4 --to ./new.mp4 --save ./scene.v3.json --out ./swap.png
+npx vita-mockup-3d approve ./scene.v2.json --save ./approved.json
 npx vita-mockup-3d compare ./v1.mp4 ./v2.mp4 --out ./compare.png --diff-mask
 npx vita-mockup-3d compose --theme midnight_dark --blueprint kinetic_launch --aspect 9:16 --out ./scene.v1.json
 
@@ -222,7 +228,7 @@ These unofficial models are supplied under CC BY 4.0. See [credits and modificat
 | `src/scene` | Scene schema, defaults and presets |
 | `src/media` | Reading recordings and sound, FFmpeg, checked output |
 | `src/render` | Rendering, compositing, text, caches |
-| `src/director` | Action camera, critique, scene templates, visual comparison |
+| `src/director` | Action camera, recordings and their moments, approvals, critique, scene templates, visual comparison |
 | `core`, `bindings/wasm` | Rust renderer and its WebAssembly interface |
 | `test`, `bench`, `docs` | Tests, benchmark files, benchmark reports |
 

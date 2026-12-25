@@ -1,4 +1,4 @@
-import { mkdir } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { screenFilters, type ScreenFit } from "./clip.js";
 import { encodeRgbaToPng, openSourceFrameReader, probeClip, resolveMediaSource } from "./ffmpeg.js";
@@ -13,6 +13,49 @@ export interface CutOutOptions {
   /** Corner radius in pixels of the recording. */
   radiusPx?: number | undefined;
   overwrite?: boolean | undefined;
+}
+
+const CUT_KEY = "vita-mockup-3d cutout";
+
+/** Where a card was cut: written into the picture, so another recording can be told from the one it shows. */
+export interface CutOrigin {
+  clipPath: string;
+  rect: [number, number, number, number];
+  timeSec: number;
+  radiusPx?: number;
+}
+
+function crc32(bytes: Uint8Array): number {
+  let crc = 0xffffffff;
+  for (const byte of bytes) {
+    crc ^= byte;
+    for (let k = 0; k < 8; k++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+/** Adds a tEXt chunk before the end of a PNG. JSON escapes keep it in the Latin-1 that such a chunk may hold. */
+function withOrigin(png: Buffer, origin: CutOrigin): Buffer {
+  const json = JSON.stringify(origin).replace(/[^\x20-\x7e]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
+  const body = Buffer.from(`tEXt${CUT_KEY}\0${json}`, "latin1");
+  const chunk = Buffer.alloc(body.length + 8);
+  chunk.writeUInt32BE(body.length - 4, 0);
+  body.copy(chunk, 4);
+  chunk.writeUInt32BE(crc32(body), body.length + 4);
+  const end = png.length - 12;
+  return Buffer.concat([png.subarray(0, end), chunk, png.subarray(end)]);
+}
+
+/** Reads where a picture was cut from a recording, or `null` when `cutOut` did not make it. */
+export async function readCutOrigin(file: string): Promise<CutOrigin | null> {
+  const png = await readFile(file).catch(() => null);
+  if (!png || png.subarray(1, 4).toString("latin1") !== "PNG") return null;
+  for (let at = 8; at + 12 <= png.length; at += png.readUInt32BE(at) + 12) {
+    if (png.subarray(at + 4, at + 8).toString("latin1") !== "tEXt") continue;
+    const [key, json] = png.subarray(at + 8, at + 8 + png.readUInt32BE(at)).toString("latin1").split("\0");
+    if (key === CUT_KEY && json) return JSON.parse(json) as CutOrigin;
+  }
+  return null;
 }
 
 /** Saves one part of a recording as a PNG with round, transparent corners, to float it in front of a phone. */
@@ -56,6 +99,10 @@ export async function cutOut(options: CutOutOptions): Promise<{ outputPath: stri
     }
   }
   await mkdir(path.dirname(path.resolve(options.outputPath)), { recursive: true });
-  await publishOutput(options.outputPath, options.overwrite, [options.clipPath], (tempPath) => encodeRgbaToPng(rgba, w, h, tempPath));
+  await publishOutput(options.outputPath, options.overwrite, [options.clipPath], async (tempPath) => {
+    await encodeRgbaToPng(rgba, w, h, tempPath);
+    const origin: CutOrigin = { clipPath: options.clipPath, rect: [x, y, w, h], timeSec: frameTimesSec[index] ?? 0, ...(options.radiusPx ? { radiusPx: options.radiusPx } : {}) };
+    await writeFile(tempPath, withOrigin(await readFile(tempPath), origin));
+  });
   return { outputPath: options.outputPath, width: w, height: h, timeSec: frameTimesSec[index] ?? 0 };
 }

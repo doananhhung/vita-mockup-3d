@@ -27,7 +27,7 @@ Caches default to `<cwd>/.cache/vita-mockup-3d` (override with `VITA_CACHE_DIR`)
 
 A good ad has many short shots, a new camera angle in each, and motion in every second. Three slow shots of an upright phone are not an ad, and neither are seven short ones. **Run `compose` first and edit the scene it writes; do not write the shots yourself.** Its camera moves (the back of the phone turning to the front, a tilted close-up, a phone lying across the picture, floating cards, three phones) are what makes the ad look expensive, and they are hard to find by trial and error.
 
-1. **Watch the recording first.** `inspect` it, then look at its frames with `analyze-ref <recording> --out frames.png`. Write down the seconds at which something happens (a tap, a result, a new screen), where it is, and the app's main colours. Everything below depends on this.
+1. **Watch the recording first.** Run `analyze-app <recording> --out events.png` and look at the picture: it lists every change with its time and place, the last frame, and the app's colours. What a change means is for you to see. Write down the seconds at which something happens (a tap, a result, a new screen), where it is, and the app's main colours. Everything below depends on this.
 2. **Pick the storyboard that fits the app**, not the first one:
 
    | `--blueprint` | Feeling | Use it for |
@@ -53,6 +53,7 @@ A good ad has many short shots, a new camera angle in each, and motion in every 
      Show it with an overlay of kind `logo`: `imagePath`, `anchor`, `maxHeightPx` (up to 600), `elevationShadow`, `allowScreenOverlap` and two or three `keyframes` that pop it in with `ease_out_back`. Two or three cards, 0.25 s apart.
    - *Shots:* drop or reorder shots that have nothing to show. A number card needs a real number; use `counter` for it.
    - *Text times:* `startSec` and `endSec` of an overlay are seconds of the whole video. After you remove, move or resize a shot, move these times of every overlay in the later shots by the same amount, and delete the overlays of a removed shot. Overlays with only a `shotId` follow by themselves.
+   - *What must be seen:* list the recording in `recordings` with the action and its result (see "What the video must show"). `render` then refuses a video that ends before the result.
 4. **Sound.** Generate instrumental music at 120 bpm with a lift at the `reveal` or `open` shot, so the cuts fall on the beat; for other tempos stretch the shots to match, and the text times with them. Add a short sound for each camera swing, tap and card (`audio.sfx`).
 5. **Check like a viewer, in two or three rounds.** Render a `contact-sheet` with `--cols 6 --rows 4`, list everything that is wrong, and fix all of it at once; a new sheet for every small move costs minutes and credits. Fix what you see: an empty first frame, two neighbouring frames that look the same, a title touching the phone, cut-off text, the wrong moment of the recording. Then `validate --critique` until no warning is left that you cannot explain, render, and look at frames of the finished video.
 
@@ -112,8 +113,49 @@ A whole phone in a vertical video leaves the text on its screen too small to rea
 - The shot must be long enough to reach the end of the action, and takes no `devices`, `focusRect` or keyframes.
 - The phone leans to the left in the close-up, so it looks like an object and not like a screenshot. Set `"tilt": "right"` for the second close-up of an ad. It leans less when the text would become too small; `"tilt": "none"` keeps it flat.
 - Keep `rect` to the part that matters. The camera moves that part clear of the titles of the shot, which a `rect` of the whole screen does not allow.
-- The close-up fills the frame, so give titles on that shot a `backdrop` (opacity 0.35 or more), and look at the frame with `probe`: the card must lie on an empty part of the app or below the phone, never on a row, number or button. Move it with `offsetYPx`.
+- The close-up fills the frame, so give titles on that shot a `backdrop` (opacity 0.35 or more), and look at the frame with `probe`: the card must lie on an empty part of the app or below the phone, never on a row, number or button. `TEXT_COVERS_APP` names a free place for it.
 - Heed `ACTION_TEXT_TOO_SMALL` and `RECORDING_TOO_SMALL` warnings from `critique` and `render`.
+
+### What the video must show: `recordings`
+
+Times and places taken from a recording are right for that file only. Name them once, and every `critique` and `render` checks them:
+
+```json
+{
+  "recordings": [{
+    "path": "recording.mp4",
+    "moments": [
+      { "id": "typing", "kind": "action", "startSec": 1.5, "endSec": 3.5, "rect": [40, 1600, 1000, 220], "expect": "the name is typed" },
+      { "id": "saved", "kind": "result", "startSec": 4.9, "rect": [40, 300, 1000, 380], "expect": "the new entry is first in the list" }
+    ]
+  }]
+}
+```
+
+- An `action` must play and be in the picture from start to end. A `result` must be in the picture for a second in all (`minVisibleSec`), held last frame included. Without `rect` only the time is checked.
+- Look at the moments, then confirm them. A final render needs that; a draft does not:
+  ```bash
+  npx vita-mockup-3d moments scene.v1.json --out moments.png
+  npx vita-mockup-3d moments scene.v1.json --confirm --save scene.v2.json
+  ```
+- `RECORDING_CHANGED` means that the file was replaced since. **Never confirm again without looking.**
+- `MOMENT_NOT_SHOWN` says how long the shot must be. If the length of the video is fixed, take the time from another shot.
+
+**Another recording for a finished video:** do not replace the path by hand. This finds the same moments in the new recording, moves the shots, and keeps camera, texts and cuts:
+```bash
+npx vita-mockup-3d swap-recording scene.v2.json --from old.mp4 --to new.mp4 --save scene.v3.json --out swap.png
+```
+Show the creator what `openPoints` lists, such as a result the new recording does not contain, or a card that was cut from the old one. `imagesToCheck` names other pictures: a logo may stay, a picture of the old app may not. Look at `swap.png`, then confirm as above.
+
+### Keep what was approved: `approve`
+
+When the creator says a version is good, record it. Later versions may then change only what they asked for:
+```bash
+npx vita-mockup-3d approve scene.v2.json --save approved.json
+npx vita-mockup-3d diff-scene approved.json scene.v3.json --allow background,light
+npx vita-mockup-3d render --scene scene.v3.json --out v3.mp4 --approved approved.json --allow background,light
+```
+The parts are `copy`, `text_style`, `device`, `camera`, `timing`, `recording`, `background`, `light`, `sound`, `format` and `other`. A file with new content under its old name counts as a change. Undo what `notAllowed` lists, or ask the creator; do not add a part to `--allow` by yourself.
 
 ### Shadow while the phone flies in
 

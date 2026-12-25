@@ -33,7 +33,9 @@ export {
   edgeScrimSchema,
   normalizeScene,
   overlayButtonShapeSchema,
+  momentSchema,
   overlaySchema,
+  recordingSchema,
   safeZonePresetSchema,
   sceneConfigSchema,
   SceneValidationError,
@@ -177,6 +179,7 @@ export {
 export {
   computeDeviceFramePose,
   computeFramePose,
+  checkMoments,
   computeShotFramePose,
   listDevices,
   listEnvPresets,
@@ -195,6 +198,10 @@ export {
   type RenderVideoOptions,
   type RenderVideoResult,
 } from "./render/renderer.js";
+export { hashRecording, type MomentIssue, type MomentIssueCode, type MomentReport, type MomentSighting } from "./director/moments.js";
+export { analyzeRecording, type AnalyzeRecordingOptions, type RecordingAnalysis, type RecordingEvent } from "./director/recording.js";
+export { confirmRecordings, reviewMoments, swapRecording, type MomentMatch, type ReviewMomentsResult, type SwapRecordingResult } from "./director/swap.js";
+export { APPROVAL_PARTS, approveScene, compareWithApproval, isApproval, parseApprovalParts, type ApprovalPart, type ApprovalReport, type SceneApproval } from "./director/approved.js";
 export { cutOut, type CutOutOptions } from "./media/cutout.js";
 export {
   composeSceneBlueprint,

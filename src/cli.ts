@@ -3,15 +3,22 @@ import { readFile, writeFile } from "node:fs/promises";
 import { publishOutput } from "./media/publish.js";
 import { describeUnknownName } from "./scene/suggest.js";
 import {
+  analyzeRecording,
   analyzeReferenceVideo,
+  APPROVAL_PARTS,
+  approveScene,
   compareVideos,
+  compareWithApproval,
   composeSceneBlueprint,
+  confirmRecordings,
   critiqueScene,
   cutOut,
   DEFAULT_DEVICE_ID,
   diffScenes,
   getCompactSchemaReference,
+  hashRecording,
   inspectMedia,
+  isApproval,
   listDevices,
   listEnvPresets,
   listGuideTopics,
@@ -21,15 +28,18 @@ import {
   listRecipeTemplates,
   listThemePresets,
   listTypographyPresets,
+  parseApprovalParts,
   preflight,
   probeSceneFrame,
   readGuideTopic,
   renderContactSheet,
   renderPreview,
   renderVideo,
+  reviewMoments,
   runBenchmark,
   runBenchmarkV2,
   safeZonePresetSchema,
+  swapRecording,
   validateSceneAny,
   type AnySceneConfig,
   type AspectRatioId,
@@ -119,6 +129,31 @@ const COMMANDS: Record<string, CommandSpec> = {
     switches: ["--overwrite"],
     positionals: 1,
   },
+  "analyze-app": {
+    usage: "analyze-app <recording> [--out <sheet.png>] [--max-events 20] [--cell-width N] [--overwrite]",
+    values: ["--out", "--max-events", "--cell-width"],
+    numbers: ["--max-events", "--cell-width"],
+    switches: ["--overwrite"],
+    positionals: 1,
+  },
+  moments: {
+    usage: "moments <scene.json> [--out <sheet.png>] [--confirm --save <new-scene.json>] [--overwrite]",
+    values: ["--out", "--save"],
+    switches: ["--confirm", "--overwrite"],
+    positionals: 1,
+  },
+  "swap-recording": {
+    usage: "swap-recording <scene.json> --from <recording> --to <recording> --save <new-scene.json> [--out <sheet.png>] [--overwrite]",
+    values: ["--from", "--to", "--save", "--out"],
+    switches: ["--overwrite"],
+    positionals: 1,
+  },
+  approve: {
+    usage: "approve <scene.json> --save <approved.json> [--overwrite]",
+    values: ["--save"],
+    switches: ["--overwrite"],
+    positionals: 1,
+  },
   "analyze-ref": {
     usage: "analyze-ref <ref.mp4> [--out <storyboard.png>] [--threshold 12] [--min-shot N] [--max-scenes 16] [--cell-width N] [--overwrite]",
     values: ["--out", "--threshold", "--min-shot", "--max-scenes", "--cell-width"],
@@ -140,7 +175,11 @@ const COMMANDS: Record<string, CommandSpec> = {
     choices: { "--safe-zone": SAFE_ZONES },
     switches: ["--no-grid", "--no-boxes", "--draft", "--overwrite"],
   },
-  "diff-scene": { usage: "diff-scene <before.json> <after.json>", positionals: 2 },
+  "diff-scene": {
+    usage: `diff-scene <before.json|approved.json> <after.json> [--allow <${APPROVAL_PARTS.join("|")},...>]`,
+    values: ["--allow"],
+    positionals: 2,
+  },
   validate: {
     usage: `validate <scene.json> [--critique] ${SAFE_ZONE_USAGE} [--strict]`,
     values: ["--safe-zone"],
@@ -171,8 +210,8 @@ const COMMANDS: Record<string, CommandSpec> = {
     switches: ["--overwrite"],
   },
   render: {
-    usage: "render --scene <scene.json> --out <output.mp4|.mov|.mkv> [--cache-dir <dir>] [--draft] [--overwrite] [--skip-critique]",
-    values: ["--scene", "--out", "--cache-dir"],
+    usage: "render --scene <scene.json> --out <output.mp4|.mov|.mkv> [--cache-dir <dir>] [--draft] [--approved <approved.json> [--allow <parts>]] [--overwrite] [--skip-critique]",
+    values: ["--scene", "--out", "--cache-dir", "--approved", "--allow"],
     switches: ["--draft", "--overwrite", "--skip-critique"],
   },
   schema: { usage: "schema [scene|shot|overlay|audio]", positionals: 1 },
@@ -401,6 +440,71 @@ async function handleContactSheet(rest: string[]): Promise<void> {
   );
 }
 
+async function writeScene(file: string, scene: unknown, overwrite: boolean, inputs: string[]): Promise<void> {
+  await publishOutput(file, overwrite, inputs, (tempPath) => writeFile(tempPath, JSON.stringify(scene, null, 2), "utf8"));
+}
+
+const allowedParts = (rest: string[]) => parseApprovalParts((parseFlag(rest, "--allow") ?? "").split(",").map((part) => part.trim()).filter(Boolean));
+
+async function readApproval(file: string) {
+  const value = JSON.parse(await readFile(file, "utf8")) as unknown;
+  if (!isApproval(value)) throw new Error(`"${file}" is not an approval. Make one with approve <scene.json> --save <approved.json>.`);
+  return value;
+}
+
+async function handleAnalyzeApp(rest: string[]): Promise<void> {
+  const videoPath = rest[0];
+  if (!videoPath || videoPath.startsWith("--")) throw new Error(usage("analyze-app"));
+  const result = await analyzeRecording({
+    videoPath, outputPath: parseFlag(rest, "--out"), maxEvents: parseFiniteNumberFlag(rest, "--max-events"),
+    cellWidth: parseFiniteNumberFlag(rest, "--cell-width"), overwrite: rest.includes("--overwrite"),
+  });
+  console.log(JSON.stringify({
+    ok: true, sha256: await hashRecording(videoPath), ...result,
+    nextStep: "These are changes of the picture, not their meaning. Look at the sheet, then write the action and its result into recordings of the scene.",
+  }, null, 2));
+}
+
+async function handleMoments(rest: string[]): Promise<void> {
+  const sceneFile = rest[0];
+  const saveFile = parseFlag(rest, "--save");
+  if (!sceneFile || sceneFile.startsWith("--") || rest.includes("--confirm") !== (saveFile !== undefined)) throw new Error(usage("moments"));
+  const given = await readAndValidateScene(sceneFile);
+  const overwrite = rest.includes("--overwrite");
+  const scene = saveFile ? await confirmRecordings(given) : given;
+  const report = await reviewMoments({ scene, outputPath: parseFlag(rest, "--out"), overwrite });
+  if (saveFile) await writeScene(saveFile, scene, overwrite, [sceneFile]);
+  const ok = report.issues.length === 0;
+  console.log(JSON.stringify({ ok, ...report, ...(saveFile ? { savedScene: saveFile } : {}) }, null, 2));
+  if (!ok) process.exitCode = 1;
+}
+
+async function handleSwapRecording(rest: string[]): Promise<void> {
+  const sceneFile = rest[0];
+  const [fromPath, toPath, saveFile, outputPath] = ["--from", "--to", "--save", "--out"].map((flag) => parseFlag(rest, flag));
+  if (!sceneFile || sceneFile.startsWith("--") || !fromPath || !toPath || !saveFile) throw new Error(usage("swap-recording"));
+  const before = await readAndValidateScene(sceneFile);
+  const overwrite = rest.includes("--overwrite");
+  const { scene, ...result } = await swapRecording({ scene: before, fromPath, toPath });
+  await writeScene(saveFile, scene, overwrite, [sceneFile]);
+  const review = await reviewMoments({ scene, outputPath, previous: { scene: before, path: fromPath }, overwrite });
+  const problems = review.issues.filter((issue) => issue.code !== "RECORDING_NOT_CONFIRMED");
+  console.log(JSON.stringify({
+    ok: result.openPoints.length === 0 && problems.length === 0, savedScene: saveFile, ...result, problems, ...(outputPath ? { outputPath } : {}),
+    nextStep: `Look at the pictures of every moment. When they are right, run moments ${saveFile} --confirm --save <confirmed-scene.json>; a final render needs that.`,
+  }, null, 2));
+  if (result.openPoints.length > 0 || problems.length > 0) process.exitCode = 1;
+}
+
+async function handleApprove(rest: string[]): Promise<void> {
+  const sceneFile = rest[0];
+  const saveFile = parseFlag(rest, "--save");
+  if (!sceneFile || sceneFile.startsWith("--") || !saveFile) throw new Error(usage("approve"));
+  const approval = await approveScene(await readAndValidateScene(sceneFile));
+  await writeScene(saveFile, approval, rest.includes("--overwrite"), [sceneFile]);
+  console.log(JSON.stringify({ ok: true, savedApproval: saveFile, files: approval.files }, null, 2));
+}
+
 async function handleRender(rest: string[]): Promise<void> {
   const sceneFile = parseFlag(rest, "--scene");
   const outFile = parseFlag(rest, "--out");
@@ -409,6 +513,16 @@ async function handleRender(rest: string[]): Promise<void> {
   }
   const scene = await readAndValidateScene(sceneFile);
   const isDraft = rest.includes("--draft");
+  const approvedFile = parseFlag(rest, "--approved");
+  if (rest.includes("--allow") && !approvedFile) throw new Error("--allow needs --approved.");
+  if (approvedFile) {
+    const approval = await compareWithApproval(await readApproval(approvedFile), scene, allowedParts(rest));
+    if (!approval.ok) {
+      console.log(JSON.stringify({ ok: false, blockedByApproval: true, approval, nextStep: "Undo the changes in notAllowed, or name their part in --allow if they are wanted." }, null, 2));
+      process.exitCode = 1;
+      return;
+    }
+  }
   let critiqueWarnings: CritiqueIssue[] = [];
   if (!isDraft && !rest.includes("--skip-critique")) {
     const critique = await critiqueScene({ scene });
@@ -436,6 +550,7 @@ async function handleRender(rest: string[]): Promise<void> {
     outputPath: outFile,
     overwrite: rest.includes("--overwrite"),
     draft: isDraft,
+    allowContentProblems: rest.includes("--skip-critique"),
     ...(cacheDir ? { cacheDir } : {}),
   });
   console.log(
@@ -536,13 +651,22 @@ async function handleProbe(rest: string[]): Promise<void> {
 }
 
 async function handleDiffScene(rest: string[]): Promise<void> {
-  const positionals = rest.filter((t) => !t.startsWith("--"));
-  const [beforeFile, afterFile] = positionals;
+  const allowAt = rest.indexOf("--allow");
+  const [beforeFile, afterFile] = rest.filter((_, i) => allowAt < 0 || (i !== allowAt && i !== allowAt + 1));
   if (!beforeFile || !afterFile) {
     throw new Error(usage("diff-scene"));
   }
-  const [beforeScene, afterScene] = await Promise.all([readAndValidateScene(beforeFile), readAndValidateScene(afterFile)]);
-  console.log(JSON.stringify(diffScenes(beforeScene, afterScene), null, 2));
+  const before = JSON.parse(await readFile(beforeFile, "utf8")) as unknown;
+  const beforeScene = validateSceneAny(isApproval(before) ? before.scene : before);
+  const afterScene = await readAndValidateScene(afterFile);
+  const report = diffScenes(beforeScene, afterScene);
+  if (allowAt < 0 && !isApproval(before)) {
+    console.log(JSON.stringify(report, null, 2));
+    return;
+  }
+  const approval = await compareWithApproval(isApproval(before) ? before : await approveScene(beforeScene), afterScene, allowedParts(rest));
+  console.log(JSON.stringify({ ...report, approval }, null, 2));
+  if (!approval.ok) process.exitCode = 1;
 }
 
 async function handleCompose(rest: string[]): Promise<void> {
@@ -562,9 +686,7 @@ async function handleCompose(rest: string[]): Promise<void> {
     theme, blueprint, aspectRatio, ...(safeZone ? { safeZone } : {}), ...(deviceId ? { deviceId } : {}), ...(clip ? { clip } : {}), ...(wideClip ? { wideClip } : {}),
   });
   if (outFile) {
-    await publishOutput(outFile, rest.includes("--overwrite"), [], (tempPath) =>
-      writeFile(tempPath, JSON.stringify(scene, null, 2), "utf8"),
-    );
+    await writeScene(outFile, scene, rest.includes("--overwrite"), []);
     console.log(JSON.stringify({ ok: true, outputPath: outFile, theme, blueprint, aspectRatio, shots: scene.shots.length }, null, 2));
     return;
   }
@@ -654,6 +776,14 @@ async function main(): Promise<void> {
       return handleCompare(rest);
     case "probe":
       return handleProbe(rest);
+    case "analyze-app":
+      return handleAnalyzeApp(rest);
+    case "moments":
+      return handleMoments(rest);
+    case "swap-recording":
+      return handleSwapRecording(rest);
+    case "approve":
+      return handleApprove(rest);
     case "diff-scene":
       return handleDiffScene(rest);
     case "compose":
@@ -664,7 +794,7 @@ async function main(): Promise<void> {
       return handleBench(rest);
     default:
       console.error(
-        "Commands: preflight | schema [scene|shot|overlay|audio] | devices | guide [topic] [--json] | compose [--theme ...] [--blueprint ...] [--aspect ...] [--clip <f>] [--wide-clip <f>] [--device <id>] [--out <f>] | inspect <file> | cutout <file> --rect x,y,w,h --out <png> | analyze-ref <ref.mp4> [--out <png>] | compare <a.mp4> <b.mp4> --out <png> [--times ...] [--diff-mask] | probe --scene <f> --out <png> [--time N | --shot id] | diff-scene <v1.json> <v2.json> | validate <scene.json> [--critique] | critique <scene.json> | preview --scene <f> --out <png> | contact-sheet --scene <f> --out <png> | render --scene <f> --out <mp4> [--draft] [--skip-critique] | bench [--v2]",
+        "Commands: preflight | schema [scene|shot|overlay|audio] | devices | guide [topic] [--json] | compose [--theme ...] [--blueprint ...] [--aspect ...] [--clip <f>] [--wide-clip <f>] [--device <id>] [--out <f>] | inspect <file> | cutout <file> --rect x,y,w,h --out <png> | analyze-app <recording> [--out <png>] | moments <scene.json> [--out <png>] [--confirm --save <f>] | swap-recording <scene.json> --from <f> --to <f> --save <f> [--out <png>] | approve <scene.json> --save <f> | analyze-ref <ref.mp4> [--out <png>] | compare <a.mp4> <b.mp4> --out <png> [--times ...] [--diff-mask] | probe --scene <f> --out <png> [--time N | --shot id] | diff-scene <v1.json> <v2.json> [--allow <parts>] | validate <scene.json> [--critique] | critique <scene.json> | preview --scene <f> --out <png> | contact-sheet --scene <f> --out <png> | render --scene <f> --out <mp4> [--draft] [--approved <f> --allow <parts>] [--skip-critique] | bench [--v2]",
       );
       process.exitCode = 1;
   }
