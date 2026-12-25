@@ -5,7 +5,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { getCompactSchemaReference, SceneValidationError, sceneConfigSchema, sceneConfigV2Schema, validateScene, validateSceneAny } from "../dist/index.js";
+import { getCompactSchemaReference, normalizeScene, SceneValidationError, sceneConfigSchema, sceneConfigV2Schema, validateScene, validateSceneAny } from "../dist/index.js";
 import { freshDir } from "./helpers.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -165,4 +165,22 @@ test("an oversized list is refused at once, with one short error", () => {
 
 test("a missing field is called required", () => {
   assert.throws(() => validateSceneAny({ schemaVersion: "2.0", shots: [{ id: "a" }] }), /shots\[0\]\.durationSec: Required$/);
+});
+
+test("a phone in devices takes what it does not set from its shot", () => {
+  const viewport = { centerX: 0.5, centerY: 0.6, heightRatio: 0.6 };
+  const focusRect = [0.1, 0.2, 0.5, 0.2];
+  const shot = { id: "a", durationSec: 1, framing: "top_heavy", viewport, focusRect, motion: { preset: "diagonal_macro_glide" } };
+  const phones = (...devices) => normalizeScene({ schemaVersion: "2.0", shots: [{ ...shot, devices }] }).shots[0].devices;
+
+  const alone = normalizeScene({ schemaVersion: "2.0", shots: [shot] }).shots[0].devices[0];
+  assert.deepEqual(phones({ id: "primary" })[0], alone);
+
+  const [own] = phones({ id: "d", framing: "bottom_peek", motion: { preset: "orbit_showcase" } });
+  assert.deepEqual([own.framing, own.viewport, own.motionPreset], ["bottom_peek", undefined, "orbit_showcase"]);
+
+  // Two phones in the same place would stand inside each other, so only the motion is shared.
+  for (const phone of phones({ id: "d" }, { id: "e" })) {
+    assert.deepEqual([phone.framing, phone.viewport, phone.focusRect, phone.motionPreset], ["center", undefined, undefined, "diagonal_macro_glide"]);
+  }
 });

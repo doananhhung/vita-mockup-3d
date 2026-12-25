@@ -22,6 +22,7 @@
 - Blurred phones and moving backgrounds are drawn up to four times faster, with the same pixels.
 
 ### Fixed
+- A phone in `devices` ignored the `motion` of its shot, and an only phone also `framing`, `viewport` and `focusRect`.
 - A scene with a huge list of invalid items could use up the memory (zod GHSA-mrhx-c7xc-m3w5). zod is now version 4, and `motion.keyframes` holds at most 3600 entries.
 - A caption card stood empty until its first word arrived.
 - Cross-fades failed on FFmpeg 7.1.

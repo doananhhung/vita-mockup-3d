@@ -681,15 +681,11 @@ export const deviceLayerSchema = strictV2({
   id: z.string().min(1),
   deviceId: z.string().min(1).optional(),
   zIndex: z.number().finite().default(0),
-  framing: framingPresetSchema.default("center"),
+  /** Without its own, the only phone of a shot takes `framing`, `viewport` and `focusRect` from the shot. */
+  framing: framingPresetSchema.optional(),
   viewport: viewportPlacementSchema.optional(),
-  motion: shotMotionV2Schema.prefault({
-    preset: "rise_in",
-    easing: "ease_in_out_cubic",
-    floatAmplitude: 0.003,
-    cameraDistance: 0.42,
-    cameraFovDeg: 34,
-  }),
+  /** Default: the motion of the shot. */
+  motion: shotMotionV2Schema.optional(),
   lighting: lightingV2Schema.optional(),
   shadow: shadowV2Schema.optional(),
   glassReflectionIntensity: z.number().min(0).max(1).optional(),
@@ -1486,15 +1482,21 @@ function resolveSingleDeviceLayer(
   const devOpacity = dev.opacityKeyframes
     ? dev.opacityKeyframes.map((k) => ({ ...k })).sort((a, b) => a.timeSec - b.timeSec)
     : shotOpacityKeyframes.map((k) => ({ ...k }));
+  // Several phones placed like the shot would stand inside each other.
+  const placement = shot.devices?.length === 1 ? shot : undefined;
+  // A phone with its own framing is not moved by the viewport of the shot, which would win over it.
+  const viewport = dev.viewport ?? (dev.framing ? undefined : placement?.viewport);
+  const focusRect = dev.focusRect ?? placement?.focusRect;
+  const motion = dev.motion ?? shot.motion;
   return {
-    id: dev.id, deviceId: dev.deviceId ?? parsed.deviceId, zIndex: dev.zIndex, framing: dev.framing,
-    ...(dev.viewport ? { viewport: { ...dev.viewport } } : {}),
-    motionPreset: dev.motion.preset, motion: resolveShotMotionV2(dev.motion),
+    id: dev.id, deviceId: dev.deviceId ?? parsed.deviceId, zIndex: dev.zIndex, framing: dev.framing ?? placement?.framing ?? "center",
+    ...(viewport ? { viewport: { ...viewport } } : {}),
+    motionPreset: motion.preset, motion: resolveShotMotionV2(motion),
     lighting: dev.lighting ? resolveLightingV2(shotLighting, dev.lighting) : shotLighting,
     shadow: dev.shadow ?? shot.shadow ?? parsed.shadow,
     ...(devGlass !== undefined ? { glassReflectionIntensity: devGlass } : {}),
     ...(devScreen ? { screenSegment: devScreen } : {}),
-    ...(dev.focusRect ? { focusRect: dev.focusRect } : {}),
+    ...(focusRect ? { focusRect } : {}),
     blurKeyframes: devBlur, opacityKeyframes: devOpacity,
     ...resolveFold(dev.foldKeyframes ?? shot.foldKeyframes, dev.coverScreenSegment ?? shot.coverScreenSegment),
   };

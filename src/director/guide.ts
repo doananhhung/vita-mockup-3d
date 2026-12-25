@@ -467,7 +467,7 @@ const SCHEMA_SECTIONS: Readonly<Record<Exclude<SchemaSectionId, "all">, string>>
     '- deviceBlurPx?: 0..40, deviceBlurStartSec?, blurKeyframes?: [{ timeSec, value, easing? }], opacityKeyframes?: [{ timeSec, value, easing? }]',
     '- foldKeyframes?: [{ timeSec, value: 0..1, easing? }] (foldable phones only; 0 open, 1 shut), coverScreenSegment?: ScreenSegment (outer display; default: screenSegment)',
     '- background?, backgroundOrbs?, lighting?, shadow?, glassReflectionIntensity?: as at the root',
-    '- devices?: [{ id, deviceId?, zIndex?, framing?, viewport?, motion?, lighting?, shadow?, glassReflectionIntensity?, screenSegment?, focusRect?, blurPx?: 0..40, blurStartSec?, blurKeyframes?, opacityKeyframes?, foldKeyframes?, coverScreenSegment? }] (1..4)',
+    '- devices?: [{ id, deviceId?, zIndex?, framing?, viewport?, motion?, lighting?, shadow?, glassReflectionIntensity?, screenSegment?, focusRect?, blurPx?: 0..40, blurStartSec?, blurKeyframes?, opacityKeyframes?, foldKeyframes?, coverScreenSegment? }] (1..4; motion defaults to the shot, and so do framing, viewport and focusRect when there is one phone)',
   ].join("\n"),
   overlay: [
     '## Overlay (overlays[]; sizes scale with the short side / 1080)',
