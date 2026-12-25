@@ -616,15 +616,9 @@ export const deviceLayerSchema = z.object({
   id: z.string().min(1),
   deviceId: z.string().min(1).optional(),
   zIndex: z.number().finite().default(0),
-  framing: framingPresetSchema.default("center"),
+  framing: framingPresetSchema.optional(),
   viewport: viewportPlacementSchema.optional(),
-  motion: shotMotionV2Schema.default({
-    preset: "rise_in",
-    easing: "ease_in_out_cubic",
-    floatAmplitude: 0.003,
-    cameraDistance: 0.42,
-    cameraFovDeg: 34,
-  }),
+  motion: shotMotionV2Schema.optional(),
   lighting: lightingV2Schema.optional(),
   shadow: sceneConfigSchema.shape.shadow.optional(),
   glassReflectionIntensity: z.number().min(0).max(3).optional(),
@@ -1092,6 +1086,7 @@ function resolveOverlayWindow(
 }
 
 const VIETNAMESE_DIACRITIC_RE = /[ÀÁÂÃÈÉÊÌÍÒÓÔÕÙÚĂĐĨŨƠƯẠẢẤẦẨẪẬẮẰẲẴẶẸẺẼẾỀỂỄỆỈỊỌỎỐỒỔỖỘỚỜỞỠỢỤỦỨỪỬỮỰỲỴÝỶỸàáâãèéêìíòóôõùúăđĩũơưạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵýỷỹ]/;
+const VIETNAMESE_STACKED_DIACRITIC_RE = /[ẤẦẨẪẬẮẰẲẴẶẾỀỂỄỆỐỒỔỖỘỚỜỞỠỢỨỪỬỮỰấầẩẫậắằẳẵặếềểễệốồổỗộớờởỡợứừửữự]/;
 
 function resolveOverlayStyleDefaults(
   item: OverlayConfig,
@@ -1107,11 +1102,14 @@ function resolveOverlayStyleDefaults(
   const plainText = (item.text ?? "").replace(/\*/g, "").trim();
   const isAllCapsText = item.uppercase || (plainText.length >= 4 && plainText === plainText.toUpperCase() && plainText !== plainText.toLowerCase());
   const isAllCapsVietnamese = isAllCapsText && VIETNAMESE_DIACRITIC_RE.test(plainText);
-  const defaultLineHeight = isAllCapsVietnamese
-    ? Math.max(roleDef.lineHeight, 1.22)
-    : item.uppercase
-      ? Math.max(roleDef.lineHeight, 1.16)
-      : roleDef.lineHeight;
+  const hasStackedVietnamese = isAllCapsVietnamese && VIETNAMESE_STACKED_DIACRITIC_RE.test(plainText);
+  const defaultLineHeight = hasStackedVietnamese
+    ? Math.max(roleDef.lineHeight, 1.28)
+    : isAllCapsVietnamese
+      ? Math.max(roleDef.lineHeight, 1.24)
+      : item.uppercase
+        ? Math.max(roleDef.lineHeight, 1.16)
+        : roleDef.lineHeight;
   return {
     fontFamily: item.fontFamily ?? defaultFont,
     fontSizePx: item.fontSizePx ?? roleDef.fontSizePx,
@@ -1310,10 +1308,14 @@ function resolveSingleDeviceLayer(
   const devOpacity = dev.opacityKeyframes
     ? dev.opacityKeyframes.map((k) => ({ ...k })).sort((a, b) => a.timeSec - b.timeSec)
     : shotOpacityKeyframes.map((k) => ({ ...k }));
+  const isSingleDevice = (shot.devices?.length ?? 0) === 1;
+  const resolvedFraming = dev.framing ?? (isSingleDevice ? shot.framing : "center");
+  const resolvedViewport = dev.viewport ?? (isSingleDevice ? shot.viewport : undefined);
+  const resolvedMotion = dev.motion ?? shot.motion;
   return {
-    id: dev.id, deviceId: dev.deviceId ?? parsed.deviceId, zIndex: dev.zIndex, framing: dev.framing,
-    ...(dev.viewport ? { viewport: { ...dev.viewport } } : {}),
-    motionPreset: dev.motion.preset, motion: resolveShotMotionV2(dev.motion),
+    id: dev.id, deviceId: dev.deviceId ?? parsed.deviceId, zIndex: dev.zIndex, framing: resolvedFraming,
+    ...(resolvedViewport ? { viewport: { ...resolvedViewport } } : {}),
+    motionPreset: resolvedMotion.preset, motion: resolveShotMotionV2(resolvedMotion),
     lighting: dev.lighting ? resolveLightingV2(shotLighting, dev.lighting) : shotLighting,
     shadow: dev.shadow ?? shot.shadow ?? parsed.shadow,
     ...(devGlass !== undefined ? { glassReflectionIntensity: devGlass } : {}),

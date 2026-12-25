@@ -11,6 +11,9 @@ import {
   evaluateScalarKeyframes,
   renderBackgroundFrameRgb24,
   renderBackgroundFrameRgba,
+  renderBackgroundFromBaseRgb24,
+  renderGraphicBackgroundRgb24,
+  type PixelBbox,
 } from "./blur.js";
 import {
   computeDeviceStep1CacheKey,
@@ -44,6 +47,7 @@ import {
 } from "./overlay.js";
 import type { WorkerShotGroup } from "./pass1-worker.js";
 import type {
+  Pass2LayerFrameRef,
   Pass2WorkerError,
   Pass2WorkerInitData,
   Pass2WorkerMessage,
@@ -1853,8 +1857,9 @@ async function encodeGraphicShotFrames(
   const t0 = performance.now();
   const hasDrift = shotOrbsHaveDrift(params.shot);
   const staticRgb = hasDrift ? null : renderBackgroundFrameRgb24(params.shot.background, width, height, params.shot.backgroundOrbs, 0, bgRgb);
+  const baseRgb = hasDrift ? renderGraphicBackgroundRgb24(params.shot.background, width, height, bgRgb) : null;
   for (let lf = 0; lf < params.shot.frameCount; lf++) {
-    const frameRgb = staticRgb ?? renderBackgroundFrameRgb24(params.shot.background, width, height, params.shot.backgroundOrbs, lf / params.timeline.fps, bgRgb);
+    const frameRgb = staticRgb ?? renderBackgroundFromBaseRgb24(baseRgb!, width, height, params.shot.backgroundOrbs, lf / params.timeline.fps);
     if (params.inlineStep3) await params.inlineStep3.pushShotFrame(params.shot.shotIndex, lf, frameRgb);
     else await params.encoder.writeFrame(frameRgb);
   }
@@ -1874,11 +1879,41 @@ interface DeviceStreamState {
   compositor?: WasmVideoCompositorHandle | undefined;
 }
 
+function parsePass1BboxMeta(metaJson: string, width: number, height: number): PixelBbox {
+  try {
+    const parsed = JSON.parse(metaJson) as { bboxX?: number; bboxY?: number; bboxW?: number; bboxH?: number };
+    if (
+      typeof parsed.bboxX === "number" &&
+      typeof parsed.bboxY === "number" &&
+      typeof parsed.bboxW === "number" &&
+      typeof parsed.bboxH === "number"
+    ) {
+      return { x: parsed.bboxX, y: parsed.bboxY, w: parsed.bboxW, h: parsed.bboxH };
+    }
+  } catch {
+    // Fall back to full-frame bounds if metadata JSON is malformed.
+  }
+  return { x: 0, y: 0, w: width, h: height };
+}
+
+function expandBboxForBlurPx(bbox: PixelBbox, radiusPx: number, width: number, height: number): PixelBbox {
+  const r = Math.min(40, Math.round(radiusPx));
+  if (r <= 0) return bbox;
+  const r2 = Math.max(1, Math.round(r * 0.7));
+  const pad = r + r2 + 2;
+  const x0 = Math.max(0, Math.floor(bbox.x - pad));
+  const y0 = Math.max(0, Math.floor(bbox.y - pad));
+  const x1 = Math.min(width, Math.ceil(bbox.x + bbox.w + pad));
+  const y1 = Math.min(height, Math.ceil(bbox.y + bbox.h + pad));
+  return { x: x0, y: y0, w: Math.max(0, x1 - x0), h: Math.max(0, y1 - y0) };
+}
+
 function buildDeviceStreamStates(
   params: EncodeShotStep2Params,
   layered: boolean,
   bgRgb?: Buffer,
   createLocalCompositors = true,
+  overrideBackground?: Record<string, unknown>,
 ): DeviceStreamState[] {
   const { width, height } = params.timeline.resolution;
   return params.shot.devices.map((device, idx) => {
@@ -1886,10 +1921,11 @@ function buildDeviceStreamStates(
     const screenAspect = devMeta.screens[0]?.aspectRatio ?? 9 / 19.5;
     const opened = openDeviceScreenDecoder(device.screenSegment, params.timeline.fps, params.mediaInfoByPath, screenAspect);
     const glassRef = device.glassReflectionIntensity ?? params.shot.glassReflectionIntensity ?? params.runtime.glassReflectionIntensity;
+    const rustBg = overrideBackground ?? (layered ? { type: "transparent" } : toRustBackground(params.shot.background));
     const pass2ParamsJson = JSON.stringify({
       anisoMaxTaps: params.runtime.anisoMaxTaps,
       glassReflectionIntensity: glassRef,
-      background: layered ? { type: "transparent" } : toRustBackground(params.shot.background),
+      background: rustBg,
       rgbaOutput: layered,
     });
     const compositor = createLocalCompositors && params.wasm.VideoCompositor
@@ -1936,11 +1972,14 @@ async function compositeLayeredShotFrame(params: {
   width: number;
   height: number;
   staticBg: Uint8Array | null;
+  baseBg: Uint8Array | null;
   bgRgb?: Buffer;
 }): Promise<{ frameRgb: Uint8Array; readMs: number }> {
   const frameRgb = params.staticBg
     ? Uint8Array.from(params.staticBg)
-    : renderBackgroundFrameRgb24(params.shot.background, params.width, params.height, params.shot.backgroundOrbs, params.localFrame / params.fps, params.bgRgb);
+    : params.baseBg
+      ? renderBackgroundFromBaseRgb24(params.baseBg, params.width, params.height, params.shot.backgroundOrbs, params.localFrame / params.fps)
+      : renderBackgroundFrameRgb24(params.shot.background, params.width, params.height, params.shot.backgroundOrbs, params.localFrame / params.fps, params.bgRgb);
   let readMs = 0;
   for (const st of params.states) {
     const tRead = performance.now();
@@ -1951,9 +1990,14 @@ async function compositeLayeredShotFrame(params: {
     const opacity = computeEffectiveDeviceOpacity(st.device, params.localFrame, params.fps);
     if (opacity <= 1e-4) continue;
     let devRgba = compositeDeviceViaState(params.wasm, st, loaded.frame, undefined);
+    const bbox = parsePass1BboxMeta(loaded.frame.metaJson, params.width, params.height);
     const blurPx = computeEffectiveDeviceBlurPx(st.device, params.localFrame, params.fps, params.width, params.height);
-    if (blurPx > 0.4) devRgba = applyOpticalBlurRgba(devRgba, params.width, params.height, blurPx);
-    blendRgbaWithOpacityOverRgb24(frameRgb, devRgba, opacity);
+    let blendBbox = bbox;
+    if (blurPx > 0.4) {
+      devRgba = applyOpticalBlurRgba(devRgba, params.width, params.height, blurPx, bbox);
+      blendBbox = expandBboxForBlurPx(bbox, blurPx, params.width, params.height);
+    }
+    blendRgbaWithOpacityOverRgb24(frameRgb, devRgba, opacity, params.width, blendBbox);
   }
   return { frameRgb, readMs };
 }
@@ -2095,34 +2139,194 @@ async function encodeSingleFastShotParallel(
   }
 }
 
+async function encodeLayeredShotParallel(
+  params: EncodeShotStep2Params,
+  states: DeviceStreamState[],
+  staticBg: Uint8Array | undefined,
+  baseBg: Uint8Array | undefined,
+): Promise<{ readMs: number; compositeMs: number }> {
+  const { width, height } = params.timeline.resolution;
+  const totalFrames = params.shot.frameCount;
+  const poolSize = Math.max(2, Math.min(params.runtime.workerCount, 6, Math.floor(totalFrames / 2)));
+  const maxInFlight = poolSize * 2;
+  const workerScriptUrl = new URL("./pass2-worker.js", import.meta.url);
+  const fastSingleParamsJson = states.length === 1 && staticBg
+    ? JSON.stringify({
+        anisoMaxTaps: params.runtime.anisoMaxTaps,
+        glassReflectionIntensity: states[0]!.device.glassReflectionIntensity ?? params.shot.glassReflectionIntensity ?? params.runtime.glassReflectionIntensity,
+        background: { type: "image", dim: 0, vignette: 0 },
+        rgbaOutput: false,
+      })
+    : undefined;
+  const initData: Pass2WorkerInitData = {
+    cacheDir: params.cache.directory,
+    width,
+    height,
+    paramsJson: states[0]!.pass2ParamsJson,
+    layered: {
+      fps: params.timeline.fps,
+      backgroundOrbs: params.shot.backgroundOrbs,
+      ...(staticBg ? { staticBgRgb: staticBg } : {}),
+      ...(baseBg ? { baseBgRgb: baseBg } : {}),
+      ...(fastSingleParamsJson ? { fastSingleParamsJson } : {}),
+      devices: states.map((st) => ({
+        pass2ParamsJson: st.pass2ParamsJson,
+        blurKeyframes: st.device.blurKeyframes,
+        opacityKeyframes: st.device.opacityKeyframes,
+      })),
+    },
+  };
+  const workers: Worker[] = [];
+  const workerLastScreenIds = Array.from({ length: poolSize }, () => new Array<number>(states.length).fill(-2));
+  const currentScreenIds = new Array<number>(states.length).fill(-1);
+  const lastScreenRefs: Array<Buffer | undefined> = new Array<Buffer | undefined>(states.length).fill(undefined);
+  const readyFrames = new Map<number, Uint8Array>();
+  let inFlight = 0;
+  let workerErr: Error | null = null;
+  let wakeResolve: (() => void) | null = null;
+  const notify = (): void => {
+    const fn = wakeResolve;
+    wakeResolve = null;
+    if (fn) fn();
+  };
+  const waitWake = (): Promise<void> =>
+    new Promise((resolve) => {
+      wakeResolve = resolve;
+    });
+
+  const t0 = performance.now();
+  try {
+    for (let i = 0; i < poolSize; i++) {
+      const w = new Worker(workerScriptUrl, { workerData: initData });
+      w.on("message", (msg: Pass2WorkerResult | Pass2WorkerError) => {
+        inFlight -= 1;
+        if (!msg.ok) workerErr = new Error(msg.error);
+        else readyFrames.set(msg.localFrame, msg.frameRgb);
+        notify();
+      });
+      w.on("error", (err) => {
+        workerErr = err;
+        notify();
+      });
+      workers.push(w);
+    }
+
+    let nextDispatch = 0;
+    let nextWrite = 0;
+    while (nextWrite < totalFrames) {
+      if (workerErr) throw workerErr;
+      while (nextDispatch < totalFrames && inFlight < maxInFlight) {
+        const wIdx = nextDispatch % poolSize;
+        const layers: Pass2LayerFrameRef[] = [];
+        for (let dIdx = 0; dIdx < states.length; dIdx++) {
+          const st = states[dIdx]!;
+          const nextFrame = await advanceScreenFrame(st.decoder, lastScreenRefs[dIdx], st.holdEndFrame);
+          if (nextFrame !== lastScreenRefs[dIdx]) {
+            lastScreenRefs[dIdx] = nextFrame;
+            currentScreenIds[dIdx] = currentScreenIds[dIdx]! + 1;
+          }
+          const needScreen = workerLastScreenIds[wIdx]![dIdx] !== currentScreenIds[dIdx];
+          workerLastScreenIds[wIdx]![dIdx] = currentScreenIds[dIdx]!;
+          let pass1Frame: CachedPass1Frame | undefined;
+          if (params.useMainThreadRamCache) {
+            const loaded = await params.cache.get(st.step1Key, nextDispatch);
+            if (!loaded) throw new Error(`Missing Step 1 cache entry for key=${st.step1Key} frame=${nextDispatch}`);
+            pass1Frame = loaded.frame;
+          }
+          layers.push({
+            step1Key: st.step1Key,
+            ...(pass1Frame ? { pass1: pass1Frame } : {}),
+            screenId: currentScreenIds[dIdx]!,
+            ...(needScreen && lastScreenRefs[dIdx] ? { screenRgb: lastScreenRefs[dIdx]! } : {}),
+            screenW: st.screenDecodeW,
+            screenH: st.screenDecodeH,
+          });
+        }
+        const msg: Pass2WorkerMessage = { type: "layered_frame", localFrame: nextDispatch, layers };
+        workers[wIdx]!.postMessage(msg);
+        inFlight += 1;
+        nextDispatch += 1;
+      }
+      while (readyFrames.has(nextWrite)) {
+        const frameRgb = readyFrames.get(nextWrite)!;
+        readyFrames.delete(nextWrite);
+        if (params.inlineStep3) await params.inlineStep3.pushShotFrame(params.shot.shotIndex, nextWrite, frameRgb);
+        else await params.encoder.writeFrame(frameRgb);
+        nextWrite += 1;
+      }
+      if (nextWrite < totalFrames && !readyFrames.has(nextWrite)) {
+        if (workerErr) throw workerErr;
+        if (inFlight >= maxInFlight || nextDispatch >= totalFrames) {
+          await waitWake();
+        }
+      }
+    }
+    return { readMs: 0, compositeMs: performance.now() - t0 };
+  } finally {
+    const shutdownMsg: Pass2WorkerMessage = { type: "shutdown" };
+    for (const w of workers) {
+      try {
+        w.postMessage(shutdownMsg);
+      } catch {
+        // Ignore already-closed worker ports.
+      }
+    }
+    await Promise.all(workers.map((w) => w.terminate()));
+  }
+}
+
 async function encodeShotStep2Frames(params: EncodeShotStep2Params): Promise<{ readMs: number; compositeMs: number }> {
   const { width, height } = params.timeline.resolution;
   const bgRgb = params.shot.background.type === "image"
     ? await decodeBackgroundImageRgb24({ imagePath: params.shot.background.path, width, height, blur: params.shot.background.blur })
     : undefined;
   if (params.shot.kind === "graphic" || params.shot.devices.length === 0) return encodeGraphicShotFrames(params, bgRgb);
-  const layered = shotNeedsLayeredComposite(params.shot);
-  const useParallelPass2 =
-    !layered &&
+  const orbsDrift = shotOrbsHaveDrift(params.shot);
+  const hasStaticOrbsOnly =
+    params.shot.devices.length === 1 &&
+    !orbsDrift &&
+    params.shot.backgroundOrbs.length > 0 &&
+    params.shot.background.type !== "transparent" &&
+    params.shot.devices[0]!.blurKeyframes.length === 0 &&
+    params.shot.devices[0]!.opacityKeyframes.length === 0;
+  const effectiveBgRgb = hasStaticOrbsOnly
+    ? Buffer.from(renderBackgroundFrameRgb24(params.shot.background, width, height, params.shot.backgroundOrbs, 0, bgRgb))
+    : bgRgb;
+  const layered = hasStaticOrbsOnly ? false : shotNeedsLayeredComposite(params.shot);
+  const canUseWorkers =
     Boolean(params.wasm.VideoCompositor) &&
     params.runtime.workerCount > 1 &&
     params.shot.frameCount >= 4 &&
     params.runtime.maxCacheDiskBytes > 0;
-  const states = buildDeviceStreamStates(params, layered, bgRgb, !useParallelPass2);
-  const staticBg = layered && !shotOrbsHaveDrift(params.shot)
+  const useParallelFast = !layered && canUseWorkers;
+  const useParallelLayered = layered && canUseWorkers;
+  const states = buildDeviceStreamStates(
+    params,
+    layered,
+    effectiveBgRgb,
+    !useParallelFast && !useParallelLayered,
+    hasStaticOrbsOnly ? { type: "image", dim: 0, vignette: 0 } : undefined,
+  );
+  const staticBg = layered && !orbsDrift
     ? renderBackgroundFrameRgb24(params.shot.background, width, height, params.shot.backgroundOrbs, 0, bgRgb)
-    : null;
+    : undefined;
+  const baseBg = layered && orbsDrift
+    ? renderGraphicBackgroundRgb24(params.shot.background, width, height, bgRgb)
+    : undefined;
   let readMs = 0;
   let compositeMs = 0;
   try {
-    if (useParallelPass2) {
-      return await encodeSingleFastShotParallel(params, states[0]!, bgRgb);
+    if (useParallelFast) {
+      return await encodeSingleFastShotParallel(params, states[0]!, effectiveBgRgb);
+    }
+    if (useParallelLayered) {
+      return await encodeLayeredShotParallel(params, states, staticBg, baseBg);
     }
     for (let lf = 0; lf < params.shot.frameCount; lf++) {
       const tP2 = performance.now();
       const frameOut = layered
-        ? await compositeLayeredShotFrame({ wasm: params.wasm, cache: params.cache, shot: params.shot, states, localFrame: lf, fps: params.timeline.fps, width, height, staticBg, ...(bgRgb ? { bgRgb } : {}) })
-        : await compositeSingleFastShotFrame(params.wasm, params.cache, states[0]!, lf, bgRgb);
+        ? await compositeLayeredShotFrame({ wasm: params.wasm, cache: params.cache, shot: params.shot, states, localFrame: lf, fps: params.timeline.fps, width, height, staticBg: staticBg ?? null, baseBg: baseBg ?? null, ...(bgRgb ? { bgRgb } : {}) })
+        : await compositeSingleFastShotFrame(params.wasm, params.cache, states[0]!, lf, effectiveBgRgb);
       readMs += frameOut.readMs;
       if (params.inlineStep3) await params.inlineStep3.pushShotFrame(params.shot.shotIndex, lf, frameOut.frameRgb);
       else await params.encoder.writeFrame(frameOut.frameRgb);

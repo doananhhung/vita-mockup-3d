@@ -11,7 +11,7 @@ Một lỗi phổ biến khi dựng video dọc có chữ phía trên là để 
 | Tỷ lệ video | Bố cục khuyên dùng | `slot` chữ đi cặp | Ghi chú |
 | :--- | :--- | :--- | :--- |
 | 9:16 (có chữ trên) | `viewport: { centerX: 0.5, centerY: 0.585, heightRatio: 0.61 }` | `top_safe` | `safeZone: "none"` mặc định; đáy máy luôn giữ trên `91.5%`. |
-| 9:16 (thuần 3D điện ảnh) | `hero_three_quarter`, `low_angle_pitch_reveal`, `diagonal_macro_glide` | Không chữ hoặc caption ngắn có `edgeScrim` | Không dán hộp chữ trắng (`backdrop`) che giữa màn hình app. |
+| 9:16 (thuần 3D điện ảnh) | `hero_three_quarter`, `low_angle_pitch_reveal`, `diagonal_macro_glide` | Không chữ hoặc caption ngắn có `edgeScrim` | Không dán hộp chữ trắng (`backdrop`) che giữa màn hình app (`critique` chặn lỗi `MACRO_BACKDROP_OVER_SCREEN` khi màn hình đang nét). |
 | 9:16 (TikTok / Reels bắt buộc né nút) | `bottom_peek` / `top_heavy` | `top_safe` / `bottom_safe` | Bật `safeZone: "tiktok"` chỉ khi cần né vùng caption `24%` dưới đáy. |
 | 16:9 / 1:1 / 4:5 | `left_third` / `right_third` | `right_col` / `left_col` | Giữ `cameraDistance >= 0.42` để máy không tràn sang cột chữ. |
 

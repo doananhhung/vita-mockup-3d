@@ -31,7 +31,8 @@ export type CritiqueIssueCode =
   | "HEADLINE_TOO_LONG"
   | "TEXT_READING_SPEED_HIGH"
   | "TIGHT_VIETNAMESE_LINE_HEIGHT"
-  | "LOW_BOTTOM_MARGIN";
+  | "LOW_BOTTOM_MARGIN"
+  | "MACRO_BACKDROP_OVER_SCREEN";
 
 export interface CritiqueIssue {
   code: CritiqueIssueCode;
@@ -255,6 +256,7 @@ function pushUniqueIssue(issues: CritiqueIssue[], seen: Set<string>, issue: Crit
 }
 
 const VIETNAMESE_DIACRITIC_RE = /[À-ỹĂăĐđĨĩŨũƠơƯưẠ-ỹ]/;
+const VIETNAMESE_STACKED_DIACRITIC_RE = /[ẤẦẨẪẬẮẰẲẴẶẾỀỂỄỆỐỒỔỖỘỚỜỞỠỢỨỪỬỮỰấầẩẫậắằẳẵặếềểễệốồổỗộớờởỡợứừửữự]/;
 
 function checkStaticOverlayCopy(overlays: ResolvedOverlay[], issues: CritiqueIssue[], seen: Set<string>): void {
   for (const item of overlays) {
@@ -270,13 +272,17 @@ function checkStaticOverlayCopy(overlays: ResolvedOverlay[], issues: CritiqueIss
       });
     }
     const isAllCaps = item.uppercase || (plain.length >= 4 && plain === plain.toUpperCase() && plain !== plain.toLowerCase());
-    if (isAllCaps && VIETNAMESE_DIACRITIC_RE.test(plain) && (plain.includes("\n") || words.length >= 3) && item.lineHeight < 1.16) {
-      pushUniqueIssue(issues, seen, {
-        code: "TIGHT_VIETNAMESE_LINE_HEIGHT", severity: "warning", overlayId: item.id, ...(item.shotId ? { shotId: item.shotId } : {}),
-        measuredValue: `lineHeight=${item.lineHeight.toFixed(2)}`, threshold: ">= 1.16 for uppercase Vietnamese",
-        message: `Uppercase Vietnamese text in "${item.id}" with lineHeight ${item.lineHeight.toFixed(2)} risks vertical diacritic collisions across lines.`,
-        suggestedFix: `Raise lineHeight on "${item.id}" to 1.20-1.24.`,
-      });
+    if (isAllCaps && VIETNAMESE_DIACRITIC_RE.test(plain) && (plain.includes("\n") || words.length >= 3)) {
+      const hasStacked = VIETNAMESE_STACKED_DIACRITIC_RE.test(plain);
+      const minLh = hasStacked ? 1.24 : 1.20;
+      if (item.lineHeight < minLh) {
+        pushUniqueIssue(issues, seen, {
+          code: "TIGHT_VIETNAMESE_LINE_HEIGHT", severity: "warning", overlayId: item.id, ...(item.shotId ? { shotId: item.shotId } : {}),
+          measuredValue: `lineHeight=${item.lineHeight.toFixed(2)}`, threshold: `>= ${minLh.toFixed(2)} for uppercase Vietnamese`,
+          message: `Uppercase Vietnamese text in "${item.id}" with lineHeight ${item.lineHeight.toFixed(2)} risks vertical diacritic collisions across lines.`,
+          suggestedFix: `Raise lineHeight on "${item.id}" to 1.26-1.30.`,
+        });
+      }
     }
     const spanSec = Math.max(0.1, item.endSec - item.startSec);
     const wps = words.length / spanSec;
@@ -428,18 +434,33 @@ function checkPlacementOverlapAndSafeZone(
   seen: Set<string>,
 ): void {
   const { overlay, rect } = placement;
-  if (
-    checkpoint.screenVisible &&
-    rectsIntersect(rect, checkpoint.screenBbox, 2) &&
-    !isIntentionalMacroCaption(overlay, rect, checkpoint, timeline)
-  ) {
-    pushUniqueIssue(issues, seen, {
-      code: "TEXT_OVERLAPS_SCREEN", severity: "error", shotId: shot.id, overlayId: overlay.id, timeSec: Number(checkpoint.timeSec.toFixed(2)),
-      measuredValue: `overlay(${rect.x},${rect.y},${rect.width}x${rect.height}) vs screen(${checkpoint.screenBbox.x},${checkpoint.screenBbox.y},${checkpoint.screenBbox.width}x${checkpoint.screenBbox.height})`,
-      threshold: "0 px overlap",
-      message: `Overlay "${overlay.id}" overlaps the phone display on shot "${shot.id}".`,
-      suggestedFix: `Pair shot "${shot.id}" framing ("bottom_peek"/"top_heavy") with the opposite slot ("top_safe"/"bottom_safe") or adjust offsetYPx.`,
-    });
+  if (checkpoint.screenVisible && rectsIntersect(rect, checkpoint.screenBbox, 2)) {
+    const isTextOverlay = overlay.kind === "headline" || overlay.kind === "subheadline" || overlay.kind === "eyebrow";
+    const minBlurPx = 4 * computeReferenceScale(timeline.resolution.width, timeline.resolution.height);
+    if (isTextOverlay && overlay.backdrop && overlay.backdrop.opacity >= 0.20 && checkpoint.effectiveBlurPx < minBlurPx) {
+      const device = shot.devices.find((d) => d.id === checkpoint.deviceLayerId) ?? shot.devices[0];
+      const isCinemaMacro = device?.motionPreset === "diagonal_macro_glide" || device?.motionPreset === "low_angle_pitch_reveal";
+      pushUniqueIssue(issues, seen, {
+        code: "MACRO_BACKDROP_OVER_SCREEN",
+        severity: isCinemaMacro ? "error" : "warning",
+        shotId: shot.id,
+        overlayId: overlay.id,
+        timeSec: Number(checkpoint.timeSec.toFixed(2)),
+        measuredValue: `backdropOpacity=${overlay.backdrop.opacity.toFixed(2)}, blurPx=${checkpoint.effectiveBlurPx.toFixed(1)}`,
+        threshold: "no opaque backdrop over sharp cinema macro screen",
+        message: `Overlay "${overlay.id}" places a backdrop box over the sharp phone display on shot "${shot.id}", obscuring UI details.`,
+        suggestedFix: `Remove the backdrop box on cinema macro shots (keep the screen clean, place text in a clear edgeScrim/opposite shot, or add DOF blurKeyframes >= 6px).`,
+      });
+    }
+    if (!isIntentionalMacroCaption(overlay, rect, checkpoint, timeline)) {
+      pushUniqueIssue(issues, seen, {
+        code: "TEXT_OVERLAPS_SCREEN", severity: "error", shotId: shot.id, overlayId: overlay.id, timeSec: Number(checkpoint.timeSec.toFixed(2)),
+        measuredValue: `overlay(${rect.x},${rect.y},${rect.width}x${rect.height}) vs screen(${checkpoint.screenBbox.x},${checkpoint.screenBbox.y},${checkpoint.screenBbox.width}x${checkpoint.screenBbox.height})`,
+        threshold: "0 px overlap",
+        message: `Overlay "${overlay.id}" overlaps the phone display on shot "${shot.id}".`,
+        suggestedFix: `Pair shot "${shot.id}" framing ("bottom_peek"/"top_heavy") with the opposite slot ("top_safe"/"bottom_safe") or adjust offsetYPx.`,
+      });
+    }
   }
   checkFocusRectOverlap(overlay, rect, shot, checkpoint, issues, seen);
   const hitZone = obstructedZones.find((zone) => rectsIntersect(rect, zone, 2));

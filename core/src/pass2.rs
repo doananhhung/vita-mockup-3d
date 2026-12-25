@@ -277,6 +277,10 @@ fn fill_image_background(
     if src.len() != expected {
         return Err(format!("BackgroundSpec::Image bg_rgb24 length {} != expected {}", src.len(), expected));
     }
+    if dim <= 1e-6 && vignette <= 1e-6 && !rgba_output {
+        out.copy_from_slice(src);
+        return Ok(());
+    }
     let ch = if rgba_output { 4 } else { 3 };
     let dim_gain = (1.0 - dim.clamp(0.0, 1.0)).clamp(0.0, 1.0);
     let vig_strength = vignette.clamp(0.0, 1.0);

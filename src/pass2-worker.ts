@@ -2,7 +2,31 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parentPort, workerData } from "node:worker_threads";
+import {
+  applyOpticalBlurRgba,
+  blendRgbaWithOpacityOverRgb24,
+  evaluateScalarKeyframes,
+  renderBackgroundFromBaseRgb24,
+  type PixelBbox,
+} from "./blur.js";
 import { Pass1Cache, type CachedPass1Frame } from "./cache.js";
+import { computeReferenceScale } from "./presets.js";
+import type { AmbientOrbConfig, ScalarKeyframe } from "./schema.js";
+
+export interface Pass2LayeredDeviceInit {
+  pass2ParamsJson: string;
+  blurKeyframes: ScalarKeyframe[];
+  opacityKeyframes: ScalarKeyframe[];
+}
+
+export interface Pass2LayeredWorkerConfig {
+  fps: number;
+  backgroundOrbs: AmbientOrbConfig[];
+  staticBgRgb?: Uint8Array;
+  baseBgRgb?: Uint8Array;
+  fastSingleParamsJson?: string;
+  devices: Pass2LayeredDeviceInit[];
+}
 
 export interface Pass2WorkerInitData {
   cacheDir: string;
@@ -10,6 +34,16 @@ export interface Pass2WorkerInitData {
   height: number;
   paramsJson: string;
   bgRgb?: Uint8Array;
+  layered?: Pass2LayeredWorkerConfig;
+}
+
+export interface Pass2LayerFrameRef {
+  step1Key: string;
+  pass1?: CachedPass1Frame;
+  screenId: number;
+  screenRgb?: Uint8Array;
+  screenW: number;
+  screenH: number;
 }
 
 export type Pass2WorkerMessage =
@@ -22,6 +56,11 @@ export type Pass2WorkerMessage =
       screenRgb?: Uint8Array;
       screenW: number;
       screenH: number;
+    }
+  | {
+      type: "layered_frame";
+      localFrame: number;
+      layers: Pass2LayerFrameRef[];
     }
   | { type: "shutdown" };
 
@@ -58,16 +97,86 @@ interface WasmPass2Bindings {
   ) => WasmVideoCompositorHandle;
 }
 
+interface ParsedMetaBbox {
+  bboxX?: number;
+  bboxY?: number;
+  bboxW?: number;
+  bboxH?: number;
+}
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PACKAGE_ROOT = path.resolve(__dirname, "..");
 
-function runPass2Worker(): void {
-  const port = parentPort;
-  if (!port) return;
-  const init = workerData as Pass2WorkerInitData;
-  const require = createRequire(import.meta.url);
-  const wasm = require(path.join(PACKAGE_ROOT, "pkg", "vita_mockup_wasm.js")) as WasmPass2Bindings;
-  const diskCache = new Pass1Cache(init.cacheDir, 0, Number.MAX_SAFE_INTEGER);
+function parsePass1Bbox(metaJson: string, width: number, height: number): PixelBbox {
+  try {
+    const parsed = JSON.parse(metaJson) as ParsedMetaBbox;
+    if (
+      typeof parsed.bboxX === "number" &&
+      typeof parsed.bboxY === "number" &&
+      typeof parsed.bboxW === "number" &&
+      typeof parsed.bboxH === "number"
+    ) {
+      return { x: parsed.bboxX, y: parsed.bboxY, w: parsed.bboxW, h: parsed.bboxH };
+    }
+  } catch {
+    // Fall back to full-frame bounds if metadata JSON is malformed.
+  }
+  return { x: 0, y: 0, w: width, h: height };
+}
+
+function expandBboxForBlur(bbox: PixelBbox, radiusPx: number, width: number, height: number): PixelBbox {
+  const r = Math.min(40, Math.round(radiusPx));
+  if (r <= 0) return bbox;
+  const r2 = Math.max(1, Math.round(r * 0.7));
+  const pad = r + r2 + 2;
+  const x0 = Math.max(0, Math.floor(bbox.x - pad));
+  const y0 = Math.max(0, Math.floor(bbox.y - pad));
+  const x1 = Math.min(width, Math.ceil(bbox.x + bbox.w + pad));
+  const y1 = Math.min(height, Math.ceil(bbox.y + bbox.h + pad));
+  return { x: x0, y: y0, w: Math.max(0, x1 - x0), h: Math.max(0, y1 - y0) };
+}
+
+function syncScreenTexture(
+  compositor: WasmVideoCompositorHandle,
+  lastScreenId: number,
+  nextScreenId: number,
+  screenRgb: Uint8Array | undefined,
+  screenW: number,
+  screenH: number,
+): number {
+  if (nextScreenId === lastScreenId) return lastScreenId;
+  if (screenRgb && screenW > 0 && screenH > 0) {
+    compositor.update_screen(screenRgb, screenW, screenH);
+  } else {
+    compositor.update_screen(new Uint8Array(0), 0, 0);
+  }
+  return nextScreenId;
+}
+
+function postFrameResult(port: NonNullable<typeof parentPort>, localFrame: number, frameRgb: Uint8Array, readMs: number): void {
+  const payload: Pass2WorkerResult = { ok: true, localFrame, frameRgb, readMs };
+  if (frameRgb.buffer instanceof ArrayBuffer) {
+    port.postMessage(payload, [frameRgb.buffer]);
+  } else {
+    port.postMessage(payload);
+  }
+}
+
+function postFrameError(port: NonNullable<typeof parentPort>, localFrame: number, err: unknown): void {
+  const payload: Pass2WorkerError = {
+    ok: false,
+    localFrame,
+    error: err instanceof Error ? err.stack ?? err.message : String(err),
+  };
+  port.postMessage(payload);
+}
+
+function runFastWorkerLoop(
+  port: NonNullable<typeof parentPort>,
+  wasm: WasmPass2Bindings,
+  init: Pass2WorkerInitData,
+  diskCache: Pass1Cache,
+): void {
   const compositor = new wasm.VideoCompositor(init.width, init.height, init.paramsJson, init.bgRgb);
   let lastScreenId = -1;
   let queue: Promise<void> = Promise.resolve();
@@ -80,6 +189,7 @@ function runPass2Worker(): void {
       });
       return;
     }
+    if (msg.type !== "frame") return;
     queue = queue.then(async () => {
       try {
         const tRead = performance.now();
@@ -92,36 +202,142 @@ function runPass2Worker(): void {
           frame = loaded.frame;
         }
         const readMs = performance.now() - tRead;
-        if (msg.screenId !== lastScreenId) {
-          if (msg.screenRgb && msg.screenW > 0 && msg.screenH > 0) {
-            compositor.update_screen(msg.screenRgb, msg.screenW, msg.screenH);
-          } else {
-            compositor.update_screen(new Uint8Array(0), 0, 0);
-          }
-          lastScreenId = msg.screenId;
-        }
+        lastScreenId = syncScreenTexture(compositor, lastScreenId, msg.screenId, msg.screenRgb, msg.screenW, msg.screenH);
         const frameRgb = compositor.composite_frame(
           frame.metaJson,
           frame.bodyRgba,
           frame.screenAlpha,
           frame.glassSpec,
         );
-        const payload: Pass2WorkerResult = { ok: true, localFrame: msg.localFrame, frameRgb, readMs };
-        if (frameRgb.buffer instanceof ArrayBuffer) {
-          port.postMessage(payload, [frameRgb.buffer]);
-        } else {
-          port.postMessage(payload);
-        }
+        postFrameResult(port, msg.localFrame, frameRgb, readMs);
       } catch (err) {
-        const payload: Pass2WorkerError = {
-          ok: false,
-          localFrame: msg.localFrame,
-          error: err instanceof Error ? err.stack ?? err.message : String(err),
-        };
-        port.postMessage(payload);
+        postFrameError(port, msg.localFrame, err);
       }
     });
   });
+}
+
+function runLayeredWorkerLoop(
+  port: NonNullable<typeof parentPort>,
+  wasm: WasmPass2Bindings,
+  init: Pass2WorkerInitData,
+  layered: Pass2LayeredWorkerConfig,
+  diskCache: Pass1Cache,
+): void {
+  const deviceCompositors = layered.devices.map(
+    (d) => new wasm.VideoCompositor(init.width, init.height, d.pass2ParamsJson),
+  );
+  const fastSingleCompositor =
+    layered.fastSingleParamsJson && layered.staticBgRgb && layered.devices.length === 1
+      ? new wasm.VideoCompositor(init.width, init.height, layered.fastSingleParamsJson, layered.staticBgRgb)
+      : null;
+  const lastScreenIds = new Array<number>(layered.devices.length).fill(-2);
+  let fastLastScreenId = -2;
+  const refScale = computeReferenceScale(init.width, init.height);
+  let queue: Promise<void> = Promise.resolve();
+
+  port.on("message", (msg: Pass2WorkerMessage) => {
+    if (msg.type === "shutdown") {
+      queue = queue.finally(() => {
+        for (const comp of deviceCompositors) comp.free();
+        fastSingleCompositor?.free();
+        port.close();
+      });
+      return;
+    }
+    if (msg.type !== "layered_frame") return;
+    queue = queue.then(async () => {
+      try {
+        const localSec = msg.localFrame / Math.max(1, layered.fps);
+        const tRead = performance.now();
+        const frames: CachedPass1Frame[] = [];
+        for (let i = 0; i < layered.devices.length; i++) {
+          const ref = msg.layers[i]!;
+          let frame = ref.pass1;
+          if (!frame) {
+            const loaded = await diskCache.get(ref.step1Key, msg.localFrame);
+            if (!loaded) {
+              throw new Error(`Missing Step 1 cache entry for key=${ref.step1Key} frame=${msg.localFrame}`);
+            }
+            frame = loaded.frame;
+          }
+          frames.push(frame);
+        }
+        const readMs = performance.now() - tRead;
+
+        if (fastSingleCompositor) {
+          const dev = layered.devices[0]!;
+          const ref = msg.layers[0]!;
+          const opacity = dev.opacityKeyframes.length > 0
+            ? Math.max(0, Math.min(1, evaluateScalarKeyframes(dev.opacityKeyframes, localSec, 1)))
+            : 1;
+          const blurPx = dev.blurKeyframes.length > 0
+            ? Math.max(0, evaluateScalarKeyframes(dev.blurKeyframes, localSec, 0)) * refScale
+            : 0;
+          if (opacity >= 0.9999 && blurPx <= 0.4) {
+            fastLastScreenId = syncScreenTexture(fastSingleCompositor, fastLastScreenId, ref.screenId, ref.screenRgb, ref.screenW, ref.screenH);
+            const fastRgb = fastSingleCompositor.composite_frame(
+              frames[0]!.metaJson,
+              frames[0]!.bodyRgba,
+              frames[0]!.screenAlpha,
+              frames[0]!.glassSpec,
+            );
+            postFrameResult(port, msg.localFrame, fastRgb, readMs);
+            return;
+          }
+        }
+
+        const frameRgb = layered.staticBgRgb
+          ? Uint8Array.from(layered.staticBgRgb)
+          : renderBackgroundFromBaseRgb24(layered.baseBgRgb!, init.width, init.height, layered.backgroundOrbs, localSec);
+
+        for (let i = 0; i < layered.devices.length; i++) {
+          const dev = layered.devices[i]!;
+          const ref = msg.layers[i]!;
+          const opacity = dev.opacityKeyframes.length > 0
+            ? Math.max(0, Math.min(1, evaluateScalarKeyframes(dev.opacityKeyframes, localSec, 1)))
+            : 1;
+          if (opacity <= 1e-4) continue;
+          const comp = deviceCompositors[i]!;
+          lastScreenIds[i] = syncScreenTexture(comp, lastScreenIds[i]!, ref.screenId, ref.screenRgb, ref.screenW, ref.screenH);
+          const frame = frames[i]!;
+          let devRgba = comp.composite_frame(
+            frame.metaJson,
+            frame.bodyRgba,
+            frame.screenAlpha,
+            frame.glassSpec,
+          );
+          const bbox = parsePass1Bbox(frame.metaJson, init.width, init.height);
+          const blurPx = dev.blurKeyframes.length > 0
+            ? Math.max(0, evaluateScalarKeyframes(dev.blurKeyframes, localSec, 0)) * refScale
+            : 0;
+          let blendBbox = bbox;
+          if (blurPx > 0.4) {
+            devRgba = applyOpticalBlurRgba(devRgba, init.width, init.height, blurPx, bbox);
+            blendBbox = expandBboxForBlur(bbox, blurPx, init.width, init.height);
+          }
+          blendRgbaWithOpacityOverRgb24(frameRgb, devRgba, opacity, init.width, blendBbox);
+        }
+        postFrameResult(port, msg.localFrame, frameRgb, readMs);
+      } catch (err) {
+        postFrameError(port, msg.localFrame, err);
+      }
+    });
+  });
+}
+
+function runPass2Worker(): void {
+  const port = parentPort;
+  if (!port) return;
+  const init = workerData as Pass2WorkerInitData;
+  const require = createRequire(import.meta.url);
+  const wasm = require(path.join(PACKAGE_ROOT, "pkg", "vita_mockup_wasm.js")) as WasmPass2Bindings;
+  const diskCache = new Pass1Cache(init.cacheDir, 0, Number.MAX_SAFE_INTEGER);
+  if (init.layered) {
+    runLayeredWorkerLoop(port, wasm, init, init.layered, diskCache);
+  } else {
+    runFastWorkerLoop(port, wasm, init, diskCache);
+  }
 }
 
 runPass2Worker();

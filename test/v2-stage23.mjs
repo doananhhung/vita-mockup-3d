@@ -383,6 +383,53 @@ async function testV231RegressionFixes() {
     safeZone: "none",
   });
   assert.ok(lowMarginCrit.issues.some((i) => i.code === "LOW_BOTTOM_MARGIN"), "Expected LOW_BOTTOM_MARGIN warning when phone hits bottom edge");
+
+  // v2.4.1 checks: MACRO_BACKDROP_OVER_SCREEN, stacked uppercase VN lineHeight & single-device inheritance
+  const macroBackdropCrit = await critiqueScene({
+    scene: {
+      schemaVersion: "2.0",
+      resolution: { width: 1080, height: 1920 },
+      background: { type: "solid", rgb: [244, 247, 252] },
+      shots: [{ id: "m1", kind: "device", durationSec: 2.0, motion: { preset: "diagonal_macro_glide" } }],
+      overlays: [{
+        id: "box1", kind: "headline", shotId: "m1", slot: "center",
+        text: "4 GIAI ĐOẠN", colorRgb: [15, 23, 42], allowScreenOverlap: true,
+        backdrop: { colorRgb: [255, 255, 255], opacity: 0.92, radiusPx: 24, paddingPx: 28 },
+      }],
+    },
+    safeZone: "none",
+  });
+  const macroErr = macroBackdropCrit.issues.find((i) => i.code === "MACRO_BACKDROP_OVER_SCREEN");
+  assert.ok(macroErr && macroErr.severity === "error", `Expected MACRO_BACKDROP_OVER_SCREEN error on sharp diagonal_macro_glide, got ${JSON.stringify(macroBackdropCrit.issues)}`);
+
+  const stackedTl = normalizeScene({
+    schemaVersion: "2.0",
+    shots: [{ id: "g1", kind: "graphic", durationSec: 2.0 }],
+    overlays: [{ id: "vn_stack", kind: "headline", shotId: "g1", text: "ĐÊM QUA,\nBẠN NGỦ\nTHẾ NÀO?" }],
+  });
+  assert.ok(stackedTl.overlays[0].lineHeight >= 1.28, `Expected stacked uppercase VN default lineHeight >= 1.28, got ${stackedTl.overlays[0].lineHeight}`);
+  const tightStackedCrit = await critiqueScene({
+    scene: {
+      schemaVersion: "2.0",
+      background: { type: "solid", rgb: [12, 16, 26] },
+      shots: [{ id: "g1", kind: "graphic", durationSec: 2.0 }],
+      overlays: [{ id: "vn_tight", kind: "headline", shotId: "g1", text: "ĐÊM QUA,\nBẠN NGỦ\nTHẾ NÀO?", lineHeight: 1.18, colorRgb: [255, 255, 255] }],
+    },
+    safeZone: "none",
+  });
+  assert.ok(tightStackedCrit.issues.some((i) => i.code === "TIGHT_VIETNAMESE_LINE_HEIGHT"), "Expected TIGHT_VIETNAMESE_LINE_HEIGHT at 1.18 for stacked uppercase VN");
+
+  const inheritTl = normalizeScene({
+    schemaVersion: "2.0",
+    shots: [{
+      id: "inh", kind: "device", durationSec: 2.0,
+      viewport: { centerX: 0.5, centerY: 0.585, heightRatio: 0.61 },
+      motion: { preset: "diagonal_macro_glide" },
+      devices: [{ id: "main" }],
+    }],
+  });
+  assert.equal(inheritTl.shots[0].devices[0].motionPreset, "diagonal_macro_glide", "Single devices[0] must inherit shot-level motion.preset");
+  assert.deepEqual(inheritTl.shots[0].devices[0].viewport, { centerX: 0.5, centerY: 0.585, heightRatio: 0.61 }, "Single devices[0] must inherit shot-level viewport");
 }
 
 async function main() {
