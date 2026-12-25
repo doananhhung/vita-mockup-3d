@@ -49,7 +49,13 @@ test("compose plays the recording on from shot to shot, and holds its end", () =
 test("the recording waits while only the back of the phone is seen", () => {
   const { shots } = composeSceneBlueprint({ theme: "apple_light", blueprint: "kinetic_launch", clip: { path: "app.mp4", durationSec: 12 } });
   const start = (id) => shots.find((shot) => shot.id === id).screenSegment.startSec;
-  assert.deepEqual([start("twist"), start("reveal"), start("detail")], [0, 0, 2.5]);
+  assert.deepEqual([start("twist"), start("reveal")], [0, 0]);
+  // It plays when the turn is nearly over, and the next shot goes on from there.
+  const reveal = shots.find((shot) => shot.id === "reveal");
+  const { playAtSec } = reveal.screenSegment;
+  assert.ok(playAtSec > 1.2 && playAtSec < 1.6, String(playAtSec));
+  assert.ok(Math.abs(start("detail") - (reveal.durationSec - playAtSec)) < 1e-6);
+  assert.ok(shots.filter((shot) => shot.screenSegment && shot.id !== "reveal").every((shot) => shot.screenSegment.playAtSec === undefined));
 });
 
 test("the calm storyboard has no visible cut between its phone shots", () => {

@@ -969,7 +969,7 @@ export async function applyActions(
         ...(shot.action.textPx !== undefined ? { textPx: shot.action.textPx } : {}),
         tilt: shot.action.tilt,
       },
-      segment: { startSec: segment.startSec, playbackRate: segment.playbackRate, ...(endSec !== undefined ? { endSec } : {}) },
+      segment: { startSec: segment.startSec, playAtSec: segment.playAtSec, playbackRate: segment.playbackRate, ...(endSec !== undefined ? { endSec } : {}) },
       shotDurationSec: shot.frameCount / timeline.fps,
       fps: timeline.fps,
       ...(device.viewport ? { viewport: device.viewport } : {}),

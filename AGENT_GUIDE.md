@@ -44,7 +44,7 @@ A good ad has many short shots, a new camera angle in each, and motion in every 
 3. **Make it the app's own.** Change all of these, or the result looks like a template:
    - *Colour:* take the background, accent and word cards from the app's own palette.
    - *Copy:* replace every `[...]`. One idea per shot, two to five words. The hook names the viewer's problem, not the app.
-   - *Recording:* set `startSec` and `endSec` of each `screenSegment` so that the tap or result happens while that shot is on. Never show the same part twice; `critique` warns with `REPEATED_PART`.
+   - *Recording:* set `startSec` and `endSec` of each `screenSegment` so that the tap or result happens while that shot is on. While the phone shows its back, hold the recording with `playAtSec` (seconds into the shot), and let the next shot start `durationSec - playAtSec` later in the recording. Never show the same part twice; `critique` warns with `REPEATED_PART`.
    - *Close-up:* aim `detail` at the place where the action happens. Raise or lower `cameraTarget` and `cameraPosition` together, or use `action` (below), which computes the camera.
    - *Cards:* cut real pieces of the interface out of the recording and float them over the blurred phone in `cards`, in place of the text card:
      ```bash

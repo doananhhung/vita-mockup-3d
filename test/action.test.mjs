@@ -258,6 +258,12 @@ test("errors: rectangle", () => {
   assert.throws(rect([0, 10, 300, 50], { recording: { width: 1920, height: 1080 }, fit: "cover" }), /action\.rect .*crops/);
 });
 
+test("the close-up comes later when the recording waits", () => {
+  const times = (playAtSec) => solveActionShot(base({ action: { startSec: 2, endSec: 3, rect: [40, 200, 300, 160] }, segment: { startSec: 0, playAtSec, playbackRate: 2 } })).keyframes.map(({ timeSec }) => timeSec);
+  const [now, later] = [times(undefined), times(1)];
+  assert.ok(Math.abs(later[2] - now[2] - 1) < 1e-9, `${now} and ${later}`);
+});
+
 test("errors: time", () => {
   const at = (startSec, endSec, over = {}) => () =>
     solveActionShot(base({ action: { startSec, endSec, rect: [40, 200, 300, 160] }, ...over }));
@@ -265,6 +271,7 @@ test("errors: time", () => {
   assert.throws(at(1, 3, { segment: { startSec: 2, playbackRate: 1 } }), /action\.startSec .*segment starts at 2/);
   assert.throws(at(1, 5, { segment: { startSec: 0, endSec: 4, playbackRate: 1 } }), /action\.endSec .*segment ends at 4/);
   assert.throws(at(2, 7.01), /action\.endSec .*durationSec to at least 7\.033/);
+  assert.throws(at(2, 6, { segment: { startSec: 0, playAtSec: 1.5, playbackRate: 1 } }), /action\.endSec .*durationSec to at least 7\.5/);
   assert.doesNotThrow(at(2, 6.01));
 });
 

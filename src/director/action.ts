@@ -26,7 +26,7 @@ export interface ActionShotInput {
   fit: "contain" | "cover";
   action: { startSec: number; endSec: number; rect: ActionRect; textPx?: number; tilt?: ActionTilt };
   /** `endSec` is the end of the segment, or the length of the recording when the segment has none. */
-  segment: { startSec: number; endSec?: number; playbackRate: number };
+  segment: { startSec: number; endSec?: number; playAtSec?: number | undefined; playbackRate: number };
   shotDurationSec: number;
   fps: number;
   viewport?: { centerX: number; centerY: number; heightRatio: number };
@@ -185,8 +185,9 @@ export function solveActionShot(input: ActionShotInput): ActionShot {
   if (segment.endSec !== undefined && !(action.endSec <= segment.endSec + EPS)) {
     fail(shotId, "action.endSec", action.endSec, `The segment ends at ${segment.endSec}; end the action there or earlier.`);
   }
-  const start = (action.startSec - segment.startSec) / segment.playbackRate;
-  const end = (action.endSec - segment.startSec) / segment.playbackRate;
+  const outputSec = (sourceSec: number) => (segment.playAtSec ?? 0) + (sourceSec - segment.startSec) / segment.playbackRate;
+  const start = outputSec(action.startSec);
+  const end = outputSec(action.endSec);
   const duration = input.shotDurationSec;
   // Half a frame of slack: authors write rounded decimals.
   if (end > duration + 0.5 / fps) {

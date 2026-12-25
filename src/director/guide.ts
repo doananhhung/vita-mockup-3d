@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { PACKAGE_ROOT } from "../package-root.js";
 import type { LightingPresetId, TypographyPresetId } from "../scene/presets.js";
+import { evaluateScalarKeyframes } from "../render/blur.js";
 import { buildStoryboard, FOLDABLE_DEVICE_ID, STORYBOARDS, type StoryboardId } from "./storyboards.js";
 import type { AmbientOrbConfig, BackgroundConfigV2, SafeZonePresetId, SceneConfigV2Input } from "../scene/schema.js";
 
@@ -186,10 +187,14 @@ interface RecordingInput {
   durationSec: number;
 }
 
-/** The recording waits during a shot that never turns the screen to the camera. */
-function showsOnlyBack(shot: BlueprintShotInput): boolean {
-  const keyframes = shot.motion?.keyframes ?? [];
-  return keyframes.length > 0 && keyframes.every((frame) => Math.cos(((frame.deviceRotationDeg?.[1] ?? 0) * Math.PI) / 180) < 0);
+/** How long a shot that begins on the back of the phone takes to turn the screen towards the camera. */
+function turnedAwaySec(shot: BlueprintShotInput): number {
+  const yaw = (shot.motion?.keyframes ?? []).map(({ timeSec, easing, deviceRotationDeg }) => ({ timeSec, value: deviceRotationDeg?.[1] ?? 0, easing: easing ?? "ease_in_out_cubic" as const }));
+  const facing = (timeSec: number) => Math.cos((evaluateScalarKeyframes(yaw, timeSec, 0) * Math.PI) / 180);
+  if (yaw.length === 0 || facing(0) >= 0) return 0;
+  let timeSec = 0;
+  while (timeSec < shot.durationSec && facing(timeSec) < Math.SQRT1_2) timeSec += 0.05;
+  return Number(Math.min(timeSec, shot.durationSec).toFixed(2));
 }
 
 /** Gives each phone shot the next part of the recording. Shots after its end show the last picture. */
@@ -210,8 +215,10 @@ function playThroughShots(shots: BlueprintShotInput[], clip: RecordingInput, wid
       wideStartSec += shot.durationSec;
       continue;
     }
-    shot.screenSegment = part(clip, startSec);
-    if (!showsOnlyBack(shot)) startSec += shot.durationSec;
+    // The recording waits while the phone shows its back.
+    const waitSec = turnedAwaySec(shot);
+    shot.screenSegment = { ...part(clip, startSec), ...(waitSec > 0 && waitSec < shot.durationSec ? { playAtSec: waitSec } : {}) };
+    startSec = Number((startSec + shot.durationSec - waitSec).toFixed(3));
   }
 }
 
@@ -457,7 +464,7 @@ const SCHEMA_SECTIONS: Readonly<Record<Exclude<SchemaSectionId, "all">, string>>
     '- backgroundOrbs?: [{ colorRgb, centerX, centerY, opacity?: 0..1, radius?: 0.05..2, driftX?, driftY? }] (max 6; override with [] per shot)',
     '- edgeScrims?: [{ position: "top"|"bottom", colorRgb?, opacity?: 0..0.85, heightRatio?: 0.1..0.6 }] (max 2)',
     '- screenClip?: ScreenSegment (for shots without their own screenSegment)',
-    '- ScreenSegment: { path, startSec?, endSec?, playbackRate?: 0.25..4, holdEndFrame?, keepAudio?, fit?: "contain"|"cover", padRgb? }',
+    '- ScreenSegment: { path, startSec?, endSec?, playAtSec? (seconds into the shot; the first picture waits until then), playbackRate?: 0.25..4, holdEndFrame?, keepAudio?, fit?: "contain"|"cover", padRgb? }',
     '- beatSync?: { bpm?: 40..240, beatTimesSec?: number[], offsetSec?, snapMode?: "nearest"|"floor"|"ceil" } (bpm or beatTimesSec)',
     '- shots: Shot[] (1..32, total <= 60s), overlays?: Overlay[] (max 64), audio?: Audio',
     '- recordings?: [{ path, sha256?, moments?: [{ id, kind: "action"|"result", startSec, endSec?, rect?: [x,y,w,h], expect?, minVisibleSec?: 0..30 }] }] (max 8; what the video must show of each recording. Times in seconds and rect in pixels of the recording. An action needs endSec, a result must stay minVisibleSec, default 1. Leave sha256 to the moments command)',

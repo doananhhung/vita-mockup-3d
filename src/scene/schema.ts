@@ -516,6 +516,8 @@ export const screenSegmentSchema = strictV2({
     path: z.string().min(1),
     startSec: z.number().min(0).default(0),
     endSec: z.number().positive().optional(),
+    /** Seconds into the shot at which the range starts playing; its first frame is held before that. */
+    playAtSec: z.number().finite().min(0).optional(),
     playbackRate: z.number().min(0.25).max(4.0).default(1.0),
     holdEndFrame: z.boolean().default(true),
     keepAudio: z.boolean().default(true),
@@ -529,10 +531,8 @@ export const screenSegmentSchema = strictV2({
 
 export type ScreenSegmentConfig = z.infer<typeof screenSegmentSchema>;
 
-/** A segment after normalization. The extra fields come from the clip of a version 1.0 scene. */
+/** A segment after normalization. The extra field comes from the clip of a version 1.0 scene. */
 export type ResolvedScreenSegment = ScreenSegmentConfig & {
-  /** Seconds into the shot at which the range starts playing. */
-  playAtSec?: number;
   endBehavior?: "hold" | "error";
 };
 
