@@ -33,6 +33,7 @@
 
 ### Fixed
 - A lamp near a bright metal back no longer burns a white spot into it.
+- The sound of a finished video could clip after AAC, also with `normalizeLoudness`, above all with FFmpeg 5.1. A last limiter now sees the peaks between samples and leaves room for AAC.
 - `critique` rejected a caption with a backdrop on a close-up while the camera was still on its way in, and advised to add a backdrop.
 - `diff-scene` missed a change of the fold or of the outer display, and called another recording under a computed close-up a change of step 2 only.
 - A phone in `devices` ignored the `motion` of its shot, and an only phone also `framing`, `viewport` and `focusRect`.
