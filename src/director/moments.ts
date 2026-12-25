@@ -13,7 +13,7 @@ import type { MeasuredOverlayPlacement } from "../render/overlay.js";
 import { analyzeRecording, type RecordingRect } from "./recording.js";
 import type { MomentConfig, NormalizedTimeline, RecordingConfig, ResolvedOverlay, ResolvedShot } from "../scene/schema.js";
 
-export type MomentIssueCode = "PLACEHOLDER_TEXT" | "RECORDING_CHANGED" | "RECORDING_NOT_CONFIRMED" | "MOMENT_NOT_SHOWN" | "MOMENT_HIDDEN" | "REPEATED_PART";
+export type MomentIssueCode = "PLACEHOLDER_TEXT" | "RECORDING_CHANGED" | "RECORDING_NOT_CONFIRMED" | "MOMENT_NOT_SHOWN" | "MOMENT_HIDDEN" | "REPEATED_PART" | "TEXT_CROSSES_PHONE";
 
 export interface MomentIssue {
   code: MomentIssueCode;
@@ -45,7 +45,9 @@ export type ScreenLocator = (x: number, y: number) => [u: number, v: number] | n
 export interface FrameView {
   /** From a place on the display to the frame; `null` behind the camera or when the display faces away. */
   toFrame(u: number, v: number): [x: number, y: number] | null;
-  /** Whether a phone drawn later, seen from any side, lies there in the frame. */
+  /** Whether the phone lies there in the frame, seen from any side. */
+  covers(x: number, y: number): boolean;
+  /** Phones drawn later, which cover this one, in the same way. */
   inFront: Array<(x: number, y: number) => boolean>;
   blurPx: number;
   opacity: number;
@@ -346,6 +348,70 @@ function isCentreInView(scene: MomentScene, { shot, deviceIndex, display, clip }
   const { area } = areaOnDisplay(clip, rect);
   const at = view.toFrame(area.x + area.width / 2, area.y + area.height / 2);
   return at !== null && at[0] >= 0 && at[0] < width && at[1] >= 0 && at[1] < height;
+}
+
+/** Texts are compared with the phones this often. */
+const CROSSING_STEP_SEC = 0.1;
+/** A text collides with a phone when this share of it lies on the phone for this long. Less is the empty space around its letters. */
+const CROSSING_SHARE = 0.25;
+const MIN_CROSSING_SEC = 0.2;
+
+/**
+ * Texts that stand free in part of a shot and lie on a phone in another part, because the phone moves. A
+ * text that lies on the phone all the time was placed there; its contrast is checked elsewhere.
+ */
+export function findTextsCrossingPhones(scene: MomentScene): MomentIssue[] {
+  const { timeline } = scene;
+  const { fps } = timeline;
+  const maxBlurPx = (MAX_READABLE_BLUR_PX * Math.min(timeline.resolution.width, timeline.resolution.height)) / 1080;
+  const step = Math.max(1, Math.round(CROSSING_STEP_SEC * fps));
+  const issues: MomentIssue[] = [];
+  for (const shot of timeline.shots) {
+    if (shot.kind !== "device") continue;
+    const samples = new Map<string, Array<{ timeSec: number; crossing: boolean; free: boolean }>>();
+    const sample = (frame: number): boolean => {
+      let near = false;
+      const timeSec = (shot.outputStartFrame + frame) / fps;
+      const texts = scene.overlaysAt(timeSec).filter(({ overlay }) =>
+        overlay.kind !== "logo" && overlay.kind !== "callout" && overlay.kind !== "donut_chart" && !overlay.allowScreenOverlap && !((overlay.backdrop?.opacity ?? 0) >= 0.35));
+      if (texts.length === 0) return near;
+      const views = shot.devices.map((_, deviceIndex) => scene.viewAt(shot, deviceIndex, frame, "main")).filter(({ opacity, blurPx }) => opacity >= 0.5 && blurPx <= maxBlurPx);
+      for (const { overlay, rect } of texts) {
+        let covered = 0;
+        for (let row = 0; row < GRID; row++) {
+          for (let col = 0; col < GRID; col++) {
+            const [x, y] = [rect.x + (rect.width * (col + 0.5)) / GRID, rect.y + (rect.height * (row + 0.5)) / GRID];
+            if (views.some((view) => view.covers(x, y))) covered++;
+          }
+        }
+        samples.set(overlay.id, [...(samples.get(overlay.id) ?? []), { timeSec, crossing: covered >= CROSSING_SHARE * GRID * GRID, free: covered <= (CROSSING_SHARE * GRID * GRID) / 4 }]);
+        near ||= covered > 0;
+      }
+      return near;
+    };
+    // Projecting a phone is slow. The steps between two samples that are free need no look.
+    const near = new Map<number, boolean>();
+    for (let frame = 0; frame < shot.frameCount; frame += 2 * step) near.set(frame, sample(frame));
+    for (let frame = step; frame < shot.frameCount; frame += 2 * step) if (near.get(frame - step) || near.get(frame + step)) sample(frame);
+    for (const [overlayId, unsorted] of samples) {
+      const all = unsorted.sort((a, b) => a.timeSec - b.timeSec);
+      const crossing = all.filter(({ crossing }) => crossing);
+      // A phone that sways at the edge of a text does not pass under it.
+      if (!all.some(({ free }) => free) || (crossing.length * step) / fps < MIN_CROSSING_SEC - 0.5 / fps) continue;
+      const from = crossing[0]!.timeSec;
+      const to = crossing.at(-1)!.timeSec + step / fps;
+      const advice = all.at(-1)!.free
+        ? `Start the text at ${seconds(to)} (startSec)`
+        : all[0]!.free ? `End the text at ${seconds(from)} (endSec)` : "Move the text away from the path of the phone";
+      issues.push({
+        code: "TEXT_CROSSES_PHONE", shotId: shot.id, overlayId, timeSec: Number(from.toFixed(2)),
+        measuredValue: `on the phone from ${seconds(from)} to ${seconds(to)}`, threshold: "free of the phone while it moves",
+        message: `The phone passes under the text "${overlayId}", which stands free in the rest of shot "${shot.id}".`,
+        suggestedFix: `${advice}, or change the camera of the shot so that the phone reaches its place sooner. If the text then has too little time, make the shot longer.`,
+      });
+    }
+  }
+  return issues;
 }
 
 /** Finds unreplaced template text, recordings that have changed, and moments a viewer does not get to see. */

@@ -48,7 +48,7 @@ import {
 } from "../media/ffmpeg.js";
 import { renderClipSoundBed } from "../media/clip-sound.js";
 import { solveActionShot, type ActionWarning } from "../director/action.js";
-import { checkSceneMoments, findPlaceholders, findRepeatedParts, screenLocator, type MomentIssue, type MomentReport, type MomentScene, type MomentSighting } from "../director/moments.js";
+import { checkSceneMoments, findPlaceholders, findRepeatedParts, findTextsCrossingPhones, screenLocator, type MomentIssue, type MomentReport, type MomentScene, type MomentSighting } from "../director/moments.js";
 import { prepareOutput, publishOutput } from "../media/publish.js";
 import { createLayerClips, openScreenFrames, prepareDeviceClip, type DeviceScreens, type LayerClip, type ScreenFrames } from "../media/screen.js";
 import {
@@ -1301,10 +1301,10 @@ export async function checkMoments(timeline: NormalizedTimeline, runtimeOverride
   return withMomentScene(timeline, runtimeOverrides, checkSceneMoments);
 }
 
-/** Parts of a recording that play in more than one shot. Reads the recordings, so only `critique` asks. */
-export async function checkRepeatedParts(timeline: NormalizedTimeline, runtimeOverrides?: Partial<RuntimeConfig>): Promise<MomentIssue[]> {
-  if (timeline.shots.filter((shot) => shot.kind === "device").length < 2) return [];
-  return withMomentScene(timeline, runtimeOverrides, findRepeatedParts);
+/** Parts of a recording that play in more than one shot, and texts that a moving phone passes under. Takes seconds, so only `critique` asks. */
+export async function checkStaging(timeline: NormalizedTimeline, runtimeOverrides?: Partial<RuntimeConfig>): Promise<MomentIssue[]> {
+  if (timeline.shots.every((shot) => shot.kind !== "device")) return [];
+  return withMomentScene(timeline, runtimeOverrides, async (scene) => [...(await findRepeatedParts(scene)), ...findTextsCrossingPhones(scene)]);
 }
 
 async function withMomentScene<T>(timeline: NormalizedTimeline, runtimeOverrides: Partial<RuntimeConfig> | undefined, use: (scene: MomentScene) => Promise<T>): Promise<T> {
@@ -1376,6 +1376,7 @@ async function withMomentScene<T>(timeline: NormalizedTimeline, runtimeOverrides
             const piece = pieces.find(({ visible, u_range }) => visible && u >= u_range[0] - 1e-6 && u <= u_range[1] + 1e-6);
             return piece ? place(piece.toPixel, u, v) : null;
           },
+          covers: bodyAt(shot, deviceIndex, localFrame),
           inFront: shot.devices.slice(deviceIndex + 1).map((_, i) => bodyAt(shot, deviceIndex + 1 + i, localFrame)),
           blurPx: computeEffectiveDeviceBlurPx(device, localFrame, timeline.fps, width, height),
           opacity: computeEffectiveDeviceOpacity(device, localFrame, timeline.fps),

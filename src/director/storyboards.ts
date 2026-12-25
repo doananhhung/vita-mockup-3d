@@ -206,7 +206,7 @@ function kineticLaunch(look: Look): { shots: Shot[]; overlays: Overlay[] } {
       bigWord(look, "twist", "[Nỗi khó chịu]", flipBack, { enterAnimation: "word_stagger", enterDurationSec: 0.45 }),
       title(look, "reveal", "[Lợi ích\n*chính*]", { startSec: 3.9, endSec: 5 }),
       caption(look, "detail", "[Thao tác trong clip]"),
-      title(look, "whole", "[Kết quả\n*nhìn thấy*]"),
+      title(look, "whole", "[Kết quả\n*nhìn thấy*]", { startSec: 7.3, endSec: 8.5 }), // when the phone has left its place
       title(look, "cards", "[Tính năng\n*thứ hai*]", square ? { startSec: 8.5, endSec: 9.9 } : {}),
       {
         id: "card-main", kind: "callout", shotId: "cards", text: "[Thông tin thật]", startSec: 10, endSec: 11.5,
@@ -218,7 +218,7 @@ function kineticLaunch(look: Look): { shots: Shot[]; overlays: Overlay[] } {
         ],
       },
       bigWord(look, "flip-a", "[Điểm mạnh]", flipInk), bigWord(look, "flip-b", "[Điểm khác]", flipBack),
-      title(look, "trio", "[Các màn hình\n*chính*]"),
+      title(look, "trio", "[Các màn hình\n*chính*]", look.portrait || square ? {} : { startSec: 13.7, endSec: 16 }),
       ...end.overlays,
     ],
   };

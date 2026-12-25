@@ -11,7 +11,7 @@ import {
   type PixelRect,
 } from "../render/overlay.js";
 import { computeReferenceScale } from "../scene/presets.js";
-import { applyActions, checkMoments, checkRepeatedParts, listDevices, projectSceneCheckpoints, renderPreview, type ProjectedCheckpoint } from "../render/renderer.js";
+import { applyActions, checkMoments, checkStaging, listDevices, projectSceneCheckpoints, renderPreview, type ProjectedCheckpoint } from "../render/renderer.js";
 import {
   normalizeScene,
   type AmbientOrbConfig,
@@ -837,7 +837,7 @@ export async function critiqueScene(options: CritiqueSceneOptions): Promise<Crit
     suggestedFix: "Change action.rect, the frame shape or the recording size as the message says.",
   }));
   for (const issue of (await checkMoments(timeline, options.runtime)).issues) issues.push({ ...issue, severity: "error" });
-  for (const issue of await checkRepeatedParts(timeline, options.runtime)) issues.push({ ...issue, severity: "warning" });
+  for (const issue of await checkStaging(timeline, options.runtime)) issues.push({ ...issue, severity: "warning" });
   const playsRecording = (shot: ResolvedShot) => shot.devices.some((d) => d.screenSegment && !/\.(png|jpe?g|webp|bmp|gif)$/i.test(d.screenSegment.path));
   const unlisted = timeline.recordings.length === 0 ? (timeline.shots.find((shot) => shot.action) ?? timeline.shots.find(playsRecording)) : undefined;
   if (unlisted) {

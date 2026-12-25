@@ -148,6 +148,25 @@ test("a phone in front hides a moment with its back, and a foldable phone only w
   assert.deepEqual(await pair({ viewport: onLeft, motion: still(180) }), ["MOMENT_HIDDEN"]);
 });
 
+test("a text that a moving phone passes under is reported with the time to start it", async () => {
+  const text = { id: "words", kind: "headline", shotId: "move", text: "Ghi ngay\nmọi ý tưởng", fontSizePx: 104, anchor: { xRatio: 0.5, yRatio: 0.198 } };
+  const crossing = async (frames, overlay = {}) => (await critiqueScene({ scene: {
+    ...base, deviceId: "galaxy-s26-ultra", resolution: { width: 1080, height: 1920 },
+    shots: [{ id: "move", durationSec: 2, motion: moving(...frames), screenSegment: { path: original } }], overlays: [{ ...text, ...overlay }],
+  } })).issues.filter(({ code }) => code === "TEXT_CROSSES_PHONE");
+  const leaving = [[0, FROM_BEHIND], [0.6, FROM_BEHIND], [1, FROM_AFAR], [2, FROM_AFAR]];
+  const [issue, ...more] = await crossing(leaving);
+  assert.deepEqual([issue?.overlayId, issue?.severity, issue?.timeSec, more.length], ["words", "warning", 0, 0]);
+  const startSec = Number(issue.suggestedFix.match(/^Start the text at (\S+) s/)[1]);
+  assert.ok(startSec > 0.6 && startSec <= 1.1, issue.suggestedFix);
+  assert.deepEqual(await crossing(leaving, { startSec, endSec: 2 }), []);
+  assert.deepEqual(await crossing(leaving, { backdrop: { colorRgb: [255, 255, 255], opacity: 1 } }), []);
+  // Placed on the phone or beside it for good: nothing passes under it.
+  assert.deepEqual(await crossing([[0, FROM_BEHIND], [2, FROM_BEHIND]]), []);
+  assert.deepEqual(await crossing([[0, FROM_AFAR], [2, FROM_AFAR]]), []);
+  assert.match((await crossing([[0, FROM_AFAR], [1, FROM_AFAR], [1.4, FROM_BEHIND], [2, FROM_BEHIND]]))[0].suggestedFix, /^End the text at 1\.\d+ s/);
+});
+
 test("a result outside the close-up is found although it plays", async () => {
   const { issues } = await check(await confirmRecordings(withMoments([zoom(4)])));
   assert.deepEqual(codes(issues), ["MOMENT_HIDDEN"]);

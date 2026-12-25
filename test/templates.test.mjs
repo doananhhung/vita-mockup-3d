@@ -23,12 +23,15 @@ test("all template copy is a placeholder in square brackets, without numbers", a
   for (const [, text] of markdown.matchAll(/"text": "([^"]*)"/g)) assert.match(text, /^\[.*\]$/);
 });
 
-test("no template is rejected by the critique that guards a render", { timeout: 180000 }, async () => {
-  for (const [name, scene] of scenes) {
-    const errors = (await critiqueScene({ scene: writeCopy(scene) })).issues.filter((i) => i.severity === "error");
-    assert.deepEqual(errors.map((i) => `${i.code} ${i.overlayId}: ${i.measuredValue}`), [], name);
-  }
-});
+for (const shape of new Set([...scenes].map(([, { resolution }]) => `${resolution.width}x${resolution.height}`))) {
+  test(`no ${shape} template is rejected by the critique that guards a render`, { timeout: 180000 }, async () => {
+    for (const [name, scene] of scenes) {
+      if (`${scene.resolution.width}x${scene.resolution.height}` !== shape) continue;
+      const errors = (await critiqueScene({ scene: writeCopy(scene) })).issues.filter((i) => i.severity === "error" || i.code === "TEXT_CROSSES_PHONE");
+      assert.deepEqual(errors.map((i) => `${i.code} ${i.overlayId}: ${i.measuredValue}`), [], name);
+    }
+  });
+}
 
 test("tall storyboards keep every text clear of the TikTok, Reels and Shorts buttons, and of the phone", { timeout: 180000 }, async () => {
   for (const { id } of listPacingBlueprints().slice(0, 3)) {
