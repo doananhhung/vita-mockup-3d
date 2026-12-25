@@ -1239,6 +1239,11 @@ export function hasVietnameseMarks(text: string): boolean {
   return /[À-ỹĐđ]/.test(text.normalize("NFC"));
 }
 
+/** Capitals with two marks on top of each other, like Ế and Ố. A dot below or the horn of Ơ and Ư takes no room above. */
+export function hasStackedMarks(text: string): boolean {
+  return /[\u0302\u0306][\u0300\u0301\u0303\u0309]/.test(text.normalize("NFD").replaceAll("\u0323", ""));
+}
+
 export function isAllCapsText(text: string): boolean {
   return text.length >= 4 && text === text.toUpperCase() && text !== text.toLowerCase();
 }
@@ -1246,6 +1251,8 @@ export function isAllCapsText(text: string): boolean {
 function defaultLineHeight(item: OverlayConfig, roleLineHeight: number): number {
   const plain = (item.text ?? "").replaceAll("*", "").trim();
   if (!item.uppercase && !isAllCapsText(plain)) return roleLineHeight;
+  // Be Vietnam Pro capitals with stacked marks reach 1.25 above the line before.
+  if (hasStackedMarks(plain)) return Math.max(roleLineHeight, 1.28);
   if (hasVietnameseMarks(plain)) return Math.max(roleLineHeight, 1.22);
   return item.uppercase ? Math.max(roleLineHeight, 1.16) : roleLineHeight;
 }

@@ -19,6 +19,7 @@
 - Text contrast is measured against the rendered picture behind the text.
 - Gradient and orb backgrounds are dithered, which removes visible rings.
 - Source files are grouped into `src/scene`, `src/media`, `src/render` and `src/director`; benchmark files are in `bench/` and reports in `docs/`. The public API is unchanged.
+- Capitals with stacked Vietnamese marks (Ế, Ố) get a line height of 1.28 unless the scene sets one.
 - Blurred phones and moving backgrounds are drawn up to four times faster, with the same pixels.
 
 ### Fixed

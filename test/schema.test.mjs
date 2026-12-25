@@ -184,3 +184,14 @@ test("a phone in devices takes what it does not set from its shot", () => {
     assert.deepEqual([phone.framing, phone.viewport, phone.focusRect, phone.motionPreset], ["center", undefined, undefined, "diagonal_macro_glide"]);
   }
 });
+
+test("capitals with stacked marks get the most room between lines", () => {
+  const lineHeight = (text, extra) =>
+    normalizeScene({ schemaVersion: "2.0", shots: [{ id: "a", kind: "graphic", durationSec: 2 }], overlays: [{ id: "o", kind: "headline", text, ...extra }] }).overlays[0].lineHeight;
+  for (const text of ["THẾ NÀO", "THẾ NÀO".normalize("NFD"), "BUỔI SÁNG", "CẬP NHẬT\nNGẮN GỌN ẮT"]) assert.equal(lineHeight(text), 1.28, text);
+  assert.equal(lineHeight("thế nào", { uppercase: true }), 1.28);
+  // A dot below or a horn takes no room above.
+  for (const text of ["ĐẶT LỊCH HỌC", "CHỢ ĐỢI"]) assert.equal(lineHeight(text), 1.22, text);
+  assert.ok(lineHeight("Thế nào") < 1.22);
+  assert.equal(lineHeight("THẾ NÀO", { lineHeight: 1 }), 1);
+});
