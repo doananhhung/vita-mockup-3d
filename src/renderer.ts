@@ -2102,8 +2102,14 @@ async function encodeShotStep2Frames(params: EncodeShotStep2Params): Promise<{ r
     : undefined;
   if (params.shot.kind === "graphic" || params.shot.devices.length === 0) return encodeGraphicShotFrames(params, bgRgb);
   const layered = shotNeedsLayeredComposite(params.shot);
+  const device = params.shot.devices[0]!;
+  const motion = device.motion;
+  const held = !layered && device.motionPreset === "gentle_float" &&
+    !motion.keyframes?.length && motion.floatAmplitude === 0 &&
+    motion.yawStartDeg === motion.yawEndDeg &&
+    (!device.screenSegment || /\.(png|webp|jpe?g)$/i.test(device.screenSegment.path));
   const useParallelPass2 =
-    !layered &&
+    !held && !layered &&
     Boolean(params.wasm.VideoCompositor) &&
     params.runtime.workerCount > 1 &&
     params.shot.frameCount >= 4 &&
@@ -2115,6 +2121,26 @@ async function encodeShotStep2Frames(params: EncodeShotStep2Params): Promise<{ r
   let readMs = 0;
   let compositeMs = 0;
   try {
+    if (held) {
+      const state = states[0]!;
+      const start = performance.now();
+      const loaded = await params.cache.get(state.step1Key, 0);
+      if (!loaded) throw new Error("Missing Step 1 cache entry for " + state.step1Key);
+      readMs = performance.now() - start;
+      let rgb: Uint8Array | undefined;
+      for (let lf = 0; lf < params.shot.frameCount; lf++) {
+        // Animated images can change even when the camera is locked.
+        const prev = state.lastScreenFrame;
+        const next = await advanceScreenFrame(state.decoder, prev, state.holdEndFrame);
+        state.lastScreenFrame = next;
+        if (!rgb || (prev !== next && !(prev && next && prev.equals(next)))) {
+          rgb = compositeDeviceViaState(params.wasm, state, loaded.frame, bgRgb);
+        }
+        if (params.inlineStep3) await params.inlineStep3.pushShotFrame(params.shot.shotIndex, lf, rgb);
+        else await params.encoder.writeFrame(rgb);
+      }
+      return { readMs, compositeMs: performance.now() - start - readMs };
+    }
     if (useParallelPass2) {
       return await encodeSingleFastShotParallel(params, states[0]!, bgRgb);
     }

@@ -1,0 +1,10 @@
+# vita-mockup-3d 2.5
+
+> CPU-only phone mockup video. Run the local vita-mockup-3d binary. Start with preflight and templates --query "notes".
+
+- [Workflow](skills/vita-video-director/SKILL.md)
+- [15 visual examples](assets/director/gallery.jpg)
+- [Example scene](assets/director/notes.json)
+- [CLI reference](AGENT_GUIDE.md)
+
+Use templates for JSON metadata and story --template notes --demo for scene JSON on stdout. Query schema shot or schema overlay for field details. Validate before rendering.

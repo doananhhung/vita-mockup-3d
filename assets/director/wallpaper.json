@@ -1,0 +1,224 @@
+{
+  "schemaVersion": "2.0",
+  "resolution": {
+    "width": 1080,
+    "height": 1920
+  },
+  "fps": 30,
+  "safeZone": "none",
+  "lighting": {
+    "preset": "dual_color_accent"
+  },
+  "typographyPreset": "bold_campaign",
+  "background": {
+    "type": "radial_gradient",
+    "innerRgb": [
+      82,
+      54,
+      132
+    ],
+    "outerRgb": [
+      16,
+      20,
+      44
+    ],
+    "centerX": 0.5,
+    "centerY": 0.56,
+    "radius": 0.78
+  },
+  "backgroundOrbs": [],
+  "edgeScrims": [],
+  "shots": [
+    {
+      "id": "intro",
+      "kind": "graphic",
+      "durationSec": 1.5
+    },
+    {
+      "id": "proof-1",
+      "kind": "device",
+      "durationSec": 3.5,
+      "shadow": {
+        "mode": "floating",
+        "opacity": 0.25
+      },
+      "devices": [
+        {
+          "id": "panel-0",
+          "screenSegment": {
+            "path": "assets/director/wallpaper-0.png",
+            "keepAudio": false,
+            "holdEndFrame": true
+          },
+          "viewport": {
+            "centerX": 0.27,
+            "centerY": 0.54,
+            "heightRatio": 0.49
+          },
+          "motion": {
+            "preset": "gentle_float",
+            "yawStartDeg": 12,
+            "yawEndDeg": 12,
+            "pitchDeg": 0,
+            "floatAmplitude": 0
+          }
+        },
+        {
+          "id": "panel-1",
+          "screenSegment": {
+            "path": "assets/director/wallpaper-1.png",
+            "keepAudio": false,
+            "holdEndFrame": true
+          },
+          "viewport": {
+            "centerX": 0.73,
+            "centerY": 0.62,
+            "heightRatio": 0.49
+          },
+          "motion": {
+            "preset": "gentle_float",
+            "yawStartDeg": -12,
+            "yawEndDeg": -12,
+            "pitchDeg": 0,
+            "floatAmplitude": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "proof-2",
+      "kind": "device",
+      "durationSec": 2,
+      "shadow": {
+        "mode": "floating",
+        "opacity": 0.25
+      },
+      "viewport": {
+        "centerX": 0.5,
+        "centerY": 0.585,
+        "heightRatio": 0.63
+      },
+      "motion": {
+        "preset": "hero_outro",
+        "easing": "ease_in_out_sine",
+        "floatAmplitude": 0.0015
+      },
+      "screenSegment": {
+        "path": "assets/director/wallpaper-1.png",
+        "keepAudio": false,
+        "holdEndFrame": true
+      }
+    },
+    {
+      "id": "end",
+      "kind": "graphic",
+      "durationSec": 2
+    }
+  ],
+  "overlays": [
+    {
+      "id": "intro-title",
+      "shotId": "intro",
+      "kind": "headline",
+      "text": "Thay áo điện thoại",
+      "slot": "center",
+      "colorRgb": [
+        255,
+        255,
+        255
+      ],
+      "accentRgb": [
+        56,
+        189,
+        248
+      ],
+      "fontSizePx": 110,
+      "fontWeight": 800,
+      "enterAnimation": "word_stagger",
+      "exitAnimation": "none"
+    },
+    {
+      "id": "proof-1-title",
+      "shotId": "proof-1",
+      "kind": "headline",
+      "text": "Sáng hay tối?",
+      "slot": "top_safe",
+      "colorRgb": [
+        255,
+        255,
+        255
+      ],
+      "accentRgb": [
+        56,
+        189,
+        248
+      ],
+      "fontSizePx": 86,
+      "fontWeight": 800,
+      "enterAnimation": "fade_up",
+      "exitAnimation": "none"
+    },
+    {
+      "id": "proof-2-title",
+      "shotId": "proof-2",
+      "kind": "headline",
+      "text": "Đặt làm hình nền",
+      "slot": "top_safe",
+      "colorRgb": [
+        255,
+        255,
+        255
+      ],
+      "accentRgb": [
+        56,
+        189,
+        248
+      ],
+      "fontSizePx": 86,
+      "fontWeight": 800,
+      "enterAnimation": "fade_up",
+      "exitAnimation": "none"
+    },
+    {
+      "id": "end-title",
+      "shotId": "end",
+      "kind": "headline",
+      "text": "Chọn gu của bạn",
+      "slot": "center",
+      "colorRgb": [
+        255,
+        255,
+        255
+      ],
+      "accentRgb": [
+        56,
+        189,
+        248
+      ],
+      "fontSizePx": 110,
+      "fontWeight": 800,
+      "enterAnimation": "word_stagger",
+      "exitAnimation": "none"
+    },
+    {
+      "id": "action",
+      "kind": "cta_pill",
+      "slot": "center",
+      "shotId": "end",
+      "text": "Xem bộ sưu tập",
+      "fontSizePx": 44,
+      "colorRgb": [
+        16,
+        20,
+        44
+      ],
+      "accentRgb": [
+        255,
+        255,
+        255
+      ],
+      "enterAnimation": "spring_pop",
+      "exitAnimation": "none"
+    }
+  ]
+}

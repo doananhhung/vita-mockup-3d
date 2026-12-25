@@ -236,3 +236,4 @@ export {
   type RunBenchmarkV2Options,
   type RunBenchmarkV2Result,
 } from "./bench.js";
+export { listDirectorTemplates, composeDirectorTemplate } from "./director.js";

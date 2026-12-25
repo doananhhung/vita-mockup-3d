@@ -2,6 +2,21 @@
 
 CPU-only 3-step 3D device mockup commercial video renderer built in Rust (WebAssembly SIMD `v128`) and TypeScript for GPU-free sandboxes such as Vita Dream (Linux ARM64, 2 vCPU).
 
+## Director for agents (2.5.0)
+
+[Browse the 15 storyboards](assets/director/gallery.jpg) | [Agent skill](skills/vita-video-director/SKILL.md) | [Text index](llms.txt)
+
+With a built checkout, FFmpeg, ffprobe and @napi-rs/canvas installed, try this silent vertical demo.
+
+```sh
+node dist/cli.js templates --query notes
+node dist/cli.js story --template notes --demo --out notes-demo.json
+node dist/cli.js validate notes-demo.json --critique
+node dist/cli.js render --scene notes-demo.json --draft --out draft.mp4
+```
+
+Replace --demo with one --screen FILE per input in order. Use --eco to lock single-phone poses, --brand for the closing line and --cta for the button. Omit --draft for 1080x1920. Story writes a new file or emits JSON on stdout. The JS equivalents are listDirectorTemplates(query) and composeDirectorTemplate(id, options). The bundled JSON examples use paths relative to the package root. Regenerate with npm run previews:director after building.
+
 ## AI Agent Quickstart (Read First)
 
 Do not grep `dist/schema.d.ts` or write manual `ffmpeg`/`PIL` frame-inspection scripts. Use the built-in CLI loop directly (read [AGENT_GUIDE.md](./AGENT_GUIDE.md) for full details):

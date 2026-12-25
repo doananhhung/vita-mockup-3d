@@ -1,0 +1,199 @@
+{
+  "schemaVersion": "2.0",
+  "resolution": {
+    "width": 1080,
+    "height": 1920
+  },
+  "fps": 30,
+  "safeZone": "none",
+  "lighting": {
+    "preset": "studio_bright"
+  },
+  "typographyPreset": "editorial_clean",
+  "background": {
+    "type": "radial_gradient",
+    "innerRgb": [
+      244,
+      248,
+      255
+    ],
+    "outerRgb": [
+      208,
+      220,
+      238
+    ],
+    "centerX": 0.5,
+    "centerY": 0.58,
+    "radius": 0.82
+  },
+  "backgroundOrbs": [],
+  "edgeScrims": [],
+  "shots": [
+    {
+      "id": "intro",
+      "kind": "graphic",
+      "durationSec": 1.5
+    },
+    {
+      "id": "proof-1",
+      "kind": "device",
+      "durationSec": 2,
+      "shadow": {
+        "mode": "floating",
+        "opacity": 0.25
+      },
+      "viewport": {
+        "centerX": 0.5,
+        "centerY": 0.585,
+        "heightRatio": 0.63
+      },
+      "motion": {
+        "preset": "tilt_settle",
+        "easing": "ease_in_out_sine",
+        "floatAmplitude": 0.0015
+      },
+      "screenSegment": {
+        "path": "assets/director/dashboard-0.png",
+        "keepAudio": false,
+        "holdEndFrame": true
+      }
+    },
+    {
+      "id": "proof-2",
+      "kind": "device",
+      "durationSec": 3,
+      "shadow": {
+        "mode": "floating",
+        "opacity": 0.25
+      },
+      "viewport": {
+        "centerX": 0.5,
+        "centerY": 0.585,
+        "heightRatio": 0.63
+      },
+      "motion": {
+        "preset": "gentle_float",
+        "yawStartDeg": 0,
+        "yawEndDeg": 0,
+        "pitchDeg": 0,
+        "floatAmplitude": 0
+      },
+      "screenSegment": {
+        "path": "assets/director/dashboard-1.png",
+        "keepAudio": false,
+        "holdEndFrame": true
+      }
+    },
+    {
+      "id": "end",
+      "kind": "graphic",
+      "durationSec": 2
+    }
+  ],
+  "overlays": [
+    {
+      "id": "intro-title",
+      "shotId": "intro",
+      "kind": "headline",
+      "text": "Nhìn toàn cảnh",
+      "slot": "center",
+      "colorRgb": [
+        12,
+        20,
+        36
+      ],
+      "accentRgb": [
+        15,
+        118,
+        110
+      ],
+      "fontSizePx": 110,
+      "fontWeight": 800,
+      "enterAnimation": "fade_up",
+      "exitAnimation": "none"
+    },
+    {
+      "id": "proof-1-title",
+      "shotId": "proof-1",
+      "kind": "headline",
+      "text": "Theo dõi xu hướng",
+      "slot": "top_safe",
+      "colorRgb": [
+        12,
+        20,
+        36
+      ],
+      "accentRgb": [
+        15,
+        118,
+        110
+      ],
+      "fontSizePx": 86,
+      "fontWeight": 800,
+      "enterAnimation": "fade_up",
+      "exitAnimation": "none"
+    },
+    {
+      "id": "proof-2-title",
+      "shotId": "proof-2",
+      "kind": "headline",
+      "text": "Đọc từng chỉ số",
+      "slot": "top_safe",
+      "colorRgb": [
+        12,
+        20,
+        36
+      ],
+      "accentRgb": [
+        15,
+        118,
+        110
+      ],
+      "fontSizePx": 86,
+      "fontWeight": 800,
+      "enterAnimation": "fade_up",
+      "exitAnimation": "none"
+    },
+    {
+      "id": "end-title",
+      "shotId": "end",
+      "kind": "headline",
+      "text": "Bạn đã có câu trả lời",
+      "slot": "center",
+      "colorRgb": [
+        12,
+        20,
+        36
+      ],
+      "accentRgb": [
+        15,
+        118,
+        110
+      ],
+      "fontSizePx": 110,
+      "fontWeight": 800,
+      "enterAnimation": "fade_up",
+      "exitAnimation": "none"
+    },
+    {
+      "id": "action",
+      "kind": "cta_pill",
+      "slot": "center",
+      "shotId": "end",
+      "text": "Xem chi tiết",
+      "fontSizePx": 44,
+      "colorRgb": [
+        248,
+        250,
+        252
+      ],
+      "accentRgb": [
+        12,
+        24,
+        48
+      ],
+      "enterAnimation": "spring_pop",
+      "exitAnimation": "none"
+    }
+  ]
+}
