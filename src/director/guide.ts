@@ -186,6 +186,12 @@ interface RecordingInput {
   durationSec: number;
 }
 
+/** The recording waits during a shot that never turns the screen to the camera. */
+function showsOnlyBack(shot: BlueprintShotInput): boolean {
+  const keyframes = shot.motion?.keyframes ?? [];
+  return keyframes.length > 0 && keyframes.every((frame) => Math.cos(((frame.deviceRotationDeg?.[1] ?? 0) * Math.PI) / 180) < 0);
+}
+
 /** Gives each phone shot the next part of the recording. Shots after its end show the last picture. */
 function playThroughShots(shots: BlueprintShotInput[], clip: RecordingInput, wideClip: RecordingInput | undefined): void {
   const part = (recording: RecordingInput, startSec: number) => ({
@@ -205,7 +211,7 @@ function playThroughShots(shots: BlueprintShotInput[], clip: RecordingInput, wid
       continue;
     }
     shot.screenSegment = part(clip, startSec);
-    startSec += shot.durationSec;
+    if (!showsOnlyBack(shot)) startSec += shot.durationSec;
   }
 }
 

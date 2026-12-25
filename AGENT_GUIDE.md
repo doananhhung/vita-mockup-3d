@@ -51,6 +51,7 @@ A good ad has many short shots, a new camera angle in each, and motion in every 
      npx vita-mockup-3d cutout recording.mp4 --time 3.2 --rect 60,410,960,520 --radius 60 --out card.png
      ```
      Show it with an overlay of kind `logo`: `imagePath`, `anchor`, `maxHeightPx` (up to 600), `elevationShadow`, `allowScreenOverlap` and two or three `keyframes` that pop it in with `ease_out_back`. Two or three cards, 0.25 s apart.
+   - *Opening:* show a phone within two seconds; `critique` warns with `LATE_PHONE` when the ad opens with text for longer. If the hook needs more words, keep `twist`, where the phone rises under the text.
    - *Shots:* drop or reorder shots that have nothing to show. A number card needs a real number; use `counter` for it.
    - *Text times:* `startSec` and `endSec` of an overlay are seconds of the whole video. After you remove, move or resize a shot, move these times of every overlay in the later shots by the same amount, and delete the overlays of a removed shot. Overlays with only a `shotId` follow by themselves.
    - *What must be seen:* list the recording in `recordings` with the action and its result (see "What the video must show"). `render` then refuses a video that ends before the result.

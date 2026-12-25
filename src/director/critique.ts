@@ -43,6 +43,7 @@ export type CritiqueIssueCode =
   | "LOW_DEVICE_SEPARATION"
   | "STEEP_VIEWING_ANGLE"
   | "FLAT_CAMERA"
+  | "LATE_PHONE"
   | "SMALL_PROJECTED_SCREEN"
   | "HEADLINE_TOO_LONG"
   | "TEXT_READING_SPEED_HIGH"
@@ -382,6 +383,7 @@ function checkShotProjectionRules(
 }
 
 /** From here on a phone looks like an object in space; below it, like a flat picture of a phone. */
+const LATEST_PHONE_SEC = 2;
 const LIVELY_ANGLE_DEG = 15;
 /** An ad with fewer phone shots than this is too short to need a mix of angles. */
 const MIN_SHOTS_FOR_ANGLE_MIX = 3;
@@ -401,6 +403,19 @@ function checkCameraVariety(timeline: NormalizedTimeline, checkpoints: Projected
     threshold: `at least half of the phone shots reach ${LIVELY_ANGLE_DEG} deg`,
     message: "Most shots show an upright phone from the front, so the ad looks like a flat picture instead of 3D.",
     suggestedFix: "Take camera moves from a storyboard (compose --blueprint kinetic_launch: reveal, detail, cards, trio), or use the presets low_angle_pitch_reveal and diagonal_macro_glide. Keep focus_zoom for one or two shots.",
+  });
+}
+
+/** Many viewers scroll on within the first seconds, so the product should be there by then. */
+function checkFirstPhone(timeline: NormalizedTimeline, issues: CritiqueIssue[]): void {
+  const first = timeline.shots.find((shot) => shot.kind !== "graphic");
+  const startSec = first ? first.outputStartFrame / timeline.fps : 0;
+  if (!first || startSec <= LATEST_PHONE_SEC) return;
+  issues.push({
+    code: "LATE_PHONE", severity: "warning", shotId: first.id, timeSec: Number(startSec.toFixed(2)),
+    measuredValue: `first phone at ${startSec.toFixed(1)} s`, threshold: `a phone within ${LATEST_PHONE_SEC} s`,
+    message: "The ad opens with text only for too long; many viewers scroll on before they see the product.",
+    suggestedFix: "Shorten the opening, or let a phone rise under one of its texts as in shot twist of compose --blueprint kinetic_launch.",
   });
 }
 
@@ -848,6 +863,7 @@ export async function critiqueScene(options: CritiqueSceneOptions): Promise<Crit
     }
   }
   checkCameraVariety(timeline, checkpoints, issues);
+  checkFirstPhone(timeline, issues);
   const probe = createFrameProbe(options, timeline);
   try {
     const measureAtTime = (timeSec: number) => measurer.measureAtTime(timeSec);

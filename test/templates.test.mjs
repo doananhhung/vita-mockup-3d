@@ -35,7 +35,7 @@ test("tall storyboards keep every text clear of the TikTok, Reels and Shorts but
     for (const safeZone of ["tiktok", "reels", "shorts"]) {
       const scene = composeSceneBlueprint({ theme: "apple_light", blueprint: id, safeZone });
       const { issues } = await critiqueScene({ scene: writeCopy(scene) });
-      assert.deepEqual(issues.filter((i) => i.severity === "error" || i.code === "FLAT_CAMERA").map((i) => `${i.code} ${i.overlayId}: ${i.measuredValue}`), [], `${id} ${safeZone}`);
+      assert.deepEqual(issues.filter((i) => i.severity === "error" || ["FLAT_CAMERA", "LATE_PHONE"].includes(i.code)).map((i) => `${i.code} ${i.overlayId}: ${i.measuredValue}`), [], `${id} ${safeZone}`);
     }
   }
 });
@@ -44,6 +44,12 @@ test("compose plays the recording on from shot to shot, and holds its end", () =
   const scene = composeSceneBlueprint({ theme: "apple_light", blueprint: "guided_tour", clip: { path: "app.mp4", durationSec: 7 }, deviceId: "galaxy-s26-ultra" });
   assert.equal(scene.deviceId, "galaxy-s26-ultra");
   assert.deepEqual(scene.shots.map((shot) => shot.screenSegment?.startSec), [0, 3, 6, 6.9, undefined]);
+});
+
+test("the recording waits while only the back of the phone is seen", () => {
+  const { shots } = composeSceneBlueprint({ theme: "apple_light", blueprint: "kinetic_launch", clip: { path: "app.mp4", durationSec: 12 } });
+  const start = (id) => shots.find((shot) => shot.id === id).screenSegment.startSec;
+  assert.deepEqual([start("twist"), start("reveal"), start("detail")], [0, 0, 2.5]);
 });
 
 test("the calm storyboard has no visible cut between its phone shots", () => {

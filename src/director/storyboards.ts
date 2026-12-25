@@ -16,7 +16,7 @@ export type StoryboardId = "kinetic_launch" | "fold_reveal" | "guided_tour";
 export const STORYBOARDS: readonly { id: StoryboardId; displayName: string; targetDurationSec: number; summary: string }[] = [
   {
     id: "kinetic_launch", displayName: "Kinetic Launch", targetDurationSec: 19,
-    summary: "Fast words on the beat -> phone spins from its back to its screen -> tilted close-up that pulls back -> feature cards over a blurred phone -> two colour flips -> three phones -> endcard. For most apps.",
+    summary: "Fast words on the beat -> back of the phone rises under a question -> phone spins from its back to its screen -> tilted close-up that pulls back -> feature cards over a blurred phone -> two colour flips -> three phones -> endcard. For most apps.",
   },
   {
     id: "fold_reveal", displayName: "Foldable Reveal", targetDurationSec: 14.5,
@@ -94,6 +94,22 @@ function wordShot(id: string, durationSec: number, rgb: Rgb): Shot {
   return { id, kind: "graphic", durationSec, background: { type: "solid", rgb: [...rgb] }, backgroundOrbs: [] };
 }
 
+/** Words over the back of a phone that rises from below, so the product is there before the reveal. */
+function risingPhoneShot(look: Look, id: string, durationSec: number, rgb: Rgb): Shot {
+  const distance = 0.3;
+  const height = 2 * distance * Math.tan((FOV_DEG * Math.PI) / 360);
+  // The top of the phone stops below the words, which stand higher in a 9:16 picture.
+  const top = height * (0.5 - (isTall(look) ? 0.58 : 0.74));
+  const centre = top - 0.082;
+  return {
+    id, durationSec, shadow: NO_SHADOW, background: { type: "solid", rgb: [...rgb] }, backgroundOrbs: [], motion: camera(
+      view(0, [8, 206, 8], distance, [0, 0], "linear", [0, centre - 0.05, 0]),
+      view(0.45, [6, 194, 4], distance, [0, 0], "ease_out_cubic", [0, centre, 0]),
+      view(durationSec, [5, 190, 3], distance, [0, 0], "ease_in_out_sine", [0, centre + 0.002, 0]),
+    ),
+  };
+}
+
 function bigWord(look: Look, shotId: string, text: string, colorRgb: Rgb, extra: Partial<Overlay> = {}): Overlay {
   return title(look, shotId, text, {
     ...(isTall(look) ? TALL_BIG_WORD : { slot: "center" as const, fontSizePx: 164, maxWidthRatio: 0.92 }), colorRgb: [...colorRgb], accentRgb: [...colorRgb],
@@ -136,7 +152,7 @@ function kineticLaunch(look: Look): { shots: Shot[]; overlays: Overlay[] } {
   return {
     shots: [
       wordShot("word-a", 0.5, flipBack), wordShot("word-b", 0.5, flipBack), wordShot("word-c", 0.5, flipBack),
-      wordShot("twist", 1, flipInk),
+      risingPhoneShot(look, "twist", 1, flipInk),
       {
         id: "reveal", durationSec: 2.5, shadow: NO_SHADOW, motion: camera(
           view(0, [14, 128, 16], 0.19, [0.014, 0.05], "linear"),

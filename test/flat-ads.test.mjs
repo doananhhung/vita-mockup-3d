@@ -34,6 +34,17 @@ test("an angle counts whether the phone or the camera makes it", async () => {
   assert.equal((await flatCamera([...presets, UPRIGHT, UPRIGHT, UPRIGHT])).length, 0, "the presets that the warning recommends clear it");
 });
 
+test("an opening of text only is reported when no phone comes within two seconds", async () => {
+  const late = async (seconds, rest = [{ id: "phone", durationSec: 1, motion: UPRIGHT }]) => {
+    const shots = [...seconds.map((durationSec, i) => ({ id: `t${i}`, kind: "graphic", durationSec })), ...rest];
+    return (await critiqueScene({ scene: { ...base, shots } })).issues.filter((issue) => issue.code === "LATE_PHONE");
+  };
+  const [issue] = await late([1.5, 1.5]);
+  assert.deepEqual([issue.severity, issue.shotId, issue.measuredValue], ["warning", "phone", "first phone at 3.0 s"]);
+  assert.deepEqual(await late([1, 1]), []);
+  assert.deepEqual(await late([3], []), [], "an ad without any phone is a choice");
+});
+
 test("a caption card is never shown without its first word", async () => {
   for (const enterAnimation of ["word_stagger", "char_blur_in"]) {
     const { overlays } = normalizeScene({
