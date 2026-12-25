@@ -5,6 +5,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { PEAK_LIMITER } from "./audio.js";
 import { runFfmpeg } from "./ffmpeg.js";
 import type { ResolvedDeviceLayer, NormalizedTimeline } from "../scene/schema.js";
 import type { LayerClip } from "./screen.js";
@@ -78,7 +79,7 @@ function bedArgs(sounds: Sound[], durationSec: number, outputPath: string): stri
   const labels = sounds.map((_, i) => `[s${i}]`).join("");
   chains.push(
     `anullsrc=channel_layout=stereo:sample_rate=${RATE},atrim=end_sample=${total}[silence]`,
-    `[silence]${labels}amix=inputs=${sounds.length + 1}:duration=first:normalize=0,atrim=end_sample=${total}[bed]`,
+    `[silence]${labels}amix=inputs=${sounds.length + 1}:duration=first:normalize=0,${PEAK_LIMITER},apad,atrim=end_sample=${total}[bed]`,
   );
   return [
     "-y", "-v", "error",
@@ -86,7 +87,7 @@ function bedArgs(sounds: Sound[], durationSec: number, outputPath: string): stri
     "-copyts",
     ...sounds.flatMap((sound) => ["-vn", "-i", sound.input]),
     "-filter_complex", chains.join(";"),
-    // Float, so overlapping sounds do not clip before the final limiter.
+    // Limited here too: a scene without text or music puts this file into the video as it is.
     "-map", "[bed]", "-c:a", "pcm_f32le", outputPath,
   ];
 }

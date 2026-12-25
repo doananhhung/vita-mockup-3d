@@ -176,24 +176,30 @@ test("a recording whose streams start late is not taken to be longer than it is"
   assert.ok(!result.codes.includes("CLIP_SOURCE_TRUNCATED"), result.codes.join());
 });
 
-test("the finished file keeps its peaks under -1 dBTP, normalized or not", async () => {
+test("the finished file keeps its peaks under -1 dBTP", async () => {
   // Beats of a 12 kHz tone sampled beside its peaks: the samples reach 0.7, the sound itself 1.0.
   const beat = file("beat.wav");
   const tone = "sin(2*PI*12000*t+PI/4)*pow(sin(PI*4*t),2)";
   ffmpeg(["-f", "lavfi", "-i", `aevalsrc='${tone}|${tone}':s=${RATE}:d=6`, beat]);
-  for (const normalizeLoudness of [true, false]) {
-    const outputPath = file(`peak-${normalizeLoudness}.mp4`);
+  const loudClip = file("loud.mp4");
+  ffmpeg(["-f", "lavfi", "-i", "color=c=gray:s=120x260:r=10:d=6", "-i", beat, "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "256k", loudClip]);
+  const phone = (id) => ({ id, screenSegment: { path: loudClip, startSec: 0, keepAudio: true } });
+  for (const [name, content] of [
+    ["music, normalized", { shots: [{ id: "a", kind: "graphic", durationSec: 6 }], audio: { bgm: { path: beat, volumeDb: 0 }, normalizeLoudness: true } }],
+    ["music", { shots: [{ id: "a", kind: "graphic", durationSec: 6 }], audio: { bgm: { path: beat, volumeDb: 0 }, normalizeLoudness: false } }],
+    ["the sound of two clips only", { shots: [{ id: "a", durationSec: 6, devices: [phone("left"), phone("right")] }] }],
+  ]) {
+    const outputPath = file(`peak-${name.length}.mp4`);
     await renderVideo({
       scene: {
         schemaVersion: "2.0", resolution: { width: 180, height: 320 }, fps: 10,
-        shots: [{ id: "a", kind: "graphic", durationSec: 6, background: { type: "solid", rgb: [20, 20, 20] } }],
-        audio: { bgm: { path: beat, volumeDb: 0 }, normalizeLoudness },
+        ...content,
       },
       outputPath, cacheDir: file("cache"),
     });
     const samples = ffmpeg(["-i", outputPath, "-map", "0:a:0", "-ar", String(RATE * 4), "-f", "f32le", "pipe:1"]);
     const levels = new Float32Array(samples.buffer.slice(samples.byteOffset, samples.byteOffset + samples.byteLength));
     const peakDb = 20 * Math.log10(levels.reduce((max, v) => Math.max(max, Math.abs(v)), 0));
-    assert.ok(peakDb < -1 && peakDb > -20, `normalizeLoudness ${normalizeLoudness}: ${peakDb.toFixed(2)} dBTP`);
+    assert.ok(peakDb < -1 && peakDb > -20, `${name}: ${peakDb.toFixed(2)} dBTP`);
   }
 });

@@ -204,18 +204,21 @@ function appendSfxTrack(
   return label;
 }
 
+/**
+ * Works at four times the rate, so it also sees peaks between samples, and leaves room for what AAC adds.
+ * Only `aresample` holds that rate: after `aformat` FFmpeg may go back to 48 kHz before the limiter.
+ */
+export const PEAK_LIMITER = "aresample=192000,aformat=channel_layouts=stereo,alimiter=limit=0.7:level=0,aresample=48000,aformat=channel_layouts=stereo";
+
 function appendFinalAudioMix(
   filterParts: string[],
   mixInputs: string[],
   normalizeLoudness: boolean,
   outputDurationSec: number,
 ): string {
-  // The last limiter works at four times the rate, so it also sees peaks between samples, and leaves room for what AAC adds.
-  // Only `aresample` holds that rate: after `aformat` FFmpeg may go back to 48 kHz before the limiter.
-  const peaks = "aresample=192000,aformat=channel_layouts=stereo,alimiter=limit=0.7:level=0,aresample=48000";
-  const loudness = normalizeLoudness ? `alimiter=limit=0.95:level=0,loudnorm=I=-14:TP=-1.5:LRA=11,${peaks}` : peaks;
+  const loudness = normalizeLoudness ? `alimiter=limit=0.95:level=0,loudnorm=I=-14:TP=-1.5:LRA=11,${PEAK_LIMITER}` : PEAK_LIMITER;
   // Exactly the video's length (loudnorm also changes the rate), so the output needs no `-shortest`.
-  const postChain = `${loudness},aformat=channel_layouts=stereo,apad,atrim=end_sample=${Math.round(outputDurationSec * 48000)}`;
+  const postChain = `${loudness},apad,atrim=end_sample=${Math.round(outputDurationSec * 48000)}`;
   if (mixInputs.length === 1) {
     filterParts.push(`${mixInputs[0]!}${postChain}[a_out]`);
   } else {
