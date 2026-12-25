@@ -43,7 +43,7 @@ export async function drawSheet(sheet: {
   inputs: string[];
 }): Promise<{ width: number; height: number }> {
   const canvasModule = await loadCanvasModule();
-  if (!canvasModule) throw new Error("Drawing a sheet needs @napi-rs/canvas. Install vita-mockup-3d again.");
+  if (!canvasModule) throw new Error("Drawing a sheet needs @napi-rs/canvas. Install it or ensure NODE_PATH includes it.");
   const { createCanvas } = canvasModule as unknown as CanvasModule;
   const columns = Math.max(1, sheet.columns ?? 6);
   const loose = sheet.cells ?? [];
