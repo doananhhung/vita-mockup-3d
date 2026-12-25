@@ -31,6 +31,8 @@ import type { MomentIssueCode } from "./moments.js";
 export type CritiqueIssueCode =
   | MomentIssueCode
   | "RECORDING_NOT_LISTED"
+  | "TEXT_COVERS_APP"
+  | "TEXT_LEAVES_FRAME"
   | "ACTION_TEXT_TOO_SMALL"
   | "RECORDING_TOO_SMALL"
   | "TEXT_OVERLAPS_SCREEN"
@@ -434,6 +436,7 @@ function checkFocusRectOverlap(
 }
 
 function isIntentionalMacroCaption(
+  shot: ResolvedShot,
   overlay: ResolvedOverlay,
   rect: PixelRect,
   checkpoint: ProjectedCheckpoint,
@@ -442,8 +445,11 @@ function isIntentionalMacroCaption(
   if (overlay.allowScreenOverlap || overlay.kind === "callout" || overlay.kind === "donut_chart") return true;
   const minBlurPx = 4 * computeReferenceScale(timeline.resolution.width, timeline.resolution.height);
   if (checkpoint.effectiveBlurPx >= minBlurPx) return true;
+  const hasBackdrop = Boolean(overlay.backdrop && overlay.backdrop.opacity >= 0.35);
+  // The camera of an action is on its way in at first; the caption is meant for where it goes.
+  if (shot.action && hasBackdrop) return true;
   if (checkpoint.projectedScreenWidthPx < timeline.resolution.width * 0.85) return false;
-  if (overlay.backdrop && overlay.backdrop.opacity >= 0.35) return true;
+  if (hasBackdrop) return true;
   const normY = (rect.y + rect.height * 0.5) / Math.max(1, timeline.resolution.height);
   const covering = findCoveringEdgeScrim(timeline.edgeScrims, normY);
   return Boolean(covering && covering.effectiveAlpha >= 0.25);
@@ -463,7 +469,7 @@ function checkPlacementOverlapAndSafeZone(
   if (
     checkpoint.screenVisible &&
     rectsIntersect(rect, checkpoint.screenBbox, 2) &&
-    !isIntentionalMacroCaption(overlay, rect, checkpoint, timeline)
+    !isIntentionalMacroCaption(shot, overlay, rect, checkpoint, timeline)
   ) {
     pushUniqueIssue(issues, seen, {
       code: "TEXT_OVERLAPS_SCREEN", severity: "error", shotId: shot.id, overlayId: overlay.id, timeSec: Number(checkpoint.timeSec.toFixed(2)),
@@ -476,6 +482,18 @@ function checkPlacementOverlapAndSafeZone(
     });
   }
   checkFocusRectOverlap(overlay, rect, shot, checkpoint, timeline, issues, seen);
+  const { width, height } = timeline.resolution;
+  const margin = 0.015 * Math.min(width, height);
+  const over = Math.max(margin - rect.x, rect.x + rect.width - (width - margin), margin - rect.y, rect.y + rect.height - (height - margin));
+  // Texts with keyframes fly in and out on purpose.
+  if (over > 0 && !overlay.keyframes && overlay.kind !== "logo") {
+    pushUniqueIssue(issues, seen, {
+      code: "TEXT_LEAVES_FRAME", severity: "warning", shotId: shot.id, overlayId: overlay.id, timeSec: Number(checkpoint.timeSec.toFixed(2)),
+      measuredValue: `${Math.round(over)} px too far out`, threshold: `${Math.round(margin)} px from every edge`,
+      message: `"${overlay.id}" touches or leaves the edge of the frame.`,
+      suggestedFix: `Move "${overlay.id}" inwards, or make it narrower with maxWidthRatio.`,
+    });
+  }
   const hitZone = obstructedZones.find((zone) => rectsIntersect(rect, zone, 2));
   if (hitZone) {
     pushUniqueIssue(issues, seen, {
@@ -691,6 +709,88 @@ async function checkTextContrast(params: {
   }
 }
 
+/** A step in brightness between neighbours that belongs to a letter, an icon or an edge of the interface. */
+const DETAIL_STEP = 22;
+/** From this share of such pixels on, something is written or drawn there. */
+const DETAIL_SHARE = 0.04;
+
+/** Counts of detail in a frame, summed so that any rectangle is read at once. */
+function detailMap(frame: ProbeFrame): (rect: PixelRect) => number {
+  const { width, height, data } = frame;
+  const sums = new Uint32Array((width + 1) * (height + 1));
+  const light = (x: number, y: number) => {
+    const i = (y * width + x) * 4;
+    return 0.2126 * data[i]! + 0.7152 * data[i + 1]! + 0.0722 * data[i + 2]!;
+  };
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const here = light(x, y);
+      const isDetail = (x + 1 < width && Math.abs(light(x + 1, y) - here) > DETAIL_STEP) || (y + 1 < height && Math.abs(light(x, y + 1) - here) > DETAIL_STEP);
+      sums[(y + 1) * (width + 1) + x + 1] = sums[y * (width + 1) + x + 1]! + sums[(y + 1) * (width + 1) + x]! - sums[y * (width + 1) + x]! + Number(isDetail);
+    }
+  }
+  return (rect) => {
+    const clamp = (value: number, max: number) => Math.max(0, Math.min(max, Math.round(value)));
+    const [x0, x1] = [clamp(rect.x, width), clamp(rect.x + rect.width, width)];
+    const [y0, y1] = [clamp(rect.y, height), clamp(rect.y + rect.height, height)];
+    const at = (x: number, y: number) => sums[y * (width + 1) + x]!;
+    return x1 <= x0 || y1 <= y0 ? 0 : (at(x1, y1) - at(x0, y1) - at(x1, y0) + at(x0, y0)) / ((x1 - x0) * (y1 - y0));
+  };
+}
+
+/**
+ * Finds texts that lie on what the app shows although a free place is above or below. A backdrop makes such
+ * a text readable, but hides the interface the video is about.
+ */
+async function checkTextOnApp(params: {
+  timeline: NormalizedTimeline;
+  checkpoints: ProjectedCheckpoint[];
+  measureAtTime: (timeSec: number) => MeasuredOverlayPlacement[];
+  probe: FrameProbe;
+  safeRect: PixelRect;
+  issues: CritiqueIssue[];
+}): Promise<void> {
+  const { timeline, probe, safeRect } = params;
+  const { width, height } = timeline.resolution;
+  const minBlurPx = 4 * computeReferenceScale(width, height);
+  for (const checkpoint of params.checkpoints) {
+    if (!checkpoint.screenVisible || checkpoint.effectiveBlurPx >= minBlurPx) continue;
+    const shot = timeline.shots[checkpoint.shotIndex]!;
+    for (const { overlay, rect } of params.measureAtTime(checkpoint.timeSec)) {
+      // Also with allowScreenOverlap: that lets a text lie on the display, not on what is written there.
+      if (overlay.kind === "callout" || overlay.kind === "donut_chart") continue;
+      if (params.issues.some((issue) => issue.overlayId === overlay.id && (issue.code === "TEXT_COVERS_APP" || issue.code === "TEXT_OVERLAPS_SCREEN" || issue.code === "TEXT_OVERLAPS_FOCUS_RECT"))) continue;
+      const screen = checkpoint.screenBbox;
+      const covered: PixelRect = { x: Math.max(rect.x, screen.x), y: Math.max(rect.y, screen.y), width: 0, height: 0 };
+      covered.width = Math.min(rect.x + rect.width, screen.x + screen.width) - covered.x;
+      covered.height = Math.min(rect.y + rect.height, screen.y + screen.height) - covered.y;
+      if (covered.width <= 0 || covered.height <= 0 || covered.width * covered.height < 0.25 * rect.width * rect.height) continue;
+      const frame = await probe.frameAt(checkpoint.timeSec, shot.id);
+      if (typeof frame === "string") continue;
+      const detail = detailMap(frame);
+      const share = (r: PixelRect) => detail({ x: (r.x * frame.width) / width, y: (r.y * frame.height) / height, width: (r.width * frame.width) / width, height: (r.height * frame.height) / height });
+      const here = share(covered);
+      if (here < DETAIL_SHARE) continue;
+      const gap = 0.02 * height;
+      let free: { y: number; share: number } | undefined;
+      for (let y = safeRect.y; y + rect.height <= safeRect.y + safeRect.height; y += Math.max(1, Math.round(height / 80))) {
+        const there = share({ ...rect, y: y - gap, height: rect.height + 2 * gap });
+        if (there <= here / 4 && there < DETAIL_SHARE / 2 && (!free || Math.abs(y - rect.y) < Math.abs(free.y - rect.y))) free = { y, share: there };
+      }
+      if (!free) continue;
+      const move = Math.round(free.y - rect.y);
+      // As the layout scales it: by the height in a slot, by the short edge at an anchor.
+      const offsetScale = overlay.anchor ? computeReferenceScale(width, height) : height / 1920;
+      params.issues.push({
+        code: "TEXT_COVERS_APP", severity: "warning", shotId: shot.id, overlayId: overlay.id, timeSec: Number(checkpoint.timeSec.toFixed(2)),
+        measuredValue: `${Math.round(here * 100)}% of the pixels behind it are text or drawing`, threshold: `< ${DETAIL_SHARE * 100}%, or no free place`,
+        message: `"${overlay.id}" lies on what the app shows in shot "${shot.id}", although the frame has a free place.`,
+        suggestedFix: `Set offsetYPx to ${Math.round(overlay.offsetYPx + move / offsetScale)} (${Math.abs(move)} px ${move < 0 ? "higher" : "lower"}).`,
+      });
+    }
+  }
+}
+
 function minContrastRatio(overlay: ResolvedOverlay): number {
   return (overlay.kind === "headline" || overlay.kind === "counter") && overlay.fontSizePx >= 48 ? 3.0 : 4.5;
 }
@@ -712,7 +812,7 @@ export async function critiqueScene(options: CritiqueSceneOptions): Promise<Crit
     overlays: timeline.overlays,
     layoutSafeZone: timeline.safeZone,
   });
-  const obstructedZones = getSafeZoneRects(safeZone, timeline.resolution.width, timeline.resolution.height).obstructedRects;
+  const { obstructedRects: obstructedZones, safeRect } = getSafeZoneRects(safeZone, timeline.resolution.width, timeline.resolution.height);
   const issues: CritiqueIssue[] = actionWarnings.map((warning) => ({
     code: warning.code,
     severity: "warning",
@@ -750,7 +850,9 @@ export async function critiqueScene(options: CritiqueSceneOptions): Promise<Crit
   checkCameraVariety(timeline, checkpoints, issues);
   const probe = createFrameProbe(options, timeline);
   try {
-    await checkTextContrast({ timeline, checkpoints, measureAtTime: (t) => measurer.measureAtTime(t), probe, issues });
+    const measureAtTime = (timeSec: number) => measurer.measureAtTime(timeSec);
+    await checkTextContrast({ timeline, checkpoints, measureAtTime, probe, issues });
+    await checkTextOnApp({ timeline, checkpoints, measureAtTime, probe, safeRect, issues });
   } finally {
     await probe.close();
   }
