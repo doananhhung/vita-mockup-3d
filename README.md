@@ -2,6 +2,24 @@
 
 CPU-only 3-step 3D device mockup commercial video renderer built in Rust (WebAssembly SIMD `v128`) and TypeScript for GPU-free sandboxes such as Vita Dream (Linux ARM64, 2 vCPU).
 
+## 2-Track Quickstart (`v2.6.0`)
+
+[Browse 15 AI Director storyboards](./assets/director/gallery.jpg) | [Agent skill](./skills/vita-video-director/SKILL.md) | [Text index](./llms.txt) | [Playbook](./AGENT_GUIDE.md)
+
+| Track | Best For | Workflow |
+| :--- | :--- | :--- |
+| **Track A: Multi-Act App Ad** | Screen recordings (`.mp4` / `.mov`), 10-25s storytelling commercials | `preflight` -> `analyze-app clip.mp4 --out app-map.png` -> `guide storytelling-and-copy` -> `compose --theme <recommendedTheme> --blueprint launch_multi_act --aspect 9:16 --out v1.json` -> `validate --critique` -> `contact-sheet` -> `render` |
+| **Track B: AI Director Storyboard** | Static screenshots (`.png` / `.jpg`), fast 8s `--eco` promos | `preflight` -> `templates --query notes` -> `story --template notes --screen shot.png [--eco] --out v1.json` -> `validate --critique` -> `contact-sheet` -> `render` |
+
+Try a quick Track B silent demo from a built checkout (replace `--demo` with one `--screen FILE` per input; `--eco` locks single-phone poses for fast composite reuse):
+
+```sh
+node dist/cli.js templates --query notes
+node dist/cli.js story --template notes --demo --out notes-demo.json
+node dist/cli.js validate notes-demo.json --critique
+node dist/cli.js render --scene notes-demo.json --draft --out draft.mp4
+```
+
 ## AI Agent Quickstart (Read First)
 
 Do not grep `dist/schema.d.ts` or write manual `ffmpeg`/`PIL` frame-inspection scripts. Use the built-in CLI loop directly (read [AGENT_GUIDE.md](./AGENT_GUIDE.md) for full details):
@@ -14,7 +32,7 @@ Do not grep `dist/schema.d.ts` or write manual `ffmpeg`/`PIL` frame-inspection s
 | 4. Sheet & Render | `npx vita-mockup-3d contact-sheet --scene scene.v1.json --out sheet.png` then `render --scene scene.v1.json --out final.mp4` | `render` auto-runs `critique` before encoding (`--skip-critique` to override) |
 | 5. Before/After QA | `npx vita-mockup-3d diff-scene v1.json v2.json` & `compare a.mp4 b.mp4 --out cmp.png --diff-mask` | Verify targeted edits side-by-side with SSIM and pixel diff heatmap |
 
-## Core 3-Step Architecture (`v2.5.0`)
+## Core 3-Step Architecture (`v2.6.0`)
 
 `vita-mockup-3d` separates rendering into three cache-aware steps so screen swaps, background tweaks, copy edits, transitions, and music changes never re-render 3D geometry unnecessarily:
 
@@ -42,7 +60,7 @@ npm install vita-mockup-3d
 Restricted sandboxes (`EALLOWREMOTE`):
 
 ```bash
-curl -fsSL -o vita-mockup-3d.tgz https://github.com/doananhhung/vita-mockup-3d/releases/download/v2.5.0/vita-mockup-3d-2.5.0.tgz
+curl -fsSL -o vita-mockup-3d.tgz https://github.com/doananhhung/vita-mockup-3d/releases/download/v2.6.0/vita-mockup-3d-2.6.0.tgz
 npm install --no-audit --no-fund ./vita-mockup-3d.tgz
 rm -f ./vita-mockup-3d.tgz
 ```

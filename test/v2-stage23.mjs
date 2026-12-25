@@ -653,6 +653,46 @@ async function testV250AppAnalysisAndChoreography() {
     assert.equal(solidRgb[i + 1], 34);
     assert.equal(solidRgb[i + 2], 56);
   }
+
+  // 5. Fixed-pose `held` reuse with static backgroundOrbs must preserve orb tint (effectiveBgRgb)
+  const heldPngPath = path.join(OUT_DIR, "held-static-screen.png");
+  const heldCanvas = createCanvas(180, 390);
+  const heldCtx = heldCanvas.getContext("2d");
+  heldCtx.fillStyle = "#1E293B";
+  heldCtx.fillRect(0, 0, 180, 390);
+  await writeFile(heldPngPath, heldCanvas.toBuffer("image/png"));
+  const heldOutMp4 = path.join(OUT_DIR, "held-static-orbs.mp4");
+  await renderVideo({
+    scene: {
+      schemaVersion: "2.0",
+      resolution: { width: 270, height: 480 },
+      fps: 30,
+      safeZone: "none",
+      shots: [{
+        id: "held-orb",
+        kind: "device",
+        durationSec: 0.8,
+        background: { type: "solid", rgb: [10, 12, 20] },
+        backgroundOrbs: [{ colorRgb: [0, 240, 180], opacity: 0.85, centerX: 0.12, centerY: 0.12, radius: 0.45, driftX: 0, driftY: 0 }],
+        viewport: { centerX: 0.5, centerY: 0.65, heightRatio: 0.55 },
+        motion: { preset: "gentle_float", yawStartDeg: 0, yawEndDeg: 0, floatAmplitude: 0 },
+        screenSegment: { path: heldPngPath, keepAudio: false, holdEndFrame: true },
+      }],
+    },
+    outputPath: heldOutMp4,
+    runtime: { workerCount: 2, msaaSamples: 1, cacheDir: path.join(OUT_DIR, "cache-held-orb"), enableStep2Cache: false },
+  });
+  const cornerProbe = spawnSync("ffmpeg", [
+    "-v", "error", "-i", heldOutMp4,
+    "-vf", "select='eq(n,10)',crop=16:16:16:16",
+    "-frames:v", "1", "-fps_mode", "vfr", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1",
+  ], { maxBuffer: 1024 * 1024 });
+  assert.equal(cornerProbe.status, 0);
+  let avgG = 0;
+  const pxCnt = cornerProbe.stdout.length / 3;
+  for (let i = 0; i < cornerProbe.stdout.length; i += 3) avgG += cornerProbe.stdout[i + 1];
+  avgG /= Math.max(1, pxCnt);
+  assert.ok(avgG > 90, `Expected static orb green tint preserved on held shot corner, got G=${avgG.toFixed(1)}`);
 }
 
 async function main() {

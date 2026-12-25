@@ -2293,12 +2293,22 @@ async function encodeShotStep2Frames(params: EncodeShotStep2Params): Promise<{ r
     ? Buffer.from(renderBackgroundFrameRgb24(params.shot.background, width, height, params.shot.backgroundOrbs, 0, bgRgb))
     : bgRgb;
   const layered = hasStaticOrbsOnly ? false : shotNeedsLayeredComposite(params.shot);
+  const primaryDev = params.shot.devices[0]!;
+  const primaryMotion = primaryDev.motion;
+  const held =
+    !layered &&
+    params.shot.devices.length === 1 &&
+    primaryDev.motionPreset === "gentle_float" &&
+    !primaryMotion.keyframes?.length &&
+    primaryMotion.floatAmplitude === 0 &&
+    primaryMotion.yawStartDeg === primaryMotion.yawEndDeg &&
+    (!primaryDev.screenSegment || /\.(png|webp|jpe?g)$/i.test(primaryDev.screenSegment.path));
   const canUseWorkers =
     Boolean(params.wasm.VideoCompositor) &&
     params.runtime.workerCount > 1 &&
     params.shot.frameCount >= 4 &&
     params.runtime.maxCacheDiskBytes > 0;
-  const useParallelFast = !layered && canUseWorkers;
+  const useParallelFast = !held && !layered && canUseWorkers;
   const useParallelLayered = layered && canUseWorkers;
   const states = buildDeviceStreamStates(
     params,
@@ -2316,6 +2326,26 @@ async function encodeShotStep2Frames(params: EncodeShotStep2Params): Promise<{ r
   let readMs = 0;
   let compositeMs = 0;
   try {
+    if (held) {
+      const state = states[0]!;
+      const start = performance.now();
+      const loaded = await params.cache.get(state.step1Key, 0);
+      if (!loaded) throw new Error(`Missing Step 1 cache entry for ${state.step1Key}`);
+      readMs = performance.now() - start;
+      let rgb: Uint8Array | undefined;
+      for (let lf = 0; lf < params.shot.frameCount; lf++) {
+        // Animated images can change even when the camera is locked.
+        const prev = state.lastScreenFrame;
+        const next = await advanceScreenFrame(state.decoder, prev, state.holdEndFrame);
+        state.lastScreenFrame = next;
+        if (!rgb || (prev !== next && !(prev && next && prev.equals(next)))) {
+          rgb = compositeDeviceViaState(params.wasm, state, loaded.frame, effectiveBgRgb);
+        }
+        if (params.inlineStep3) await params.inlineStep3.pushShotFrame(params.shot.shotIndex, lf, rgb);
+        else await params.encoder.writeFrame(rgb);
+      }
+      return { readMs, compositeMs: performance.now() - start - readMs };
+    }
     if (useParallelFast) {
       return await encodeSingleFastShotParallel(params, states[0]!, effectiveBgRgb);
     }

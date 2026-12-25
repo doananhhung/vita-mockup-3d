@@ -5,6 +5,7 @@ import {
   analyzeReferenceVideo,
   compareVideos,
   composeSceneBlueprint,
+  composeDirectorTemplate, listDirectorTemplates,
   critiqueScene,
   DEFAULT_DEVICE_ID,
   diffScenes,
@@ -482,13 +483,34 @@ async function main(): Promise<void> {
       return handleProbe(rest);
     case "diff-scene":
       return handleDiffScene(rest);
+    case "templates": {
+      const query = parseFlag(rest, "--query") ?? "";
+      const entries = listDirectorTemplates(query);
+      console.log(JSON.stringify(query ? entries.filter(e => e.score > 0).slice(0,3) : entries));
+      return;
+    }
+    case "story": {
+      const id = parseFlag(rest, "--template");
+      if (!id) throw new Error("Usage: story --template ID (--demo | --screen path [--screen path]) [--eco] [--brand name] [--cta label] [--out file]");
+      const screens = rest.flatMap((arg,i)=>arg==="--screen" ? [parseFlag(rest.slice(i),arg)!] : []);
+      const brand = parseFlag(rest,"--brand"), cta = parseFlag(rest,"--cta");
+      const scene = composeDirectorTemplate(id,{screens,eco:rest.includes("--eco"),demo:rest.includes("--demo"),
+        ...(brand ? {brand} : {}), ...(cta ? {cta} : {})});
+      const file = parseFlag(rest,"--out");
+      if (!file) console.log(JSON.stringify(scene));
+      else {
+        await writeFile(file,JSON.stringify(scene,null,2),{flag:"wx"});
+        console.log(JSON.stringify({ok:true,id,file,shots:scene.shots.length}));
+      }
+      return;
+    }
     case "compose":
       return handleCompose(rest);
     case "bench":
       return handleBench(rest);
     default:
       console.error(
-        "Commands: preflight | schema [scene|shot|overlay|audio] | devices | guide [topic] [--json] | compose [--theme ...] [--blueprint ...] [--aspect ...] [--out <f>] | inspect <file> | analyze-app <clip.mp4> [--out <png>] | analyze-ref <ref.mp4> [--out <png>] | compare <a.mp4> <b.mp4> --out <png> [--times ...] [--diff-mask] | probe --scene <f> --out <png> [--time N | --shot id] | diff-scene <v1.json> <v2.json> | validate <scene.json> [--critique] | critique <scene.json> | preview --scene <f> --out <png> | contact-sheet --scene <f> --out <png> | render --scene <f> --out <mp4> [--draft] [--skip-critique] | bench [--v2]",
+        "Commands: preflight | schema [scene|shot|overlay|audio] | devices | guide [topic] [--json] | analyze-app <clip.mp4> [--out <png>] | analyze-ref <ref.mp4> [--out <png>] | compose [--theme ...] [--blueprint ...] [--aspect ...] [--out <f>] | templates [--query words] | story --template ID (--demo | --screen path ...) [--eco] [--brand name] [--cta label] [--out file] | inspect <file> | compare <a.mp4> <b.mp4> --out <png> [--times ...] [--diff-mask] | probe --scene <f> --out <png> [--time N | --shot id] | diff-scene <v1.json> <v2.json> | validate <scene.json> [--critique] | critique <scene.json> | preview --scene <f> --out <png> | contact-sheet --scene <f> --out <png> | render --scene <f> --out <mp4> [--draft] [--skip-critique] | bench [--v2]",
       );
       process.exitCode = 1;
   }

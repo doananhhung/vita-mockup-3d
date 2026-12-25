@@ -1,0 +1,199 @@
+{
+  "schemaVersion": "2.0",
+  "resolution": {
+    "width": 1080,
+    "height": 1920
+  },
+  "fps": 30,
+  "safeZone": "none",
+  "lighting": {
+    "preset": "dramatic_rim"
+  },
+  "typographyPreset": "minimal_keynote",
+  "background": {
+    "type": "radial_gradient",
+    "innerRgb": [
+      52,
+      72,
+      118
+    ],
+    "outerRgb": [
+      10,
+      14,
+      26
+    ],
+    "centerX": 0.5,
+    "centerY": 0.58,
+    "radius": 0.78
+  },
+  "backgroundOrbs": [],
+  "edgeScrims": [],
+  "shots": [
+    {
+      "id": "intro",
+      "kind": "graphic",
+      "durationSec": 1.5
+    },
+    {
+      "id": "proof-1",
+      "kind": "device",
+      "durationSec": 2,
+      "shadow": {
+        "mode": "floating",
+        "opacity": 0.25
+      },
+      "viewport": {
+        "centerX": 0.5,
+        "centerY": 0.585,
+        "heightRatio": 0.63
+      },
+      "motion": {
+        "preset": "rise_in",
+        "easing": "ease_in_out_sine",
+        "floatAmplitude": 0.0015
+      },
+      "screenSegment": {
+        "path": "assets/director/ai-summary-0.png",
+        "keepAudio": false,
+        "holdEndFrame": true
+      }
+    },
+    {
+      "id": "proof-2",
+      "kind": "device",
+      "durationSec": 3.5,
+      "shadow": {
+        "mode": "floating",
+        "opacity": 0.25
+      },
+      "viewport": {
+        "centerX": 0.5,
+        "centerY": 0.585,
+        "heightRatio": 0.63
+      },
+      "motion": {
+        "preset": "gentle_float",
+        "yawStartDeg": 0,
+        "yawEndDeg": 0,
+        "pitchDeg": 0,
+        "floatAmplitude": 0
+      },
+      "screenSegment": {
+        "path": "assets/director/ai-summary-1.png",
+        "keepAudio": false,
+        "holdEndFrame": true
+      }
+    },
+    {
+      "id": "end",
+      "kind": "graphic",
+      "durationSec": 2
+    }
+  ],
+  "overlays": [
+    {
+      "id": "intro-title",
+      "shotId": "intro",
+      "kind": "headline",
+      "text": "Quá nhiều chữ?",
+      "slot": "center",
+      "colorRgb": [
+        248,
+        250,
+        252
+      ],
+      "accentRgb": [
+        94,
+        234,
+        212
+      ],
+      "fontSizePx": 110,
+      "fontWeight": 800,
+      "enterAnimation": "char_blur_in",
+      "exitAnimation": "none"
+    },
+    {
+      "id": "proof-1-title",
+      "shotId": "proof-1",
+      "kind": "headline",
+      "text": "Dán văn bản",
+      "slot": "top_safe",
+      "colorRgb": [
+        248,
+        250,
+        252
+      ],
+      "accentRgb": [
+        94,
+        234,
+        212
+      ],
+      "fontSizePx": 86,
+      "fontWeight": 800,
+      "enterAnimation": "fade_up",
+      "exitAnimation": "none"
+    },
+    {
+      "id": "proof-2-title",
+      "shotId": "proof-2",
+      "kind": "headline",
+      "text": "Đọc nhanh ý chính",
+      "slot": "top_safe",
+      "colorRgb": [
+        248,
+        250,
+        252
+      ],
+      "accentRgb": [
+        94,
+        234,
+        212
+      ],
+      "fontSizePx": 86,
+      "fontWeight": 800,
+      "enterAnimation": "fade_up",
+      "exitAnimation": "none"
+    },
+    {
+      "id": "end-title",
+      "shotId": "end",
+      "kind": "headline",
+      "text": "Giữ điều cần nhớ",
+      "slot": "center",
+      "colorRgb": [
+        248,
+        250,
+        252
+      ],
+      "accentRgb": [
+        94,
+        234,
+        212
+      ],
+      "fontSizePx": 110,
+      "fontWeight": 800,
+      "enterAnimation": "char_blur_in",
+      "exitAnimation": "none"
+    },
+    {
+      "id": "action",
+      "kind": "cta_pill",
+      "slot": "center",
+      "shotId": "end",
+      "text": "Tạo tóm tắt",
+      "fontSizePx": 44,
+      "colorRgb": [
+        10,
+        14,
+        26
+      ],
+      "accentRgb": [
+        94,
+        234,
+        212
+      ],
+      "enterAnimation": "spring_pop",
+      "exitAnimation": "none"
+    }
+  ]
+}

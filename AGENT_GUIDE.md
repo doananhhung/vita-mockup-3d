@@ -1,4 +1,4 @@
-# AGENT_GUIDE.md: Operating `vita-mockup-3d` v2.5.0 in Vita Dream Sandbox
+# AGENT_GUIDE.md: Operating `vita-mockup-3d` v2.6.0 in Vita Dream Sandbox
 
 Follow this playbook when building 3D device mockup commercials in a CPU-only sandbox (Node 20+, FFmpeg 5.1+, preinstalled `@napi-rs/canvas` via `NODE_PATH`, no GPU). Never patch files inside `node_modules/vita-mockup-3d`.
 
@@ -6,14 +6,17 @@ Follow this playbook when building 3D device mockup commercials in a CPU-only sa
 
 1. **Install locally (`EALLOWREMOTE` safe):**
    ```bash
-   curl -fsSL -o vita-mockup-3d.tgz https://github.com/doananhhung/vita-mockup-3d/releases/download/v2.5.0/vita-mockup-3d-2.5.0.tgz
+   curl -fsSL -o vita-mockup-3d.tgz https://github.com/doananhhung/vita-mockup-3d/releases/download/v2.6.0/vita-mockup-3d-2.6.0.tgz
    npm install --no-audit --no-fund ./vita-mockup-3d.tgz
    rm -f ./vita-mockup-3d.tgz
    ```
-2. **Never grep `dist/schema.d.ts`:** Run `npx vita-mockup-3d schema` (or `schema overlay` / `schema shot`) for the complete compact JSON field reference (`< 80` lines).
-3. **Never write ad-hoc `ffmpeg`/`PIL` frame-check scripts:** Use `npx vita-mockup-3d analyze-app <clip.mp4> --out app-map.png` to dissect app recordings, `probe --scene scene.v1.json --time 2.5 --out probe.png` (1 Full HD frame with `0.1-0.9` grid + `overlayId`/`screen` boxes in `< 1s`), `contact-sheet`, `analyze-ref <ref.mp4>`, `diff-scene`, and `compare <a.mp4> <b.mp4> --out cmp.png --diff-mask`.
-4. **Auto-Critique & Choreography Guard:** `npx vita-mockup-3d render` automatically runs `critiqueScene` first and aborts on `errorCount > 0` (`--skip-critique` to override). Always fix BOTH `error` issues AND anti-monotony `warning` issues (`MONOTONOUS_SHOT_LAYOUT`, `REPETITIVE_MOTION_PRESET`, `MISSING_VISUAL_VARIETY`, `TEXT_ON_EVERY_SHOT`, `REPETITIVE_OVERLAY_ANIMATION`) before final render. Uppercase multi-line Vietnamese headlines auto-default to `lineHeight >= 1.24` (`1.28` with stacked diacritics such as `Ế`, `Ố`, `Ấ`, `Ứ`), and opaque `backdrop` boxes over sharp `diagonal_macro_glide` / `low_angle_pitch_reveal` screens trigger `MACRO_BACKDROP_OVER_SCREEN`.
-5. **Independent App Branding:** When the user asks to omit workspace branding (or advertises an independent app whose UI has its own palette), match backdrop and accent colors to the app UI rather than mixing workspace brand colors.
+2. **Choose the right track (2-Track Routing Rule):**
+   - **Track A (App screen recording `.mp4` / `.mov`, multi-screen 10-25s commercial):** Run `preflight` -> `inspect` -> `analyze-app <clip.mp4> --out app-map.png` -> read `guide storytelling-and-copy` -> scaffold via `compose --theme <recommendedTheme> --blueprint launch_multi_act --aspect 9:16 --out scene.v1.json` (or `feature_macro_dof`) -> pull colors from `recommendedPalette` -> `validate --critique` (fix ALL errors AND anti-monotony warnings) -> `contact-sheet` -> `render`.
+   - **Track B (Static screenshots `.png` / `.jpg` or fast 8s `--eco` promo):** Run `preflight` -> `templates --query "<topic>"` (inspect `assets/director/gallery.jpg` or preview `.jpg`) -> `story --template <id> --screen shot.png [--eco] --out scene.v1.json` -> adapt copy/CTA -> `validate --critique` -> `contact-sheet` -> `render`.
+3. **Never grep `dist/schema.d.ts`:** Run `npx vita-mockup-3d schema` (or `schema overlay` / `schema shot`) for the complete compact JSON field reference (`< 80` lines).
+4. **Never write ad-hoc `ffmpeg`/`PIL` frame-check scripts:** Use `npx vita-mockup-3d analyze-app <clip.mp4> --out app-map.png` to dissect app recordings, `probe --scene scene.v1.json --time 2.5 --out probe.png` (1 Full HD frame with `0.1-0.9` grid + `overlayId`/`screen` boxes in `< 1s`), `contact-sheet`, `analyze-ref <ref.mp4>`, `diff-scene`, and `compare <a.mp4> <b.mp4> --out cmp.png --diff-mask`.
+5. **Auto-Critique & Choreography Guard:** `npx vita-mockup-3d render` automatically runs `critiqueScene` first and aborts on `errorCount > 0` (`--skip-critique` to override). Always fix BOTH `error` issues AND anti-monotony `warning` issues (`MONOTONOUS_SHOT_LAYOUT`, `REPETITIVE_MOTION_PRESET`, `MISSING_VISUAL_VARIETY`, `TEXT_ON_EVERY_SHOT`, `REPETITIVE_OVERLAY_ANIMATION`) before final render. Uppercase multi-line Vietnamese headlines auto-default to `lineHeight >= 1.24` (`1.28` with stacked diacritics such as `Ế`, `Ố`, `Ấ`, `Ứ`), and opaque `backdrop` boxes over sharp `diagonal_macro_glide` / `low_angle_pitch_reveal` screens trigger `MACRO_BACKDROP_OVER_SCREEN`.
+6. **Independent App Branding:** When the user asks to omit workspace branding (or advertises an independent app whose UI has its own palette), match backdrop and accent colors to the app UI rather than mixing workspace brand colors.
 
 Caches default to `<cwd>/.cache/vita-mockup-3d` (override with `VITA_CACHE_DIR`) under a single shared LRU cap (`VITA_MAX_CACHE_DISK_BYTES`), keeping `node_modules/vita-mockup-3d` small. `@napi-rs/canvas` is declared as an optional peer dependency and loaded dynamically from `NODE_PATH` in Sandbox.
 

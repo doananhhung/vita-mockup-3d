@@ -1,0 +1,14 @@
+# vita-mockup-3d v2.6.0
+
+> CPU-only 3-step 3D device mockup video renderer (WASM SIMD + Canvas Vietnamese typography + 3-track FFmpeg audio).
+
+- **Track A (App video `.mp4`/`.mov` commercial):** `preflight` -> `inspect` -> `analyze-app clip.mp4 --out app-map.png` -> `guide storytelling-and-copy` -> `compose --theme <recommendedTheme> --blueprint launch_multi_act --aspect 9:16 --out scene.v1.json` -> `validate --critique` -> `contact-sheet` -> `render`.
+- **Track B (Static screenshots `.png`/`.jpg` or fast 8s `--eco` promo):** `preflight` -> `templates --query "notes"` -> `story --template notes --screen shot.png --eco --out scene.v1.json` -> `validate --critique` -> `contact-sheet` -> `render`.
+
+## References
+
+- [Unified 2-Track Skill](skills/vita-video-director/SKILL.md)
+- [15 AI Director storyboards](assets/director/gallery.jpg)
+- [Example scene](assets/director/notes.json)
+- [Storytelling & anti-monotony guide](assets/guides/storytelling-and-copy.md)
+- [Full CLI reference](AGENT_GUIDE.md)
