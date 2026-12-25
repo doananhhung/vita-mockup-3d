@@ -48,7 +48,7 @@ function screenCentre(id) {
   return [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2, max[2]];
 }
 
-const DEVICES = ["iphone-15-pro-max", "galaxy-s23-ultra-green", "android-bar", "iphone-18-pro-max"].map((id) => {
+const DEVICES = ["iphone-18-pro-max", "galaxy-s26-ultra"].map((id) => {
   const meta = JSON.parse(readFileSync(new URL(`${id}.meta.json`, modelsDir), "utf8"));
   return {
     screen: { widthMeters: meta.screens[0].widthMeters, heightMeters: meta.screens[0].heightMeters },

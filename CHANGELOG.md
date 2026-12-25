@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Breaking change
+- Scenes now support only `iphone-18-pro-max`, `galaxy-s26-ultra` and `iphone-duo`. Choose a supported device and check the framing before reusing a scene.
+
 ### Added
 - `shot.action` with the motion preset `focus_zoom`: name when and where something happens in the recording, and the camera frames a readable close-up of it, with the phone leaning left or right (`tilt`) and the action clear of the shot's titles.
 - Be Vietnam Pro ships with the package, and a warning names text that a font cannot draw.

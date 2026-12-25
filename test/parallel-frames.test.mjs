@@ -31,7 +31,7 @@ const scene = {
         phone("b", "iphone-duo", { blurKeyframes: [{ timeSec: 0, value: 12 }, { timeSec: 0.6, value: 0 }], foldKeyframes: [{ timeSec: 0, value: 1 }, { timeSec: 1, value: 0 }] }),
       ],
     },
-    { id: "alone", durationSec: 1, devices: [phone("c", "android-pixel-8")] },
+    { id: "alone", durationSec: 1, devices: [phone("c", "galaxy-s26-ultra")] },
     { id: "text", kind: "graphic", durationSec: 0.6 },
   ],
 };

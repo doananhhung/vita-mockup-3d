@@ -75,7 +75,7 @@ async function verifyGuidesAndRecipes() {
   });
   assert.ok(
     pitchBlackRim.issues.some((i) => i.code === "DARK_PHONE_ON_DARK_BG"),
-    "Pitch-black solid backdrop behind Black Titanium phone must trigger DARK_PHONE_ON_DARK_BG even with dramatic_rim",
+    "Pitch-black solid backdrop behind dark finish phone must trigger DARK_PHONE_ON_DARK_BG even with dramatic_rim",
   );
   return { topicCount: topics.length, recipeResults };
 }
@@ -139,11 +139,11 @@ async function verifyImageScrimContrastCases() {
   const imgScrimScene = {
     schemaVersion: "2.0",
     // A phone that stays clear of the title: the image does not exist, so text over the phone cannot be measured.
-    deviceId: "iphone-15-pro-max",
+    deviceId: "iphone-18-pro-max",
     resolution: { width: 720, height: 1280 },
     fps: 30,
     edgeScrims: [{ position: "top", colorRgb: [8, 10, 16], opacity: 0.7, heightRatio: 0.45 }],
-    shots: [{ id: "img-shot", durationSec: 2, framing: "center", background: { type: "image", path: "virtual.png", blur: 10, dim: 0.2, vignette: 0.1 } }],
+    shots: [{ id: "img-shot", durationSec: 2, framing: "center", viewport: { centerX: 0.5, centerY: 0.5, heightRatio: 0.4 }, background: { type: "image", path: "virtual.png", blur: 10, dim: 0.2, vignette: 0.1 } }],
     overlays: [
       { id: "dark-on-scrim", kind: "headline", slot: "top_safe", shotId: "img-shot", text: "Chữ tối", colorRgb: [10, 12, 18] },
       { id: "bottom-uncovered", kind: "subheadline", slot: "bottom_safe", shotId: "img-shot", text: "Không có scrim đáy" },
@@ -157,14 +157,14 @@ async function verifyImageScrimContrastCases() {
 
   const fullScrimScene = {
     schemaVersion: "2.0",
-    deviceId: "iphone-15-pro-max",
+    deviceId: "iphone-18-pro-max",
     resolution: { width: 1080, height: 1920 },
     fps: 30,
     edgeScrims: [
       { position: "top", colorRgb: [8, 10, 16], opacity: 0.6, heightRatio: 0.45 },
       { position: "bottom", colorRgb: [8, 10, 16], opacity: 0.6, heightRatio: 0.5 },
     ],
-    shots: [{ id: "img-ok", durationSec: 2, framing: "center", background: { type: "image", path: "virtual.png", blur: 16, dim: 0.4, vignette: 0.25 } }],
+    shots: [{ id: "img-ok", durationSec: 2, framing: "center", viewport: { centerX: 0.5, centerY: 0.5, heightRatio: 0.4 }, background: { type: "image", path: "virtual.png", blur: 16, dim: 0.4, vignette: 0.25 } }],
     overlays: [
       { id: "top-ok", kind: "headline", slot: "top_safe", shotId: "img-ok", text: "Chữ trắng rõ", colorRgb: [248, 250, 252] },
       { id: "bot-ok", kind: "subheadline", slot: "bottom_safe", shotId: "img-ok", text: "Phụ đề rõ", colorRgb: [248, 250, 252] },

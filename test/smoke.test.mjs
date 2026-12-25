@@ -115,7 +115,7 @@ async function main() {
   await mkdir(OUT_DIR, { recursive: true });
 
   // 1. Preflight check
-  const pf = await preflight("iphone-15-pro-max");
+  const pf = await preflight("iphone-18-pro-max");
   console.log("=== 1. PREFLIGHT ===");
   console.log(JSON.stringify(pf, null, 2));
   assert.equal(pf.ok, true, `Preflight failed: ${pf.errors.join("; ")}`);
@@ -146,7 +146,7 @@ async function main() {
 
   const baseScene = {
     schemaVersion: "1.0",
-    deviceId: "iphone-15-pro-max",
+    deviceId: "iphone-18-pro-max",
     materialMode: "realistic",
     resolution: { width: 1080, height: 1920 },
     fps: 30,

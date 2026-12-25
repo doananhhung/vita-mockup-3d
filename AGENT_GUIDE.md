@@ -200,7 +200,7 @@ Only to keep old scenes working. New ads use version 2.0.
 ```json
 {
   "schemaVersion": "1.0",
-  "deviceId": "iphone-15-pro-max",
+  "deviceId": "iphone-18-pro-max",
   "materialMode": "realistic",
   "resolution": { "width": 1080, "height": 1920 },
   "fps": 30,

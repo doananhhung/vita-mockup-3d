@@ -181,32 +181,19 @@ const video = await renderVideo({ scene, outputPath: "./out/final.mp4" });
 
 - Default device is `iphone-18-pro-max`. All models use their own built-in finish.
 
-### Android mockups
-
-Set `deviceId` in the scene to one of these original, unofficial models.
-
-| ID | Finish and camera design | Suggested input |
-| --- | --- | --- |
-| `android-pixel-8` | Rose, dual camera bar | 1080 × 2400 |
-| `android-bar` | Sage, triple camera bar | 1080 × 2340 |
-| `android-ultra` | Graphite, individual lens rings | 1440 × 3056 |
-| `android-orbit` | Cobalt, circular camera island | 1440 × 3140 |
-
-Use `node scripts/generate-android.mjs` to regenerate the four GLBs and metadata. Dimensions and details are approximate. For close-ups set `VITA_MAX_SCREEN_WIDTH=1440` or pass `runtime: { maxScreenWidth: 1440 }` to renderVideo or renderPreview. The default is 720. Higher values cost memory and CPU. Contact sheets keep their own draft resolution.
+For close-ups set `VITA_MAX_SCREEN_WIDTH=1440` or pass `runtime: { maxScreenWidth: 1440 }` to renderVideo or renderPreview. The default is 720. Higher values cost memory and CPU. Contact sheets keep their own draft resolution.
 
 In version 1.0 scenes, identical poses share one Pass 1 body render within a video. The screen still updates on every frame. `pass1ReusedFrames` counts duplicates separately from cache hits.
 
-- Linux ARM64 2-vCPU benchmark report: [docs/benchmark-arm64.md](./docs/benchmark-arm64.md).
+- Historical Linux ARM64 benchmark (retired device): [docs/benchmark-arm64.md](./docs/benchmark-arm64.md).
 - AI Agent operational playbook: [AGENT_GUIDE.md](./AGENT_GUIDE.md).
 - Package code (`src/`, `bindings/`, `core/`): MIT License ([LICENSE](./LICENSE)).
-- Bundled 3D device model (`assets/models/iphone-15-pro-max.glb`): CC BY 4.0 ([CREDITS.md](./CREDITS.md)).
 
-### Additional Sketchfab devices
+### Bundled devices
 
 | Scene deviceId | Model | Suggested input |
 | --- | --- | --- |
 | galaxy-s26-ultra | Samsung Galaxy S26 Ultra | 1440 × 3120 |
-| galaxy-s23-ultra-green | Samsung Galaxy S23 Ultra Green | 1440 × 3088 |
 | iphone-18-pro-max | iPhone 18 Pro Max by Ranguel | 1320 × 2868 |
 | iphone-duo | iPhone Duo foldable concept by Ranguel | inner 2048 × 1442, outer 1080 × 1610 |
 

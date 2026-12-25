@@ -8,9 +8,11 @@ const cache = new Pass1Cache(dir, 32 * 1024 ** 2, 32 * 1024 ** 2);
 assert.equal(resolveRuntimeConfig({ maxScreenWidth: 1441 }).maxScreenWidth, 1440);
 assert.throws(() => resolveRuntimeConfig({ maxScreenWidth: 0 }), RangeError);
 
-for (const device of (await listDevices()).filter(d => d.deviceId.startsWith("android-"))) {
-  const { deviceId } = device;
-  assert.equal((await stat('assets/models/' + deviceId + '.glb')).size, device.glbSizeBytes);
+const samsung = (await listDevices()).find(d => d.deviceId === "galaxy-s26-ultra");
+assert.ok(samsung);
+{
+  const { deviceId } = samsung;
+  assert.equal((await stat('assets/models/' + deviceId + '.glb')).size, samsung.glbSizeBytes);
   // Adjacent and non-adjacent duplicates, including a return to frame zero.
   const keyframes = [0, 0, 40, 0].map((yaw, i) => ({
     timeSec: i / 4, deviceRotationDeg: [0, yaw, 0],

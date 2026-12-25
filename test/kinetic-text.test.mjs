@@ -147,7 +147,7 @@ function verifyXfadeEasingAndAudioPure() {
   }
   const midPose = computeFramePose(
     {
-      schemaVersion: "1.0", deviceId: "iphone-15-pro-max", materialMode: "realistic",
+      schemaVersion: "1.0", deviceId: "iphone-18-pro-max", materialMode: "realistic",
       resolution: { width: 360, height: 640 }, fps: 30, durationSec: 1,
       motion: { archetype: "hero_reveal", easing: "ease_out_back", yawStartDeg: 0, yawEndDeg: 20, pitchDeg: 0, rollDeg: 0, floatAmplitude: 0, cameraDistance: 0.42, cameraFovDeg: 34 },
       lighting: { envPreset: "studio", envIntensity: 1, envRotationDeg: 0, exposure: 1, toneMapping: "aces" },

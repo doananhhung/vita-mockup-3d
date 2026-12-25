@@ -1,3 +1,5 @@
+> Historical results from a retired device. Run a new benchmark before comparing the current models.
+
 # ARM64 Sandbox Benchmark Report (`vita-mockup-3d`)
 
 Controlled comparative benchmark executed on the live Vita Dream Agent Sandbox (**Linux ARM64, 2 vCPU, 8 GiB RAM, 1 GB disk budget, no GPU**) comparing `vita-mockup-3d@1.0.0` (Rust WASM SIMD `1a`) against Headless Chromium + Three.js SwiftShader and Remotion + Three.js SwiftShader on the same GS-1 scenario.

@@ -97,9 +97,7 @@ async function main() {
   assert.equal(pf.ok, true, `Preflight failed: ${pf.errors.join("; ")}`);
   assert.deepEqual(pf.availableModels, devices.map(d => d.deviceId));
   assert.ok(envPresets.includes("studio") && envPresets.includes("studio_bright"));
-  for (const id of [DEFAULT_DEVICE_ID, "android-ultra", "android-orbit", "android-bar", "android-pixel-8", "galaxy-s26-ultra", "galaxy-s23-ultra-green", "iphone-18-pro-max", "iphone-15-pro-max", "iphone-duo"]) {
-    assert.ok(pf.availableModels.includes(id), id);
-  }
+  assert.deepEqual([...pf.availableModels].sort(), ["galaxy-s26-ultra", "iphone-18-pro-max", "iphone-duo"]);
 
   // 2. Synthesize Clip A & Clip B
   const clipA = path.join(OUT_DIR, "clip-a.mp4");
@@ -187,7 +185,7 @@ async function main() {
   assert.equal(infoA.hasAudio, true);
   assert.equal(infoBRam.hasAudio, true);
 
-  // 4. GS-2 (1:1): Floor ShadowCatcher on Black Titanium (studio_bright light bg + studio dark bg)
+  // 4. GS-2 (1:1): Floor ShadowCatcher on dark finish (studio_bright light bg + studio dark bg)
   const gs2Base = {
     schemaVersion: "1.0",
     deviceId: DEFAULT_DEVICE_ID,

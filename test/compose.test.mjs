@@ -45,7 +45,7 @@ function worstBlock(a, b) {
 test("turning away and back shows what changed meanwhile, on a phone that moves and rests", { timeout: 120000 }, async () => {
   const yaw = [0, 0, 0, 180, 180, 180, 180, 0, 0, 0, 0, 0];
   const scene = {
-    deviceId: "iphone-15-pro-max",
+    deviceId: "iphone-18-pro-max",
     fps: FRAMES,
     durationSec: 1,
     resolution: { width: WIDTH, height: HEIGHT },
@@ -64,7 +64,7 @@ test("turning away and back shows what changed meanwhile, on a phone that moves 
   });
   // The hidden frames must really be hidden, or this would test nothing.
   assert.ok(result.pass2ReusedFrames > 0, "no finished frame was repeated");
-  assert.equal(result.screenRowsUploaded, 1294, "rows uploaded");
+  assert.equal(result.screenRowsUploaded, 1298, "rows uploaded");
 
   const video = decodeFrames(file("away.mp4"), WIDTH, HEIGHT);
   for (const i of [0, 4, 7, 9, 11]) {

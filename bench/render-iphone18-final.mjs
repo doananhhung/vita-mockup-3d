@@ -8,10 +8,10 @@ import { inspectMedia, renderVideo } from "../dist/index.js";
 
 const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const OUT_DIR = path.join(__dirname, "..", ".cache", "iphone-15-pro-max-v2");
+const OUT_DIR = path.join(__dirname, "..", ".cache", "iphone-18-pro-max-v2");
 const INPUT_CLIP = process.argv[2] ?? process.env.VITA_TEST_CLIP;
 if (!INPUT_CLIP) {
-  throw new Error("Usage: node bench/render-iphone15-final.mjs <path-to-screen-clip.mp4>");
+  throw new Error("Usage: node bench/render-iphone18-final.mjs <path-to-screen-clip.mp4>");
 }
 
 async function extractFrame(mp4Path, timeSec, pngPath) {
@@ -34,10 +34,10 @@ async function main() {
   const cacheDir = path.join(OUT_DIR, "cache");
   await rm(cacheDir, { recursive: true, force: true });
 
-  const outMp4 = path.join(OUT_DIR, "iphone-15-pro-max-12s.mp4");
+  const outMp4 = path.join(OUT_DIR, "iphone-18-pro-max-12s.mp4");
   const scene = {
     schemaVersion: "1.0",
-    deviceId: "iphone-15-pro-max",
+    deviceId: "iphone-18-pro-max",
     materialMode: "realistic",
     resolution: { width: 1080, height: 1920 },
     fps: 30,

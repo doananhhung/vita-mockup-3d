@@ -75,7 +75,7 @@ async function predicted(input) {
   return [px(x), py(y), px(x + w), py(y + h)];
 }
 
-for (const deviceId of ["iphone-15-pro-max", "android-pixel-8"]) {
+for (const deviceId of ["iphone-18-pro-max", "galaxy-s26-ultra"]) {
   for (const [width, height] of [[360, 640], [640, 360]]) {
     test(`the rendered action is where the solver says: ${deviceId} ${width}x${height}`, { timeout: 120000 }, async () => {
       const input = scene(deviceId, width, height);
@@ -92,7 +92,7 @@ for (const deviceId of ["iphone-15-pro-max", "android-pixel-8"]) {
 
 for (const tilt of ["left", "right"]) {
   test(`a close-up leaning ${tilt} still shows the action where the solver says`, { timeout: 120000 }, async () => {
-    const input = scene("iphone-15-pro-max", 360, 640);
+    const input = scene("iphone-18-pro-max", 360, 640);
     input.shots[0].action.tilt = tilt;
     const { timeline } = await applyActions(normalizeScene(input));
     const [{ actionTarget: target, motion }] = timeline.shots[0].devices;
@@ -108,7 +108,7 @@ for (const tilt of ["left", "right"]) {
 
 test("a close-up keeps its action clear of a title placed by anchor", { timeout: 120000 }, async () => {
   for (const yRatio of [0.2, 0.75]) {
-    const input = { ...scene("iphone-15-pro-max", 1080, 1920), overlays: [{
+    const input = { ...scene("iphone-18-pro-max", 1080, 1920), overlays: [{
       id: "title", kind: "headline", shotId: "act", text: "Two lines\nof text", fontSizePx: 92,
       anchor: { xRatio: 0.5, yRatio }, backdrop: { colorRgb: [0, 0, 0], opacity: 0.9, paddingPx: 36 },
     }] };
@@ -121,7 +121,7 @@ test("a close-up keeps its action clear of a title placed by anchor", { timeout:
 test("an action works on a still image, and on the scene's own screenClip", { timeout: 120000 }, async () => {
   const picture = file("still.jpg");
   ffmpeg(["-i", recording, "-frames:v", "1", picture]);
-  const base = scene("iphone-15-pro-max", 360, 640);
+  const base = scene("iphone-18-pro-max", 360, 640);
   const [{ screenSegment, ...shot }] = base.shots;
   for (const [name, input] of [
     ["still", { ...base, shots: [{ ...shot, screenSegment: { path: picture } }] }],
@@ -136,7 +136,7 @@ test("an action works on a still image, and on the scene's own screenClip", { ti
 
 test("the camera is still from 0.25 s before the action to its end", { timeout: 120000 }, async () => {
   const outputPath = file("held.mp4");
-  await renderVideo({ scene: scene("iphone-15-pro-max", 360, 640), outputPath, cacheDir: file("cache") });
+  await renderVideo({ scene: scene("iphone-18-pro-max", 360, 640), outputPath, cacheDir: file("cache") });
   const frames = boxes(outputPath, 360, 640);
   // The action runs from 2 s to 3 s; at 10 frames a second the camera has arrived by frame 17.
   const held = frames.slice(17, 31);
