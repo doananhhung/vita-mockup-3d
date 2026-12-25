@@ -19,6 +19,7 @@
 - Text contrast is measured against the rendered picture behind the text.
 - Gradient and orb backgrounds are dithered, which removes visible rings.
 - Source files are grouped into `src/scene`, `src/media`, `src/render` and `src/director`; benchmark files are in `bench/` and reports in `docs/`. The public API is unchanged.
+- Blurred phones and moving backgrounds are drawn up to four times faster, with the same pixels.
 
 ### Fixed
 - A scene with a huge list of invalid items could use up the memory (zod GHSA-mrhx-c7xc-m3w5). zod is now version 4, and `motion.keyframes` holds at most 3600 entries.

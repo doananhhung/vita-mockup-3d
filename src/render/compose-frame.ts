@@ -3,7 +3,7 @@ import type { CachedPass1Frame, Pass1Cache } from "./cache.js";
 import type { DeviceScreens } from "../media/screen.js";
 import type { ResolvedDeviceLayer, ResolvedShot } from "../scene/schema.js";
 import { computeReferenceScale } from "../scene/presets.js";
-import { applyOpticalBlurRgba, blendRgbaWithOpacityOverRgb24, evaluateScalarKeyframes, renderBackgroundFrameRgb24 } from "./blur.js";
+import { applyOpticalBlurRgba, blendRgbaWithOpacityOverRgb24, blurredArea, createBackgroundPainter, evaluateScalarKeyframes, type LayerArea } from "./blur.js";
 
 /** The part of the WebAssembly module that Pass 2 needs. */
 export interface Pass2Bindings {
@@ -102,6 +102,12 @@ export function shotOrbsHaveDrift(shot: ResolvedShot): boolean {
   return shot.backgroundOrbs.some((o) => Math.abs(o.driftX) > 1e-5 || Math.abs(o.driftY) > 1e-5);
 }
 
+/** The pixels that Pass 1 drew: the phone and its shadow. */
+function phoneArea(frame: CachedPass1Frame): LayerArea {
+  const { bboxX, bboxY, bboxW, bboxH } = JSON.parse(frame.metaJson) as Record<"bboxX" | "bboxY" | "bboxW" | "bboxH", number>;
+  return { x: bboxX, y: bboxY, w: bboxW, h: bboxH };
+}
+
 /** What stays the same for every frame of a shot. Plain data, so it can be sent to a worker. */
 export interface ShotFrameSetup {
   shot: ResolvedShot;
@@ -117,8 +123,11 @@ export interface ShotFrameSetup {
 /** Draws the frames of one shot, in any order. */
 export function createShotFrameComposer(wasm: Pass2Bindings, cache: Pass1Cache, setup: ShotFrameSetup) {
   const { shot, fps, width, height, bgRgb } = setup;
-  const background = (localFrame: number) =>
-    renderBackgroundFrameRgb24(shot.background, width, height, shot.backgroundOrbs, localFrame / fps, bgRgb);
+  let paint: ((timeSec: number) => Uint8Array) | undefined;
+  const background = (localFrame: number) => {
+    paint ??= createBackgroundPainter(shot.background, width, height, shot.backgroundOrbs, bgRgb);
+    return paint(localFrame / fps);
+  };
   let still: Uint8Array | undefined;
   /** A background without motion is drawn once. */
   const backgroundCopy = (localFrame: number) => {
@@ -144,10 +153,15 @@ export function createShotFrameComposer(wasm: Pass2Bindings, cache: Pass1Cache, 
     for (const [index, device] of shot.devices.entries()) {
       const opacity = computeEffectiveDeviceOpacity(device, localFrame, fps);
       if (opacity <= 1e-4) continue;
-      let rgba = compositePass2(wasm, await pass1(index), screens[index] ?? {}, undefined, setup.devices[index]!.pass2ParamsJson);
+      const frame = await pass1(index);
+      let rgba = compositePass2(wasm, frame, screens[index] ?? {}, undefined, setup.devices[index]!.pass2ParamsJson);
+      let area = phoneArea(frame);
       const blurPx = computeEffectiveDeviceBlurPx(device, localFrame, fps, width, height);
-      if (blurPx > 0.4) rgba = applyOpticalBlurRgba(rgba, width, height, blurPx);
-      blendRgbaWithOpacityOverRgb24(frameRgb, rgba, opacity);
+      if (blurPx > 0.4) {
+        rgba = applyOpticalBlurRgba(rgba, width, height, blurPx, area);
+        area = blurredArea(area, blurPx, width, height);
+      }
+      blendRgbaWithOpacityOverRgb24(frameRgb, rgba, opacity, width, area);
     }
     return { frameRgb, readMs };
   };
