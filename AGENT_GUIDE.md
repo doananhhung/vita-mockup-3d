@@ -117,7 +117,17 @@ A whole phone in a vertical video leaves the text on its screen too small to rea
 - The close-up fills the frame, so give titles on that shot a `backdrop` (opacity 0.35 or more), and look at the frame with `probe`: the card must lie on an empty part of the app or below the phone, never on a row, number or button. `TEXT_COVERS_APP` names a free place for it.
 - Heed `ACTION_TEXT_TOO_SMALL` and `RECORDING_TOO_SMALL` warnings from `critique` and `render`.
 
-### What the video must show: `recordings`
+### What the video must show: `purpose` and `recordings`
+
+Say what the video is for. It decides what the video owes the viewer:
+
+| `purpose` | Must be in `recordings` |
+| :--- | :--- |
+| `feature_demo` | a result |
+| `tutorial` | an action and a result |
+| `brand`, `device`, `mood` | nothing; moments you list are still checked |
+
+Without a `purpose`, a scene with `recordings` counts as `feature_demo`, and one that only plays a recording is refused with `PURPOSE_NOT_STATED`. Choose the purpose the creator asked for. **Never pick another one to get past a check.**
 
 Times and places taken from a recording are right for that file only. Name them once, and every `critique` and `render` checks them:
 
@@ -139,6 +149,7 @@ Times and places taken from a recording are right for that file only. Name them 
   npx vita-mockup-3d moments scene.v1.json --out moments.png
   npx vita-mockup-3d moments scene.v1.json --confirm --save scene.v2.json
   ```
+- `MOMENT_LOOKS_WRONG` is a warning: nothing happens at the time and place you gave, or the recording goes on to a screen you do not name. Look at that part again.
 - `RECORDING_CHANGED` means that the file was replaced since. **Never confirm again without looking.**
 - `MOMENT_NOT_SHOWN` says how long the shot must be. If the length of the video is fixed, take the time from another shot.
 
@@ -146,7 +157,7 @@ Times and places taken from a recording are right for that file only. Name them 
 ```bash
 npx vita-mockup-3d swap-recording scene.v2.json --from old.mp4 --to new.mp4 --save scene.v3.json --out swap.png
 ```
-Show the creator what `openPoints` lists, such as a result the new recording does not contain, or a card that was cut from the old one. `imagesToCheck` names other pictures: a logo may stay, a picture of the old app may not. Look at `swap.png`, then confirm as above.
+Show the creator what `openPoints` lists, such as a result the new recording does not contain, or a card that was cut from the old one. `imagesToCheck` names other pictures: a logo may stay, a picture of the old app may not. Look at `swap.png`, then confirm as above. A moment that was not found carries a `check` note, and confirming is refused until you have set its time and `rect` and removed the note.
 
 ### Keep what was approved: `approve`
 
@@ -156,7 +167,24 @@ npx vita-mockup-3d approve scene.v2.json --save approved.json
 npx vita-mockup-3d diff-scene approved.json scene.v3.json --allow background,light
 npx vita-mockup-3d render --scene scene.v3.json --out v3.mp4 --approved approved.json --allow background,light
 ```
-The parts are `copy`, `text_style`, `device`, `camera`, `timing`, `recording`, `background`, `light`, `sound`, `format` and `other`. A file with new content under its old name counts as a change. Undo what `notAllowed` lists, or ask the creator; do not add a part to `--allow` by yourself.
+The parts are `copy`, `text_style`, `shots`, `device`, `camera`, `timing`, `recording`, `requirements`, `background`, `light`, `sound`, `format` and `other`. `copy@endcard-cta` allows a part only in the shot, phone, text or moment with that id; prefer this for one button or one title. A file with new content under its old name counts as a change. Undo what `notAllowed` lists, or ask the creator; do not add a part to `--allow` by yourself.
+
+`approve --keep-files <folder>` also keeps a copy of every clip, picture and font. Then the approved version can be brought back, even when the files were replaced since:
+```bash
+npx vita-mockup-3d approve scene.v2.json --save approved.json --keep-files approved-files
+npx vita-mockup-3d restore approved.json --save restored.json --files approved-files
+```
+
+### Other frame shapes from an approved ad: `reformat`
+
+```bash
+npx vita-mockup-3d reformat scene.v2.json --aspect 16:9 --save scene.16x9.json
+```
+It tries several layouts for each shot and keeps the one that `critique` has the least against. Copy, recording, order and times stay. Look at a contact sheet of the result before you render it.
+
+### Is the video finished? `acceptance`
+
+`render` prints `acceptance.status`. Only `verified` means that every check ran and passed. `unverified`: the scene does not say what it is for. `bypassed`: `--skip-critique` was used. `draft`: a preview. Tell the creator the status and its `reasons`; do not call a `bypassed` or `draft` video finished.
 
 ### Shadow while the phone flies in
 

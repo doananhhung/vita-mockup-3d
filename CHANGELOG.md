@@ -1,11 +1,22 @@
 # Changelog
 
-## Unreleased
+## 3.0.0-contrib.1 - 2026-12-26
 
-### Breaking change
+A contribution build. It does not continue 2.4 to 2.6 of the main branch.
+
+### Breaking changes
+- A scene that plays a recording has to say its `purpose` or list the recording before a final render. A `feature_demo`, which is also what a listed recording without a purpose counts as, and a `tutorial` have to list a result. To move a scene over, add `"purpose"` (see "What the video must show" in AGENT_GUIDE.md). `schemaVersion` stays `"2.0"`; drafts and previews need no change.
+- `APPROVAL_PARTS` has two more parts, `shots` and `requirements`. Approvals of 2.3.1 can still be read; those changes were `other`, `timing` or `recording` there, so an old `--allow` list may now refuse.
 - Scenes now support only `iphone-18-pro-max`, `galaxy-s26-ultra` and `iphone-duo`. Choose a supported device and check the framing before reusing a scene.
 
 ### Added
+- `renderFinal`, and `acceptance` in the output of `render`: `verified`, `unverified`, `bypassed` or `draft`, with the reasons, the hash of the video and the build that made it.
+- `restore`, and `approve --keep-files`: brings back an approved version with the files it was approved with.
+- `reformat`: the same ad in another frame shape, with several layouts tried for each shot.
+- `--allow copy@endcard-cta` lets a part change only in the shot, phone, text or moment with that id.
+- `signal` in `renderVideo` and `renderFinal`, and Ctrl+C in `render`, stop workers and FFmpeg and leave no half-written file.
+- `critique` warns with `MOMENT_LOOKS_WRONG` when nothing happens in the recording at the time and place of a moment.
+- `getBuildInfo` returns the version and a fingerprint of the code and assets.
 - `recordings`: a scene names the action and the result its video must show. `critique` and `render` measure whether both are long enough in the picture, and a final render needs a recording that was confirmed with `moments --confirm` and has not changed since.
 - `swap-recording` finds the same moments in another recording, moves shots and close-ups to them, and reports a moment that is missing or at another place. Camera, texts and cuts stay. Cards made with `cutout` remember where they were cut, so one that still shows the old recording is reported.
 - `analyze-app` lists every change in a recording with its time and place, and the colours of the app. The colour ranking follows `analyze-app` of 2.5.0 by Hùng Đoàn (466d55f).
@@ -39,6 +50,10 @@
 - Blurred phones and moving backgrounds are drawn up to four times faster, with the same pixels.
 
 ### Fixed
+- An approval let any change through under an overlay or shot whose id was the name of a field, such as `background`, and did not see that overlays had changed places.
+- Two short showings of a result, or the frames of a cross-fade, counted as one long one. A result now has to be on for its time without a break.
+- A result or action drawn too small or too much from the side to make out counted as seen.
+- `swap-recording` could place an action on another button that lights up at the same time, and a moment it had not found could be confirmed.
 - `moments` and `render` counted an action as seen while the phone showed its back, and did not see that the back of a phone in front hides one. An action now has to be seen once, also when it plays again out of view.
 - A lamp near a bright metal back no longer burns a white spot into it.
 - Mixed sound (music, voice, effects, clips of several phones or shots) could clip after AAC, also with `normalizeLoudness`, above all with FFmpeg 5.1. A last limiter now sees the peaks between samples and leaves room for AAC.

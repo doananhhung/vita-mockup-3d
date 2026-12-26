@@ -16,7 +16,10 @@ concurrency:
 jobs:
   linux-arm64:
     runs-on: ubuntu-24.04-arm
-    container: node:24-trixie
+    container:
+      image: node:24-trixie
+      # Only to mount the small disk below.
+      options: --cap-add SYS_ADMIN --security-opt apparmor=unconfined
     timeout-minutes: 40
     defaults:
       run:
@@ -49,5 +52,13 @@ jobs:
 
       - run: npm ci
       - run: npm run build
+      # A folder that is really full, for the test of what a render leaves behind then.
+      - name: Make a small disk
+        run: |
+          if mkdir -p /mnt/small && mount -t tmpfs -o size=6m tmpfs /mnt/small; then
+            echo "VITA_SMALL_DISK=/mnt/small" >> "$GITHUB_ENV"
+          else
+            echo "::warning::No small disk here; the test of a full disk is skipped."
+          fi
       - run: npm test
       - run: npm run test:rust

@@ -84,7 +84,9 @@ npx vita-mockup-3d diff-scene ./scene.v1.json ./scene.v2.json
 npx vita-mockup-3d analyze-app ./recording.mp4 --out ./events.png
 npx vita-mockup-3d moments ./scene.v1.json --out ./moments.png
 npx vita-mockup-3d swap-recording ./scene.v2.json --from ./old.mp4 --to ./new.mp4 --save ./scene.v3.json --out ./swap.png
-npx vita-mockup-3d approve ./scene.v2.json --save ./approved.json
+npx vita-mockup-3d approve ./scene.v2.json --save ./approved.json --keep-files ./approved-files
+npx vita-mockup-3d restore ./approved.json --save ./restored.json --files ./approved-files
+npx vita-mockup-3d reformat ./scene.v2.json --aspect 16:9 --save ./scene.16x9.json
 npx vita-mockup-3d compare ./v1.mp4 ./v2.mp4 --out ./compare.png --diff-mask
 npx vita-mockup-3d compose --theme midnight_dark --blueprint kinetic_launch --aspect 9:16 --out ./scene.v1.json
 
@@ -147,7 +149,7 @@ import {
   preflight,
   readGuideTopic,
   renderContactSheet,
-  renderVideo,
+  renderFinal,
 } from "vita-mockup-3d";
 
 const check = await preflight();
@@ -161,8 +163,12 @@ const report = await critiqueScene({ scene, safeZone: "tiktok" });
 if (!report.ok) console.log(report.issues);
 
 await renderContactSheet({ scene, outputPath: "./out/sheet.png", safeZone: "tiktok" });
-const video = await renderVideo({ scene, outputPath: "./out/final.mp4" });
+const video = await renderFinal({ scene, outputPath: "./out/final.mp4", signal: AbortSignal.timeout(600_000) });
+if (!video.ok) console.log(video.blockedBy); // "critique" or "approval"
+else console.log(video.acceptance.status); // "verified", "unverified", "bypassed" or "draft"
 ```
+
+`renderFinal` compares with an approval, runs the critique, renders, and says whether the result may be called finished. `renderVideo` only renders. Both take a `signal`; stopping one ends its workers and FFmpeg processes and leaves no output file. Ctrl+C does the same for `render`.
 
 ## Runtime Configuration (`VITA_*` Env Vars)
 
