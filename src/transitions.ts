@@ -307,8 +307,12 @@ function traceNormalizedSvgPath(
     if (tok.kind === "cmd") {
       cmd = tok.value;
       idx += 1;
-    } else if (lastCmd !== "") {
+    } else if (lastCmd !== "" && lastCmd !== "Z" && lastCmd !== "z") {
       cmd = lastCmd === "M" ? "L" : lastCmd === "m" ? "l" : lastCmd;
+    } else if (lastCmd === "Z" || lastCmd === "z") {
+      throw new Error(
+        `Invalid custom transition svgPath: unexpected numeric argument after "${lastCmd}".`,
+      );
     } else {
       throw new Error("Invalid custom transition svgPath: path must start with a command.");
     }

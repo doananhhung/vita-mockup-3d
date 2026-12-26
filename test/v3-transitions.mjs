@@ -577,6 +577,30 @@ function testTransitions() {
       }),
     /empty/,
   );
+  assert.throws(
+    () =>
+      renderCustomTransitionFrame({
+        fromRgb24: fromSolid,
+        toRgb24: toSolid,
+        width,
+        height,
+        progress: 0.5,
+        config: { type: "shape_portal", svgPath: "M 0 0 L 1 0 Z 0.5 0.5" },
+      }),
+    /unexpected numeric argument after "Z"/,
+  );
+  assert.throws(
+    () =>
+      renderCustomTransitionFrame({
+        fromRgb24: fromSolid,
+        toRgb24: toSolid,
+        width,
+        height,
+        progress: 0.5,
+        config: { type: "shape_portal", svgPath: "M 0 0 L 1 0 z 0.5 0.5" },
+      }),
+    /unexpected numeric argument after "z"/,
+  );
 
   console.log(
     "[PASS] Custom transitions: all 5 types + 4 portal shapes + custom SVG path + badge/icon + error validation verified",
