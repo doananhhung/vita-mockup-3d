@@ -116,8 +116,13 @@ export interface ShotFrameSetup {
   height: number;
   /** Phones are drawn one by one over the background, with their own blur and opacity. */
   layered: boolean;
-  devices: Array<{ step1Key: string; pass2ParamsJson: string }>;
+  /** `bodyFrames`: for each frame of the shot, the frame under which Pass 1 stored that pose. */
+  devices: Array<{ step1Key: string; bodyFrames: number[]; pass2ParamsJson: string }>;
   bgRgb?: Uint8Array;
+}
+
+function samePicture(a: DeviceScreens["main"], b: DeviceScreens["main"]): boolean {
+  return a === b || (a !== undefined && b !== undefined && a.width === b.width && a.height === b.height && Buffer.compare(a.buffer, b.buffer) === 0);
 }
 
 /** Draws the frames of one shot, in any order. */
@@ -135,13 +140,34 @@ export function createShotFrameComposer(wasm: Pass2Bindings, cache: Pass1Cache, 
     still ??= background(0);
     return Uint8Array.from(still);
   };
+  /** All but the screens that decides what a frame looks like. */
+  const lookOf = (localFrame: number): string =>
+    JSON.stringify([
+      shotOrbsHaveDrift(shot) ? localFrame : 0,
+      ...shot.devices.map((device, index) => [setup.devices[index]!.bodyFrames[localFrame], computeEffectiveDeviceOpacity(device, localFrame, fps), computeEffectiveDeviceBlurPx(device, localFrame, fps, width, height)]),
+    ]);
+  let last: { look: string; screens: readonly DeviceScreens[]; frameRgb: Uint8Array } | undefined;
+  /** A frame like the one before is copied. The caller may give the copy away. */
   return async (localFrame: number, screens: readonly DeviceScreens[]): Promise<{ frameRgb: Uint8Array; readMs: number }> => {
+    const look = lookOf(localFrame);
+    const before = last;
+    if (before?.look === look && before.screens.every((shown, index) => samePicture(shown.main, screens[index]?.main) && samePicture(shown.cover, screens[index]?.cover))) {
+      return { frameRgb: Uint8Array.from(before.frameRgb), readMs: 0 };
+    }
+    const drawn = await draw(localFrame, screens);
+    // Only a phone that stands still can repeat a frame; for the others the copy would be wasted.
+    last = localFrame > 0 && look === lookOf(localFrame - 1) ? { look, screens, frameRgb: Uint8Array.from(drawn.frameRgb) } : undefined;
+    return drawn;
+  };
+
+  async function draw(localFrame: number, screens: readonly DeviceScreens[]): Promise<{ frameRgb: Uint8Array; readMs: number }> {
     let readMs = 0;
     const pass1 = async (index: number): Promise<CachedPass1Frame> => {
       const start = performance.now();
       const key = setup.devices[index]!.step1Key;
-      const loaded = await cache.get(key, localFrame);
-      if (!loaded) throw new Error(`Missing Step 1 cache entry for key=${key} frame=${localFrame}`);
+      const bodyFrame = setup.devices[index]!.bodyFrames[localFrame]!;
+      const loaded = await cache.get(key, bodyFrame);
+      if (!loaded) throw new Error(`Missing Step 1 cache entry for key=${key} frame=${bodyFrame}`);
       readMs += performance.now() - start;
       return loaded.frame;
     };
@@ -164,5 +190,5 @@ export function createShotFrameComposer(wasm: Pass2Bindings, cache: Pass1Cache, 
       blendRgbaWithOpacityOverRgb24(frameRgb, rgba, opacity, width, area);
     }
     return { frameRgb, readMs };
-  };
+  }
 }

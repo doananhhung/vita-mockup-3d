@@ -1928,6 +1928,25 @@ async function renderMissingStep1Inline(
   return rendered;
 }
 
+/**
+ * Each frame of a phone's pose, and the first frame with the same pose. Pass 1 depends on nothing else, so a
+ * phone that stands still is drawn once. The idea is from the held poses of AI Director (22dfc65).
+ */
+function bodyFramesOf(shot: ResolvedShot, device: ResolvedDeviceLayer, fps: number, aspect: number, meta: DeviceMeta): { poses: Map<number, string>; bodyFrames: number[] } {
+  const screenDim = meta.screens[0] ? { widthMeters: meta.screens[0].widthMeters, heightMeters: meta.screens[0].heightMeters } : undefined;
+  const firstByPose = new Map<string, number>();
+  const poses = new Map<number, string>();
+  const bodyFrames = Array.from({ length: shot.frameCount }, (_, frame) => {
+    const pose = JSON.stringify(computeDeviceFramePose(device, shot.frameCount, frame, fps, aspect, meta.dimensionsMeters.height, screenDim));
+    const first = firstByPose.get(pose);
+    if (first !== undefined) return first;
+    firstByPose.set(pose, frame);
+    poses.set(frame, pose);
+    return frame;
+  });
+  return { poses, bodyFrames };
+}
+
 async function collectDeviceMissingTasks(
   cache: Pass1Cache,
   key: string,
@@ -1940,11 +1959,10 @@ async function collectDeviceMissingTasks(
   const tasks: Array<{ frameIndex: number; poseJson: string }> = [];
   let ramHits = 0;
   let diskHits = 0;
-  const screenDim = meta.screens[0] ? { widthMeters: meta.screens[0].widthMeters, heightMeters: meta.screens[0].heightMeters } : undefined;
-  for (let lf = 0; lf < shot.frameCount; lf++) {
+  for (const [lf, poseJson] of bodyFramesOf(shot, device, fps, aspect, meta).poses) {
     const existing = await cache.get(key, lf);
     if (!existing) {
-      tasks.push({ frameIndex: lf, poseJson: JSON.stringify(computeDeviceFramePose(device, shot.frameCount, lf, fps, aspect, meta.dimensionsMeters.height, screenDim)) });
+      tasks.push({ frameIndex: lf, poseJson });
     } else if (existing.source === "ram") {
       ramHits += 1;
     } else {
@@ -2037,6 +2055,7 @@ interface EncodeShotStep2Params {
 
 function shotFrameSetup(params: EncodeShotStep2Params, bgRgb: Buffer | undefined): ShotFrameSetup {
   const { shot, runtime } = params;
+  const { width, height } = params.timeline.resolution;
   const layered = shot.devices.length === 0 || shotNeedsLayeredComposite(shot);
   return {
     shot,
@@ -2045,6 +2064,7 @@ function shotFrameSetup(params: EncodeShotStep2Params, bgRgb: Buffer | undefined
     layered,
     devices: shot.devices.map((device, idx) => ({
       step1Key: params.deviceStep1Keys[idx]!,
+      bodyFrames: bodyFramesOf(shot, device, params.timeline.fps, width / height, params.modelAssetsById.get(device.deviceId)!.meta).bodyFrames,
       pass2ParamsJson: JSON.stringify({
         anisoMaxTaps: runtime.anisoMaxTaps,
         glassReflectionIntensity: device.glassReflectionIntensity ?? shot.glassReflectionIntensity ?? runtime.glassReflectionIntensity,
