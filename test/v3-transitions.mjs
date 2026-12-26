@@ -83,6 +83,39 @@ function colorDist(a, b) {
   return Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]);
 }
 
+function isConvexBlendOf(px, fromRgb, toRgb, tolerance = 2) {
+  const dr = toRgb[0] - fromRgb[0];
+  const dg = toRgb[1] - fromRgb[1];
+  const db = toRgb[2] - fromRgb[2];
+  const denom = dr * dr + dg * dg + db * db;
+  if (denom === 0) {
+    return colorDist(px, fromRgb) <= tolerance;
+  }
+  const rawW =
+    ((px[0] - fromRgb[0]) * dr + (px[1] - fromRgb[1]) * dg + (px[2] - fromRgb[2]) * db) / denom;
+  const w = Math.max(0, Math.min(1, rawW));
+  const er = fromRgb[0] + dr * w;
+  const eg = fromRgb[1] + dg * w;
+  const eb = fromRgb[2] + db * w;
+  return (
+    Math.abs(px[0] - er) <= tolerance &&
+    Math.abs(px[1] - eg) <= tolerance &&
+    Math.abs(px[2] - eb) <= tolerance
+  );
+}
+
+function assertAllPixelsConvexBlend(frame, fromRgb, toRgb, label) {
+  const pxCount = frame.byteLength / 3;
+  for (let i = 0; i < pxCount; i++) {
+    const o = i * 3;
+    const px = [frame[o], frame[o + 1], frame[o + 2]];
+    assert.ok(
+      isConvexBlendOf(px, fromRgb, toRgb, 2),
+      `${label}: pixel #${i} ${JSON.stringify(px)} is not a convex blend of ${JSON.stringify(fromRgb)} and ${JSON.stringify(toRgb)}`,
+    );
+  }
+}
+
 function countFrameRegions(frame, fromRgb, toRgb) {
   const pxCount = frame.byteLength / 3;
   let exactFrom = 0;
@@ -358,7 +391,137 @@ function testTransitions() {
   }
   assert.ok(whiteCheckPx > 8, `shape_portal(check) early phase should render white checkmark (got ${whiteCheckPx})`);
 
-  // 3. circle_iris_out (default + off-center + flash ring colorRgb)
+  // 2b. shape_portal clean_cutout (default) vs framed contract checks
+  const cleanBadgeColor = [30, 220, 60];
+  const cleanAccentColor = [165, 255, 190];
+  const cleanCutoutCfg = {
+    type: "shape_portal",
+    shape: "shield",
+    colorRgb: cleanBadgeColor,
+    accentRgb: cleanAccentColor,
+    iconStyle: "sparkle_check",
+  };
+  assertBoundaryFidelity(fromSolid, toSolid, width, height, cleanCutoutCfg);
+
+  // At t=0.20 (Phase 1): solid badge appears cleanly over fromRgb24 with ZERO toRgb24 leak
+  const altToSolid = makeSolidRgb24(width, height, [12, 240, 220]);
+  const cleanAt20 = renderCustomTransitionFrame({
+    fromRgb24: fromSolid,
+    toRgb24: toSolid,
+    width,
+    height,
+    progress: 0.2,
+    config: cleanCutoutCfg,
+  });
+  const cleanAt20AltTo = renderCustomTransitionFrame({
+    fromRgb24: fromSolid,
+    toRgb24: altToSolid,
+    width,
+    height,
+    progress: 0.2,
+    config: cleanCutoutCfg,
+  });
+  assert.ok(
+    buffersEqual(cleanAt20, cleanAt20AltTo),
+    "shape_portal(clean_cutout) at t=0.20 must have ZERO toRgb24 leak",
+  );
+  let clean20BadgePx = 0;
+  let clean20IconPx = 0;
+  for (let i = 0; i < width * height; i++) {
+    const px = [cleanAt20[i * 3], cleanAt20[i * 3 + 1], cleanAt20[i * 3 + 2]];
+    if (colorDist(px, cleanBadgeColor) < 25) clean20BadgePx++;
+    if (px[0] > 240 && px[1] > 240 && px[2] > 240) clean20IconPx++;
+  }
+  assert.ok(clean20BadgePx > 120, `shape_portal(clean_cutout) at t=0.20 must draw badge (got ${clean20BadgePx})`);
+  assert.ok(clean20IconPx > 12, `shape_portal(clean_cutout) at t=0.20 must draw crisp white check/sparkle (got ${clean20IconPx})`);
+  assert.deepEqual(getPixel(cleanAt20, width, 0, 0), fromColor);
+
+  // At t=0.42 (Phase 2): clean cutout reveals toRgb24 while shrinking badge sits inside with ZERO outer colored ring
+  const cleanAt42 = renderCustomTransitionFrame({
+    fromRgb24: fromSolid,
+    toRgb24: toSolid,
+    width,
+    height,
+    progress: 0.42,
+    config: cleanCutoutCfg,
+  });
+  let clean42ToPx = 0;
+  let clean42BadgePx = 0;
+  for (let i = 0; i < width * height; i++) {
+    const px = [cleanAt42[i * 3], cleanAt42[i * 3 + 1], cleanAt42[i * 3 + 2]];
+    if (px[0] === toColor[0] && px[1] === toColor[1] && px[2] === toColor[2]) clean42ToPx++;
+    if (colorDist(px, cleanBadgeColor) < 35) clean42BadgePx++;
+  }
+  assert.ok(clean42ToPx > 200, `shape_portal(clean_cutout) at t=0.42 must reveal toRgb24 cutout (got ${clean42ToPx})`);
+  assert.ok(clean42BadgePx > 15 && clean42BadgePx < clean20BadgePx * 0.5, `shape_portal(clean_cutout) at t=0.42 badge should be visibly shrinking inward (got ${clean42BadgePx} vs ${clean20BadgePx})`);
+  assert.deepEqual(getPixel(cleanAt42, width, 0, 0), fromColor);
+
+  // At t=0.75 (Phase 3): ZERO badge color pixels remain; strictly outside == fromRgb24, strictly inside == toRgb24
+  const cleanAt75 = renderCustomTransitionFrame({
+    fromRgb24: fromSolid,
+    toRgb24: toSolid,
+    width,
+    height,
+    progress: 0.75,
+    config: cleanCutoutCfg,
+  });
+  assertAllPixelsConvexBlend(cleanAt75, fromColor, toColor, "shape_portal(clean_cutout) t=0.75");
+  for (let i = 0; i < width * height; i++) {
+    const px = [cleanAt75[i * 3], cleanAt75[i * 3 + 1], cleanAt75[i * 3 + 2]];
+    assert.ok(
+      colorDist(px, cleanBadgeColor) > 40,
+      `shape_portal(clean_cutout) at t=0.75 must have ZERO badge color pixels (found ${JSON.stringify(px)} at #${i})`,
+    );
+  }
+  const clean75Stats = countFrameRegions(cleanAt75, fromColor, toColor);
+  assert.ok(clean75Stats.exactTo > 2000, `shape_portal(clean_cutout) at t=0.75 must show toRgb24 inside (got ${clean75Stats.exactTo})`);
+  assert.ok(clean75Stats.exactFrom > 1000, `shape_portal(clean_cutout) at t=0.75 must show fromRgb24 outside (got ${clean75Stats.exactFrom})`);
+  assert.deepEqual(getPixel(cleanAt75, width, width >> 1, height >> 1), toColor);
+  assert.deepEqual(getPixel(cleanAt75, width, 0, 0), fromColor);
+  assert.deepEqual(getPixel(cleanAt75, width, width - 1, height - 1), fromColor);
+
+  // Explicit portalStyle: "framed" still draws the colored border frame as before
+  const framedCfg = { ...cleanCutoutCfg, portalStyle: "framed" };
+  assertBoundaryFidelity(fromSolid, toSolid, width, height, framedCfg);
+  const framedAt50 = renderCustomTransitionFrame({
+    fromRgb24: fromSolid,
+    toRgb24: toSolid,
+    width,
+    height,
+    progress: 0.5,
+    config: framedCfg,
+  });
+  let framed50BadgePx = 0;
+  for (let i = 0; i < width * height; i++) {
+    const px = [framedAt50[i * 3], framedAt50[i * 3 + 1], framedAt50[i * 3 + 2]];
+    if (colorDist(px, cleanBadgeColor) < 25) framed50BadgePx++;
+  }
+  assert.ok(
+    framed50BadgePx > 120,
+    `shape_portal(framed) at t=0.50 must still draw colored border frame (got ${framed50BadgePx})`,
+  );
+  assert.deepEqual(getPixel(framedAt50, width, width >> 1, height >> 1), toColor);
+  assert.deepEqual(getPixel(framedAt50, width, 0, 0), fromColor);
+
+  const framedAt75 = renderCustomTransitionFrame({
+    fromRgb24: fromSolid,
+    toRgb24: toSolid,
+    width,
+    height,
+    progress: 0.75,
+    config: framedCfg,
+  });
+  let framed75BadgePx = 0;
+  for (let i = 0; i < width * height; i++) {
+    const px = [framedAt75[i * 3], framedAt75[i * 3 + 1], framedAt75[i * 3 + 2]];
+    if (colorDist(px, cleanBadgeColor) < 25) framed75BadgePx++;
+  }
+  assert.ok(
+    framed75BadgePx > 100,
+    `shape_portal(framed) at t=0.75 must still draw expanding colored border frame (got ${framed75BadgePx})`,
+  );
+
+  // 3. circle_iris_out (default + off-center + flash ring colorRgb + zero-halo ringWidthPx: 0)
   const irisOutCfg = { type: "circle_iris_out", centerX: 0.5, centerY: 0.5 };
   assertBoundaryFidelity(fromSolid, toSolid, width, height, irisOutCfg);
   const irisOutMid = renderCustomTransitionFrame({
@@ -373,6 +536,69 @@ function testTransitions() {
   assert.deepEqual(getPixel(irisOutMid, width, width >> 1, height >> 1), toColor);
   assert.deepEqual(getPixel(irisOutMid, width, 0, 0), fromColor);
   assert.ok(irisOutStats.blended > 40, `circle_iris_out must have smooth anti-aliased ring (${irisOutStats.blended})`);
+  assertAllPixelsConvexBlend(irisOutMid, fromColor, toColor, "circle_iris_out(colorRgb=undefined) t=0.50");
+
+  // Zero-halo circle_iris_out with ringWidthPx: 0 even when colorRgb is supplied
+  const irisZeroHaloCfg = {
+    type: "circle_iris_out",
+    centerX: 0.5,
+    centerY: 0.5,
+    colorRgb: [255, 240, 80],
+    ringWidthPx: 0,
+  };
+  const irisZeroHaloMid = renderCustomTransitionFrame({
+    fromRgb24: fromSolid,
+    toRgb24: toSolid,
+    width,
+    height,
+    progress: 0.5,
+    config: irisZeroHaloCfg,
+  });
+  assertAllPixelsConvexBlend(irisZeroHaloMid, fromColor, toColor, "circle_iris_out(ringWidthPx=0) t=0.50");
+  assert.ok(
+    buffersEqual(irisZeroHaloMid, irisOutMid),
+    "circle_iris_out(ringWidthPx=0) must match colorRgb=undefined byte-for-byte with ZERO ring tint",
+  );
+
+  // Crisp small circle at t=0.12 and full corner coverage by t=0.95
+  for (const [label, cfg] of [
+    ["ringWidthPx=0", irisZeroHaloCfg],
+    ["colorRgb=undefined", irisOutCfg],
+  ]) {
+    const irisEarly = renderCustomTransitionFrame({
+      fromRgb24: fromSolid,
+      toRgb24: toSolid,
+      width,
+      height,
+      progress: 0.12,
+      config: cfg,
+    });
+    assertAllPixelsConvexBlend(irisEarly, fromColor, toColor, `circle_iris_out(${label}) t=0.12`);
+    const earlyStats = countFrameRegions(irisEarly, fromColor, toColor);
+    assert.deepEqual(getPixel(irisEarly, width, width >> 1, height >> 1), toColor);
+    assert.deepEqual(getPixel(irisEarly, width, 0, 0), fromColor);
+    assert.ok(
+      earlyStats.exactTo >= 8 && earlyStats.exactTo < width * height * 0.05,
+      `circle_iris_out(${label}) at t=0.12 must be a crisp small circle (got ${earlyStats.exactTo} exactTo px)`,
+    );
+    assert.ok(
+      earlyStats.blended >= 8 && earlyStats.blended < 120,
+      `circle_iris_out(${label}) at t=0.12 must have a tight crisp AA edge (got ${earlyStats.blended})`,
+    );
+
+    const irisAt95 = renderCustomTransitionFrame({
+      fromRgb24: fromSolid,
+      toRgb24: toSolid,
+      width,
+      height,
+      progress: 0.95,
+      config: cfg,
+    });
+    assert.ok(
+      buffersEqual(irisAt95, toSolid),
+      `circle_iris_out(${label}) must cover full corners cleanly by t=0.95`,
+    );
+  }
 
   const irisOutFlash = renderCustomTransitionFrame({
     fromRgb24: fromSolid,
@@ -384,6 +610,25 @@ function testTransitions() {
   });
   assert.deepEqual(getPixel(irisOutFlash, width, Math.round(width * 0.25), Math.round(height * 0.75)), toColor);
   assert.ok(!buffersEqual(irisOutFlash, irisOutMid), "off-center flash ring iris should differ from centered plain iris");
+
+  // Explicit positive ringWidthPx draws a crisp optional ring of that color
+  const irisExplicitRing = renderCustomTransitionFrame({
+    fromRgb24: fromSolid,
+    toRgb24: toSolid,
+    width,
+    height,
+    progress: 0.5,
+    config: { type: "circle_iris_out", centerX: 0.5, centerY: 0.5, colorRgb: [30, 235, 90], ringWidthPx: 4 },
+  });
+  let explicitRingPx = 0;
+  for (let i = 0; i < width * height; i++) {
+    const px = [irisExplicitRing[i * 3], irisExplicitRing[i * 3 + 1], irisExplicitRing[i * 3 + 2]];
+    if (!isConvexBlendOf(px, fromColor, toColor, 3)) explicitRingPx++;
+  }
+  assert.ok(
+    explicitRingPx > 100,
+    `circle_iris_out(ringWidthPx=4) with colorRgb should draw a crisp optional ring (got ${explicitRingPx} ring px)`,
+  );
 
   // 4. circle_iris_in
   const irisInCfg = { type: "circle_iris_in", centerX: 0.5, centerY: 0.5 };

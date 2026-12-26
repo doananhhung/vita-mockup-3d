@@ -96,6 +96,10 @@ struct Pass2ParamsDto {
     screen_blur_px: f32,
     #[serde(default)]
     screen_redact_rects: Vec<ScreenRedactRect>,
+    #[serde(default)]
+    screen_scrim_opacity: f32,
+    #[serde(default)]
+    screen_scrim_rgb: [u8; 3],
 }
 
 #[derive(Deserialize)]
@@ -397,6 +401,13 @@ fn validate_screen_blur_px(raw: f32) -> Result<f32, JsValue> {
     Ok(raw.max(0.0))
 }
 
+fn validate_screen_scrim_opacity(raw: f32) -> Result<f32, JsValue> {
+    if !raw.is_finite() {
+        return Err(JsValue::from_str("Invalid screenScrimOpacity: must be a finite number"));
+    }
+    Ok(raw.clamp(0.0, 1.0))
+}
+
 fn composite_pass2_common(
     meta_json: &str,
     body_rgba: &[u8],
@@ -414,6 +425,7 @@ fn composite_pass2_common(
         .map_err(|e| JsValue::from_str(&format!("Invalid Pass 2 params JSON: {e}")))?;
     let screen_dim = validate_screen_dim(params.screen_dim)?;
     let screen_blur_px = validate_screen_blur_px(params.screen_blur_px)?;
+    let screen_scrim_opacity = validate_screen_scrim_opacity(params.screen_scrim_opacity)?;
     let pass1 = build_pass1_frame(meta, body_rgba, screen_alpha, glass_spec);
     let screen_tex = match screen_rgb {
         Some(rgb) if !rgb.is_empty() && screen_width > 0 && screen_height > 0 => {
@@ -449,6 +461,8 @@ fn composite_pass2_common(
         glass_reflection_intensity: params.glass_reflection_intensity,
         screen_dim,
         screen_blur_px,
+        screen_scrim_opacity,
+        screen_scrim_rgb: params.screen_scrim_rgb,
     };
     composite_pass2_with_bg(&pass1, screen_tex.as_ref(), &params.background, bg_rgb.as_deref(), &cfg, params.rgba_output)
         .map_err(|e| JsValue::from_str(&e))
@@ -554,6 +568,7 @@ impl VideoCompositor {
             .map_err(|e| JsValue::from_str(&format!("Invalid Pass 2 params JSON: {e}")))?;
         let screen_dim = validate_screen_dim(params.screen_dim)?;
         let screen_blur_px = validate_screen_blur_px(params.screen_blur_px)?;
+        let screen_scrim_opacity = validate_screen_scrim_opacity(params.screen_scrim_opacity)?;
         let bg_cache = build_background_buffer(
             width as usize,
             height as usize,
@@ -569,6 +584,8 @@ impl VideoCompositor {
                 glass_reflection_intensity: params.glass_reflection_intensity,
                 screen_dim,
                 screen_blur_px,
+                screen_scrim_opacity,
+                screen_scrim_rgb: params.screen_scrim_rgb,
             },
             rgba_output: params.rgba_output,
             is_transparent_bg,
@@ -615,6 +632,17 @@ impl VideoCompositor {
             self.screen_fx_dirty = true;
         }
         Ok(())
+    }
+
+    /// Updates the perceptual sRGB screen scrim opacity and RGB tint color in place
+    /// with zero heap allocation and zero screen texture rebuild.
+    pub fn set_screen_scrim(&mut self, opacity: f32, r: u8, g: u8, b: u8) {
+        self.cfg.screen_scrim_opacity = if opacity.is_finite() {
+            opacity.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        self.cfg.screen_scrim_rgb = [r, g, b];
     }
 
     /// Updates the screen texture in place (reusing mipmap allocations when dimensions match).

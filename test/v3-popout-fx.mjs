@@ -759,9 +759,271 @@ function testMicroFxPrimitives() {
   };
 }
 
+function measureAlphaRegionStats(rgba, width, height, { minAlpha = 16, xMin = 0, xMax = width - 1, yMin = 0, yMax = height - 1 } = {}) {
+  let count = 0;
+  let minX = width;
+  let maxX = -1;
+  let minY = height;
+  let maxY = -1;
+  let maxAlpha = 0;
+  let weightedY = 0;
+  let totalWeight = 0;
+  const x0 = Math.max(0, Math.floor(xMin));
+  const x1 = Math.min(width - 1, Math.ceil(xMax));
+  const y0 = Math.max(0, Math.floor(yMin));
+  const y1 = Math.min(height - 1, Math.ceil(yMax));
+  for (let y = y0; y <= y1; y++) {
+    for (let x = x0; x <= x1; x++) {
+      const a = rgba[(y * width + x) * 4 + 3];
+      if (a > maxAlpha) maxAlpha = a;
+      if (a >= minAlpha) {
+        count++;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+        weightedY += y * a;
+        totalWeight += a;
+      }
+    }
+  }
+  return {
+    count,
+    minX,
+    maxX,
+    minY,
+    maxY,
+    maxAlpha,
+    meanY: totalWeight > 0 ? weightedY / totalWeight : Number.NaN,
+  };
+}
+
+function testPadlockShackleOnlyAndGlassWash() {
+  const size = 320;
+  const cx = 160;
+  const cy = 160;
+  const sizePx = 140;
+  const topEdgeY = cy - sizePx * 0.46; // 95.6
+  const belowTopEdgeStartY = Math.ceil(topEdgeY); // 96
+
+  // 1. Shackle-only slide_down with bodyOpacity=0, showKeyhole=false, glassWashOpacity=0
+  const renderSlideOnly = (progress, overrides = {}) => {
+    const c = createCanvas(size, size);
+    const ok = renderMotionAsset(c.getContext("2d"), {
+      kind: "padlock",
+      x: cx,
+      y: cy,
+      sizePx,
+      progress,
+      triggerProgress: 0.5,
+      bodyOpacity: 0,
+      showKeyhole: false,
+      shackleMotion: "slide_down",
+      glassWashOpacity: 0,
+      shackleColorRgb: [255, 255, 255],
+      glowRgb: [255, 255, 255],
+      glowOpacity: 0.55,
+      glowBlurPx: 14,
+      emitShockwave: false,
+      ...overrides,
+    });
+    assert.equal(ok, true);
+    return c.getContext("2d").getImageData(0, 0, size, size).data;
+  };
+
+  const openRgba = renderSlideOnly(0.1);
+  const lockedRgba = renderSlideOnly(0.9);
+
+  // Card center pixel must be 100% transparent (alpha === 0) both open and locked
+  assert.equal(
+    getPixelRgba(openRgba, size, cx, cy)[3],
+    0,
+    `Shackle-only open (p=0.1) card center must be 100% transparent, got alpha=${getPixelRgba(openRgba, size, cx, cy)[3]}`,
+  );
+  assert.equal(
+    getPixelRgba(lockedRgba, size, cx, cy)[3],
+    0,
+    `Shackle-only locked (p=0.9) card center must be 100% transparent, got alpha=${getPixelRgba(lockedRgba, size, cx, cy)[3]}`,
+  );
+
+  // Shackle must render strictly above topEdgeY (zero pixels at or below ceil(topEdgeY))
+  const openBelow = measureAlphaRegionStats(openRgba, size, size, {
+    minAlpha: 1,
+    yMin: belowTopEdgeStartY,
+    yMax: size - 1,
+  });
+  const lockedBelow = measureAlphaRegionStats(lockedRgba, size, size, {
+    minAlpha: 1,
+    yMin: belowTopEdgeStartY,
+    yMax: size - 1,
+  });
+  assert.equal(openBelow.count, 0, `Shackle-only open leaked ${openBelow.count} pixels below top edge y=${belowTopEdgeStartY}`);
+  assert.equal(lockedBelow.count, 0, `Shackle-only locked leaked ${lockedBelow.count} pixels below top edge y=${belowTopEdgeStartY}`);
+
+  // Luminous U-shackle renders cleanly above topEdgeY and moves measurably downward (p=0.1 -> p=0.9)
+  const openAbove = measureAlphaRegionStats(openRgba, size, size, {
+    minAlpha: 80,
+    yMin: 0,
+    yMax: belowTopEdgeStartY - 1,
+  });
+  const lockedAbove = measureAlphaRegionStats(lockedRgba, size, size, {
+    minAlpha: 80,
+    yMin: 0,
+    yMax: belowTopEdgeStartY - 1,
+  });
+  assert.ok(openAbove.count > 600, `Expected luminous open shackle above top edge, got ${openAbove.count} px`);
+  assert.ok(lockedAbove.count > 600, `Expected luminous locked shackle above top edge, got ${lockedAbove.count} px`);
+  assert.ok(
+    lockedAbove.minY > openAbove.minY + 12,
+    `Shackle crown should move measurably downward from p=0.1 to p=0.9 (${openAbove.minY} -> ${lockedAbove.minY})`,
+  );
+  assert.ok(
+    lockedAbove.meanY > openAbove.meanY + 10,
+    `Shackle vertical centroid should move downward from p=0.1 to p=0.9 (${openAbove.meanY.toFixed(1)} -> ${lockedAbove.meanY.toFixed(1)})`,
+  );
+
+  // Right leg lifts open above topEdgeY at p=0.1 and slides straight down flush into topEdgeY at p=0.9
+  const openRightLeg = measureAlphaRegionStats(openRgba, size, size, {
+    minAlpha: 100,
+    xMin: cx + 10,
+    xMax: size - 1,
+    yMin: 0,
+    yMax: belowTopEdgeStartY - 1,
+  });
+  const lockedRightLeg = measureAlphaRegionStats(lockedRgba, size, size, {
+    minAlpha: 100,
+    xMin: cx + 10,
+    xMax: size - 1,
+    yMin: 0,
+    yMax: belowTopEdgeStartY - 1,
+  });
+  assert.ok(
+    lockedRightLeg.maxY > openRightLeg.maxY + 10,
+    `Right shackle leg should slide measurably downward (${openRightLeg.maxY} -> ${lockedRightLeg.maxY})`,
+  );
+  assert.ok(
+    Math.abs(lockedRightLeg.maxY - Math.floor(topEdgeY)) <= 2,
+    `Locked right shackle leg should sit flush at top edge y~${Math.floor(topEdgeY)}, got ${lockedRightLeg.maxY}`,
+  );
+
+  // shackleWidthRatio widens/narrows shackle outer width cleanly
+  const narrowRgba = renderSlideOnly(0.9, { shackleWidthRatio: 0.35, glowBlurPx: 4 });
+  const wideRgba = renderSlideOnly(0.9, { shackleWidthRatio: 0.85, glowBlurPx: 4 });
+  const narrowBox = measureAlphaRegionStats(narrowRgba, size, size, { minAlpha: 120, yMax: belowTopEdgeStartY - 1 });
+  const wideBox = measureAlphaRegionStats(wideRgba, size, size, { minAlpha: 120, yMax: belowTopEdgeStartY - 1 });
+  const narrowSpan = narrowBox.maxX - narrowBox.minX;
+  const wideSpan = wideBox.maxX - wideBox.minX;
+  assert.ok(
+    wideSpan > narrowSpan + 45,
+    `shackleWidthRatio=0.85 (${wideSpan}px) should render much wider than 0.35 (${narrowSpan}px)`,
+  );
+
+  // 2. Subtle frosted glass wash (glassWashOpacity: 0.25) near closure
+  const washBeforeRgba = renderSlideOnly(0.1, { glassWashOpacity: 0.25 });
+  assert.equal(
+    getPixelRgba(washBeforeRgba, size, cx, cy)[3],
+    0,
+    "Glass wash should remain inactive before lock closure starts (p=0.1)",
+  );
+  const washCloseRgba = renderSlideOnly(0.64, { glassWashOpacity: 0.25 });
+  const washCenterAlpha = getPixelRgba(washCloseRgba, size, cx, cy)[3];
+  assert.ok(
+    washCenterAlpha > 0 && washCenterAlpha < 120,
+    `glassWashOpacity=0.25 near closure should yield subtle non-opaque wash (0 < alpha < 120), got ${washCenterAlpha}`,
+  );
+  assert.ok(
+    washCenterAlpha <= Math.ceil(0.25 * 255) + 1,
+    `glassWashOpacity=0.25 wash alpha (${washCenterAlpha}) must stay <= 0.25*255`,
+  );
+  const washCardStats = measureAlphaRegionStats(washCloseRgba, size, size, {
+    minAlpha: 8,
+    yMin: belowTopEdgeStartY,
+    yMax: size - 1,
+  });
+  assert.ok(washCardStats.count > 5000, `Expected glass wash across card region, got ${washCardStats.count} px`);
+  assert.ok(
+    washCardStats.maxAlpha < 120,
+    `Glass wash max alpha inside card must stay non-opaque (< 120), got ${washCardStats.maxAlpha}`,
+  );
+
+  // 3. emitShockwave: true produces measurable expanding double concentric ring pixels after closure
+  const swEarlyRgba = renderSlideOnly(0.66, { emitShockwave: true, shockwaveRadiusPx: 150 });
+  const swMidRgba = renderSlideOnly(0.74, { emitShockwave: true, shockwaveRadiusPx: 150 });
+  const swLateRgba = renderSlideOnly(0.84, { emitShockwave: true, shockwaveRadiusPx: 150 });
+  const swOffRgba = renderSlideOnly(0.74, { emitShockwave: false, shockwaveRadiusPx: 150 });
+
+  const swDeltaDiff = computeRgbaDiff(swMidRgba, swOffRgba);
+  assert.ok(
+    swDeltaDiff.changedPixels > 2000,
+    `slide_down emitShockwave=true should emit visible ring pixels vs false, got ${swDeltaDiff.changedPixels}`,
+  );
+  // Center pixel remains transparent even while shockwave expands around the card
+  assert.equal(
+    getPixelRgba(swMidRgba, size, cx, cy)[3],
+    0,
+    `Shockwave rings should not occlude card center pixel (alpha=${getPixelRgba(swMidRgba, size, cx, cy)[3]})`,
+  );
+
+  // Measure ring expansion radius below the shackle band (y >= belowTopEdgeStartY)
+  const measureRingMaxRadius = (rgba) => {
+    let maxR = 0;
+    for (let y = belowTopEdgeStartY; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        if (rgba[(y * size + x) * 4 + 3] >= 12) {
+          const r = Math.hypot(x - cx, y - cy);
+          if (r > maxR) maxR = r;
+        }
+      }
+    }
+    return maxR;
+  };
+  const swEarlyR = measureRingMaxRadius(swEarlyRgba);
+  const swLateR = measureRingMaxRadius(swLateRgba);
+  assert.ok(
+    swLateR > swEarlyR + 15,
+    `Shockwave rings should expand measurably after lock closure (${swEarlyR.toFixed(1)} -> ${swLateR.toFixed(1)})`,
+  );
+
+  // 4. Default swing mode also supports bodyOpacity=0 + showKeyhole=false cleanly
+  const cSwingBare = createCanvas(size, size);
+  renderMotionAsset(cSwingBare.getContext("2d"), {
+    kind: "padlock",
+    x: cx,
+    y: cy,
+    sizePx,
+    progress: 0.9,
+    bodyOpacity: 0,
+    showKeyhole: false,
+    shackleMotion: "swing",
+    glowRgb: [56, 189, 248],
+  });
+  const swingBareRgba = cSwingBare.getContext("2d").getImageData(0, 0, size, size).data;
+  const swingBodyCenterY = Math.round(cy + sizePx * (0.54 * 0.34));
+  assert.equal(
+    getPixelRgba(swingBareRgba, size, cx, swingBodyCenterY)[3],
+    0,
+    "swing mode with bodyOpacity=0 and showKeyhole=false should leave body center transparent",
+  );
+  assert.ok(countAlphaPixels(swingBareRgba, 40) > 400, "swing mode with bodyOpacity=0 should still render shackle");
+
+  return {
+    openMinY: openAbove.minY,
+    lockedMinY: lockedAbove.minY,
+    openRightLegMaxY: openRightLeg.maxY,
+    lockedRightLegMaxY: lockedRightLeg.maxY,
+    narrowSpan,
+    wideSpan,
+    washCenterAlpha,
+    swDeltaPx: swDeltaDiff.changedPixels,
+    swEarlyR: Number(swEarlyR.toFixed(1)),
+    swLateR: Number(swLateR.toFixed(1)),
+  };
+}
+
 const homographyStats = testHomographyMath();
 const popoutStats = testUiPopoutModes();
 const microFxStats = testMicroFxPrimitives();
+const padlockSlideWashStats = testPadlockShackleOnlyAndGlassWash();
 
 console.log(
   JSON.stringify(
@@ -771,6 +1033,7 @@ console.log(
       homographyStats,
       popoutStats,
       microFxStats,
+      padlockSlideWashStats,
     },
     null,
     2,

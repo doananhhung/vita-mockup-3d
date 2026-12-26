@@ -103,6 +103,8 @@ export interface MotionAssetBaseParams {
   glowBlurPx?: number;
 }
 
+export type PadlockShackleMotion = "swing" | "slide_down";
+
 export interface PadlockMotionAssetParams extends MotionAssetBaseParams {
   kind: "padlock";
   colorRgb?: MicroFxRgbTuple;
@@ -110,6 +112,34 @@ export interface PadlockMotionAssetParams extends MotionAssetBaseParams {
   shackleColorRgb?: MicroFxRgbTuple;
   accentRgb?: MicroFxRgbTuple;
   bodyOpacity?: number;
+  /**
+   * Whether to draw the centered keyhole / `iconGlyph` inside the padlock body.
+   * Defaults to `true` for backward compatibility; set `false` when placing the
+   * padlock over readable card content.
+   */
+  showKeyhole?: boolean;
+  /**
+   * Shackle animation mode:
+   * - `"swing"` (default): classic hinged U-shackle rotating off a padlock body.
+   * - `"slide_down"`: thick luminous frosted U-shackle sitting strictly above the
+   *   card top edge at local `y = -0.46 * sizePx` (relative to `(x, y)`), with the
+   *   card/wash/shockwave region centered at `(x, y)` (`0.92 * sizePx` rounded square).
+   *   While open (`openFactor > 0`), the U-shackle is lifted straight up by
+   *   `openLiftRatio * sizePx` so the right leg shows a clear gap above `y = -0.46 * sizePx`,
+   *   then slides straight down flush into `y = -0.46 * sizePx` at `triggerProgress`.
+   */
+  shackleMotion?: PadlockShackleMotion;
+  /**
+   * Optional ratio controlling shackle outer width relative to `sizePx`
+   * (clamped safely to `[0.25, 1.2]`).
+   */
+  shackleWidthRatio?: number;
+  /**
+   * Optional frosted highlight wash opacity (`0..1`, default `0`) swept across
+   * the rounded card/body region right around lock closure, keeping every washed
+   * pixel at or below `glassWashOpacity` so underlying content stays readable.
+   */
+  glassWashOpacity?: number;
   triggerProgress?: number;
   openAngleDeg?: number;
   openLiftRatio?: number;
@@ -421,77 +451,40 @@ function drawFourPointSparkle(
   ctx.restore();
 }
 
-function renderPadlockAsset(ctx: MicroFxCanvasContext2DLike, params: PadlockMotionAssetParams): void {
-  const s = Math.max(12, params.sizePx ?? 140);
-  const p = clamp01(params.progress);
-  const trigger = clampRange(params.triggerProgress ?? 0.5, 0.08, 0.92);
-  const lockStart = Math.max(0, trigger - 0.22);
-  const lockEnd = Math.min(1, trigger + 0.14);
-  const rawCloseT =
-    p <= lockStart ? 0 : p >= lockEnd ? 1 : (p - lockStart) / Math.max(1e-4, lockEnd - lockStart);
-  const closeT = easeInOutCubic(rawCloseT);
-  const openFactor = 1 - closeT;
-
-  const bodyRgb = params.bodyColorRgb ?? params.colorRgb ?? DEFAULT_GLASS_BODY_RGB;
-  const shackleRgb = params.shackleColorRgb ?? DEFAULT_SHACKLE_RGB;
-  const accentRgb = params.accentRgb ?? params.glowRgb ?? WHITE_RGB;
-  const bodyOpacity = clampRange(params.bodyOpacity ?? 0.42, 0.12, 1);
-  const openAngleRad = ((params.openAngleDeg ?? 26) * Math.PI) / 180;
-  const openLiftRatio = clampRange(params.openLiftRatio ?? 0.18, 0, 0.8);
-
-  const bodyW = s * 0.68;
-  const bodyH = s * 0.54;
-  const bodyR = s * 0.14;
-  const bodyX = -bodyW * 0.5;
-  const bodyY = -bodyH * 0.16;
-  const bodyCenterY = bodyY + bodyH * 0.5;
-
-  // 1. Optional shockwave burst emitted right at lock closure.
-  if (params.emitShockwave && p > lockEnd - 0.04) {
-    const swP = clamp01((p - (lockEnd - 0.04)) / Math.max(0.12, 1 - (lockEnd - 0.04)));
-    if (swP > 0 && swP < 1) {
-      renderShockwaveRing(ctx, {
-        x: 0,
-        y: bodyCenterY,
-        progress: swP,
-        startRadiusPx: s * 0.36,
-        endRadiusPx: params.shockwaveRadiusPx ?? s * 1.18,
-        colorRgb: params.shockwaveColorRgb ?? params.glowRgb ?? accentRgb,
-        ringCount: 2,
-        lineWidthPx: Math.max(2, s * 0.032),
-        glowBlurPx: params.glowBlurPx ?? s * 0.14,
-        opacity: 0.9,
-      });
-    }
+function assertOptionalFinite(value: number | undefined, field: string, label: string): void {
+  if (value !== undefined && !Number.isFinite(value)) {
+    throw new Error(`${label} requires finite ${field}, got ${String(value)}`);
   }
+}
 
-  // 2. Optional ambient outer glow behind the frosted padlock.
-  if (params.glowRgb) {
-    const glowOp = clamp01(params.glowOpacity ?? 0.45) * (0.72 + 0.28 * closeT);
-    const glowBlur = Math.max(4, params.glowBlurPx ?? s * 0.22);
-    const glowR = s * 0.62 + glowBlur;
-    const glowGrad = ctx.createRadialGradient(0, bodyCenterY, s * 0.08, 0, bodyCenterY, glowR);
-    glowGrad.addColorStop(0, rgbaCss(params.glowRgb, glowOp));
-    glowGrad.addColorStop(0.55, rgbaCss(params.glowRgb, glowOp * 0.35));
-    glowGrad.addColorStop(1, rgbaCss(params.glowRgb, 0));
-    ctx.beginPath();
-    ctx.arc(0, bodyCenterY, glowR, 0, Math.PI * 2);
-    ctx.fillStyle = glowGrad;
-    ctx.fill();
+interface PadlockRegionRect {
+  readonly x: number;
+  readonly y: number;
+  readonly w: number;
+  readonly h: number;
+  readonly r: number;
+  readonly centerY: number;
+}
+
+function renderSwingShackle(
+  ctx: MicroFxCanvasContext2DLike,
+  s: number,
+  bodyW: number,
+  bodyH: number,
+  bodyY: number,
+  shackleRgb: MicroFxRgbTuple,
+  openFactor: number,
+  openAngleRad: number,
+  openLiftRatio: number,
+  shackleWidthRatio: number | undefined,
+): void {
+  let shackleStroke = Math.max(3, s * 0.092);
+  let shackleR = bodyW * 0.29;
+  if (shackleWidthRatio !== undefined) {
+    const outerW = s * clampRange(shackleWidthRatio, 0.25, 1.2);
+    shackleStroke = Math.max(3, Math.min(s * 0.092, outerW * 0.34));
+    shackleR = Math.max(shackleStroke * 0.55, (outerW - shackleStroke) * 0.5);
   }
-
-  // Subtle tactile settle scale when shackle snaps shut.
-  let settleScale = 1;
-  if (p > lockEnd && p < Math.min(1, lockEnd + 0.22)) {
-    const settleT = (p - lockEnd) / 0.22;
-    settleScale = 1 + 0.035 * Math.sin(settleT * Math.PI) * (1 - settleT);
-  }
-  ctx.save();
-  if (settleScale !== 1) ctx.scale(settleScale, settleScale);
-
-  // 3. Smooth metallic/glass shackle drawn behind body sockets.
-  const shackleR = bodyW * 0.29;
-  const shackleStroke = Math.max(3, s * 0.092);
   const shackleArcY = bodyY - s * 0.1;
   const hingeX = shackleR;
   const hingeY = bodyY + s * 0.03;
@@ -533,8 +526,116 @@ function renderPadlockAsset(ctx: MicroFxCanvasContext2DLike, params: PadlockMoti
   ctx.lineWidth = Math.max(1, shackleStroke * 0.28);
   ctx.stroke();
   ctx.restore();
+}
 
-  // 4. Frosted translucent glassmorphic rounded padlock body.
+function renderSlideDownShackle(
+  ctx: MicroFxCanvasContext2DLike,
+  s: number,
+  topEdgeY: number,
+  shackleRgb: MicroFxRgbTuple,
+  glowRgb: MicroFxRgbTuple,
+  glowOpacity: number,
+  glowBlurPx: number,
+  closeT: number,
+  openFactor: number,
+  openLiftRatio: number,
+  shackleWidthRatio: number | undefined,
+  settleBounce: number,
+): void {
+  const ratio = clampRange(shackleWidthRatio ?? 0.5, 0.25, 1.2);
+  const outerW = s * ratio;
+  const shackleStroke = Math.max(3.5, Math.min(s * 0.105, outerW * 0.34));
+  const shackleR = Math.max(shackleStroke * 0.55, (outerW - shackleStroke) * 0.5);
+  const closedLegH = Math.max(shackleStroke * 0.65, s * 0.095);
+  const liftPx = openFactor * s * openLiftRatio;
+  const arcY = topEdgeY - closedLegH - liftPx;
+  const rightEndY = topEdgeY - liftPx;
+  const crownTopY = arcY - shackleR - shackleStroke * 0.5;
+
+  // Clip strictly to y <= topEdgeY so neither leg caps nor glow shadow ever leak onto the card below.
+  const clipHalfW = Math.max(s * 2.5, outerW + glowBlurPx * 4);
+  const clipTopH = Math.max(s * 3.0, Math.abs(crownTopY) + glowBlurPx * 4);
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(-clipHalfW, topEdgeY - clipTopH);
+  ctx.lineTo(clipHalfW, topEdgeY - clipTopH);
+  ctx.lineTo(clipHalfW, topEdgeY);
+  ctx.lineTo(-clipHalfW, topEdgeY);
+  ctx.closePath();
+  ctx.clip();
+
+  if (settleBounce > 1e-4) {
+    ctx.translate(0, topEdgeY);
+    ctx.scale(1 + 0.025 * settleBounce, 1 - 0.035 * settleBounce);
+    ctx.translate(0, -topEdgeY);
+  }
+
+  const traceSlideShacklePath = (): void => {
+    ctx.beginPath();
+    // Left leg seats flush into the card's top-left edge (trimmed cleanly at y <= topEdgeY).
+    ctx.moveTo(-shackleR, topEdgeY + shackleStroke);
+    ctx.lineTo(-shackleR, arcY);
+    ctx.arc(0, arcY, shackleR, Math.PI, 0, false);
+    // Right leg hovers open by liftPx and slides straight down flush into topEdgeY at closure.
+    ctx.lineTo(shackleR, rightEndY);
+  };
+
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+
+  // 1. Thick frosted-white U-shackle body with luminous outer halo.
+  const bodyGrad = ctx.createLinearGradient(0, crownTopY, 0, topEdgeY);
+  bodyGrad.addColorStop(0, rgbaCss(lerpRgb(shackleRgb, WHITE_RGB, 0.78), 0.96));
+  bodyGrad.addColorStop(0.5, rgbaCss(lerpRgb(shackleRgb, WHITE_RGB, 0.52), 0.88));
+  bodyGrad.addColorStop(1, rgbaCss(lerpRgb(shackleRgb, WHITE_RGB, 0.25), 0.8));
+
+  ctx.save();
+  if (glowBlurPx > 0 && glowOpacity > 0) {
+    ctx.shadowColor = rgbaCss(glowRgb, glowOpacity * (0.72 + 0.28 * closeT));
+    ctx.shadowBlur = glowBlurPx;
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = 0;
+  }
+  traceSlideShacklePath();
+  ctx.strokeStyle = bodyGrad;
+  ctx.lineWidth = shackleStroke;
+  ctx.stroke();
+  ctx.restore();
+
+  // 2. Frosted inner glass volume reinforcement.
+  ctx.shadowBlur = 0;
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = 0;
+  traceSlideShacklePath();
+  ctx.strokeStyle = rgbaCss(WHITE_RGB, 0.34);
+  ctx.lineWidth = Math.max(1.5, shackleStroke * 0.64);
+  ctx.stroke();
+
+  // 3. Crisp specular ridge highlight thread (brightens subtly on lock-in settle).
+  const specGrad = ctx.createLinearGradient(0, crownTopY, 0, topEdgeY);
+  const specPeak = Math.min(1, 0.86 + 0.14 * settleBounce);
+  specGrad.addColorStop(0, rgbaCss(WHITE_RGB, specPeak));
+  specGrad.addColorStop(0.55, rgbaCss(WHITE_RGB, 0.62));
+  specGrad.addColorStop(1, rgbaCss(WHITE_RGB, 0.35));
+  traceSlideShacklePath();
+  ctx.strokeStyle = specGrad;
+  ctx.lineWidth = Math.max(1.2, shackleStroke * 0.25);
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+function renderPadlockBody(
+  ctx: MicroFxCanvasContext2DLike,
+  s: number,
+  region: PadlockRegionRect,
+  bodyRgb: MicroFxRgbTuple,
+  accentRgb: MicroFxRgbTuple,
+  bodyOpacity: number,
+  closeT: number,
+  params: PadlockMotionAssetParams,
+): void {
   ctx.save();
   ctx.shadowColor = params.glowRgb
     ? rgbaCss(params.glowRgb, clamp01(params.glowOpacity ?? 0.35) * 0.75)
@@ -543,8 +644,8 @@ function renderPadlockAsset(ctx: MicroFxCanvasContext2DLike, params: PadlockMoti
   ctx.shadowOffsetX = 0;
   ctx.shadowOffsetY = Math.max(2, s * 0.04);
 
-  drawRoundedRectPath(ctx, bodyX, bodyY, bodyW, bodyH, bodyR);
-  const bodyGrad = ctx.createLinearGradient(bodyX, bodyY, bodyX + bodyW, bodyY + bodyH);
+  drawRoundedRectPath(ctx, region.x, region.y, region.w, region.h, region.r);
+  const bodyGrad = ctx.createLinearGradient(region.x, region.y, region.x + region.w, region.y + region.h);
   bodyGrad.addColorStop(0, rgbaCss(lerpRgb(bodyRgb, WHITE_RGB, 0.45), Math.min(1, bodyOpacity + 0.18)));
   bodyGrad.addColorStop(0.55, rgbaCss(bodyRgb, bodyOpacity));
   bodyGrad.addColorStop(1, rgbaCss(lerpRgb(bodyRgb, [148, 163, 184], 0.25), Math.min(1, bodyOpacity + 0.08)));
@@ -554,67 +655,287 @@ function renderPadlockAsset(ctx: MicroFxCanvasContext2DLike, params: PadlockMoti
 
   // Frosted specular top-sheen inside clipped body
   ctx.save();
-  drawRoundedRectPath(ctx, bodyX, bodyY, bodyW, bodyH, bodyR);
+  drawRoundedRectPath(ctx, region.x, region.y, region.w, region.h, region.r);
   ctx.clip();
-  const sheenGrad = ctx.createLinearGradient(bodyX, bodyY, bodyX + bodyW * 0.65, bodyY + bodyH * 0.62);
+  const sheenGrad = ctx.createLinearGradient(
+    region.x,
+    region.y,
+    region.x + region.w * 0.65,
+    region.y + region.h * 0.62,
+  );
   sheenGrad.addColorStop(0, "rgba(255, 255, 255, 0.42)");
   sheenGrad.addColorStop(0.45, "rgba(255, 255, 255, 0.12)");
   sheenGrad.addColorStop(1, "rgba(255, 255, 255, 0)");
   ctx.beginPath();
-  ctx.moveTo(bodyX, bodyY);
-  ctx.lineTo(bodyX + bodyW, bodyY);
-  ctx.lineTo(bodyX + bodyW, bodyY + bodyH * 0.44);
-  ctx.quadraticCurveTo(bodyX + bodyW * 0.5, bodyY + bodyH * 0.58, bodyX, bodyY + bodyH * 0.36);
+  ctx.moveTo(region.x, region.y);
+  ctx.lineTo(region.x + region.w, region.y);
+  ctx.lineTo(region.x + region.w, region.y + region.h * 0.44);
+  ctx.quadraticCurveTo(region.x + region.w * 0.5, region.y + region.h * 0.58, region.x, region.y + region.h * 0.36);
   ctx.closePath();
   ctx.fillStyle = sheenGrad;
   ctx.fill();
   ctx.restore();
 
   // Glassmorphic beveled rim border
-  const rimGrad = ctx.createLinearGradient(bodyX, bodyY, bodyX + bodyW, bodyY + bodyH);
+  const rimGrad = ctx.createLinearGradient(region.x, region.y, region.x + region.w, region.y + region.h);
   rimGrad.addColorStop(0, "rgba(255, 255, 255, 0.82)");
   rimGrad.addColorStop(0.5, rgbaCss(accentRgb, 0.42 + 0.25 * closeT));
   rimGrad.addColorStop(1, "rgba(255, 255, 255, 0.26)");
-  drawRoundedRectPath(ctx, bodyX, bodyY, bodyW, bodyH, bodyR);
+  drawRoundedRectPath(ctx, region.x, region.y, region.w, region.h, region.r);
   ctx.strokeStyle = rimGrad;
   ctx.lineWidth = Math.max(1.5, s * 0.022);
   ctx.stroke();
+}
 
-  // 5. Optional centered icon glyph or clean geometric keyhole.
+function renderCardGlassWash(
+  ctx: MicroFxCanvasContext2DLike,
+  region: PadlockRegionRect,
+  washRgb: MicroFxRgbTuple,
+  glassWashOpacity: number,
+  p: number,
+  lockStart: number,
+  lockEnd: number,
+  closeT: number,
+): void {
+  if (glassWashOpacity <= 0.001 || p <= lockStart) return;
+  const washSweepEnd = Math.min(1, lockEnd + 0.3);
+  const sweepP =
+    p >= washSweepEnd ? 1 : (p - lockStart) / Math.max(1e-4, washSweepEnd - lockStart);
+  const sweepEnv = sweepP > 0 && sweepP < 1 ? Math.sin(sweepP * Math.PI) : 0;
+  const postT = p <= lockEnd ? 0 : clamp01((p - lockEnd) / Math.max(0.08, 1 - lockEnd));
+
+  // Combined source-over alpha stays strictly <= glassWashOpacity everywhere inside the card:
+  // maxBase (0.525 * g) + maxSweep (0.42 * g) * (1 - maxBase) <= 0.945 * g < g.
+  const baseAlpha = glassWashOpacity * closeT * (0.5 - 0.18 * postT);
+  const sweepAlpha = glassWashOpacity * 0.42 * sweepEnv;
+  if (baseAlpha <= 0.002 && sweepAlpha <= 0.002) return;
+
+  ctx.save();
+  drawRoundedRectPath(ctx, region.x, region.y, region.w, region.h, region.r);
+  ctx.clip();
+
+  if (baseAlpha > 0.002) {
+    const baseGrad = ctx.createLinearGradient(region.x, region.y, region.x, region.y + region.h);
+    baseGrad.addColorStop(0, rgbaCss(washRgb, baseAlpha * 1.05));
+    baseGrad.addColorStop(0.5, rgbaCss(washRgb, baseAlpha * 0.88));
+    baseGrad.addColorStop(1, rgbaCss(washRgb, baseAlpha * 0.68));
+    drawRoundedRectPath(ctx, region.x, region.y, region.w, region.h, region.r);
+    ctx.fillStyle = baseGrad;
+    ctx.fill();
+  }
+
+  if (sweepAlpha > 0.002) {
+    const cx = region.x + region.w * 0.5;
+    const cy = region.y + region.h * 0.5;
+    const diagHalf = Math.hypot(region.w, region.h) * 0.5;
+    const offset = (-1.1 + 2.2 * sweepP) * diagHalf;
+    const bandHalf = diagHalf * 0.42;
+    const x0 = cx + (offset - bandHalf) * Math.SQRT1_2;
+    const y0 = cy + (offset - bandHalf) * Math.SQRT1_2;
+    const x1 = cx + (offset + bandHalf) * Math.SQRT1_2;
+    const y1 = cy + (offset + bandHalf) * Math.SQRT1_2;
+    const sweepGrad = ctx.createLinearGradient(x0, y0, x1, y1);
+    sweepGrad.addColorStop(0, rgbaCss(WHITE_RGB, 0));
+    sweepGrad.addColorStop(0.35, rgbaCss(WHITE_RGB, sweepAlpha * 0.65));
+    sweepGrad.addColorStop(0.5, rgbaCss(WHITE_RGB, sweepAlpha));
+    sweepGrad.addColorStop(0.65, rgbaCss(WHITE_RGB, sweepAlpha * 0.65));
+    sweepGrad.addColorStop(1, rgbaCss(WHITE_RGB, 0));
+    drawRoundedRectPath(ctx, region.x, region.y, region.w, region.h, region.r);
+    ctx.fillStyle = sweepGrad;
+    ctx.fill();
+  }
+
+  ctx.restore();
+}
+
+function renderPadlockKeyhole(
+  ctx: MicroFxCanvasContext2DLike,
+  s: number,
+  region: PadlockRegionRect,
+  accentRgb: MicroFxRgbTuple,
+  closeT: number,
+  params: PadlockMotionAssetParams,
+): void {
   if (params.iconGlyph && params.iconGlyph.trim() !== "" && ctx.fillText) {
     ctx.save();
-    ctx.font = `700 ${Math.max(10, Math.round(bodyH * 0.46))}px "Inter", "Segoe UI", Arial, sans-serif`;
+    ctx.font = `700 ${Math.max(10, Math.round(region.h * 0.46))}px "Inter", "Segoe UI", Arial, sans-serif`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillStyle = rgbaCss(accentRgb, 0.94);
-    ctx.fillText(params.iconGlyph, 0, bodyCenterY + s * 0.01);
+    ctx.fillText(params.iconGlyph, 0, region.centerY + s * 0.01);
     ctx.restore();
-  } else {
-    const holeR = s * 0.066;
-    const holeY = bodyCenterY - s * 0.036;
-    const slotTopW = holeR * 0.62;
-    const slotBotW = holeR * 0.92;
-    const slotBotY = bodyCenterY + s * 0.12;
-    const keyholeFill = lerpRgb(accentRgb, [30, 41, 59], 0.35 * (1 - closeT));
+    return;
+  }
 
-    ctx.save();
-    if (closeT > 0.5 && params.glowRgb) {
-      ctx.shadowColor = rgbaCss(params.glowRgb, 0.75 * closeT);
-      ctx.shadowBlur = Math.max(2, s * 0.08);
+  const holeR = s * 0.066;
+  const holeY = region.centerY - s * 0.036;
+  const slotTopW = holeR * 0.62;
+  const slotBotW = holeR * 0.92;
+  const slotBotY = region.centerY + s * 0.12;
+  const keyholeFill = lerpRgb(accentRgb, [30, 41, 59], 0.35 * (1 - closeT));
+
+  ctx.save();
+  if (closeT > 0.5 && params.glowRgb) {
+    ctx.shadowColor = rgbaCss(params.glowRgb, 0.75 * closeT);
+    ctx.shadowBlur = Math.max(2, s * 0.08);
+  }
+  ctx.beginPath();
+  ctx.arc(0, holeY, holeR, 0, Math.PI * 2);
+  ctx.fillStyle = rgbaCss(keyholeFill, 0.9);
+  ctx.fill();
+
+  ctx.beginPath();
+  ctx.moveTo(-slotTopW, holeY + holeR * 0.45);
+  ctx.lineTo(slotTopW, holeY + holeR * 0.45);
+  ctx.lineTo(slotBotW, slotBotY);
+  ctx.quadraticCurveTo(0, slotBotY + s * 0.022, -slotBotW, slotBotY);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+function renderPadlockAsset(ctx: MicroFxCanvasContext2DLike, params: PadlockMotionAssetParams): void {
+  assertOptionalFinite(params.bodyOpacity, "bodyOpacity", "renderPadlockAsset");
+  assertOptionalFinite(params.triggerProgress, "triggerProgress", "renderPadlockAsset");
+  assertOptionalFinite(params.openAngleDeg, "openAngleDeg", "renderPadlockAsset");
+  assertOptionalFinite(params.openLiftRatio, "openLiftRatio", "renderPadlockAsset");
+  assertOptionalFinite(params.shackleWidthRatio, "shackleWidthRatio", "renderPadlockAsset");
+  assertOptionalFinite(params.glassWashOpacity, "glassWashOpacity", "renderPadlockAsset");
+  assertOptionalFinite(params.shockwaveRadiusPx, "shockwaveRadiusPx", "renderPadlockAsset");
+  assertOptionalFinite(params.glowOpacity, "glowOpacity", "renderPadlockAsset");
+  assertOptionalFinite(params.glowBlurPx, "glowBlurPx", "renderPadlockAsset");
+
+  const s = Math.max(12, params.sizePx ?? 140);
+  const p = clamp01(params.progress);
+  const trigger = clampRange(params.triggerProgress ?? 0.5, 0.08, 0.92);
+  const lockStart = Math.max(0, trigger - 0.22);
+  const lockEnd = Math.min(1, trigger + 0.14);
+  const rawCloseT =
+    p <= lockStart ? 0 : p >= lockEnd ? 1 : (p - lockStart) / Math.max(1e-4, lockEnd - lockStart);
+  const closeT = easeInOutCubic(rawCloseT);
+  const openFactor = 1 - closeT;
+
+  const shackleMotion: PadlockShackleMotion = params.shackleMotion ?? "swing";
+  const isSlideDown = shackleMotion === "slide_down";
+  const showKeyhole = params.showKeyhole ?? true;
+  const bodyRgb = params.bodyColorRgb ?? params.colorRgb ?? DEFAULT_GLASS_BODY_RGB;
+  const shackleRgb = params.shackleColorRgb ?? (isSlideDown ? WHITE_RGB : DEFAULT_SHACKLE_RGB);
+  const accentRgb = params.accentRgb ?? params.glowRgb ?? WHITE_RGB;
+  const bodyOpacity = clampRange(params.bodyOpacity ?? 0.42, 0, 1);
+  const drawBody = bodyOpacity > 0.001;
+  const glassWashOpacity = clampRange(params.glassWashOpacity ?? 0, 0, 1);
+  const openAngleRad = ((params.openAngleDeg ?? 26) * Math.PI) / 180;
+  const openLiftRatio = clampRange(params.openLiftRatio ?? 0.18, 0, 0.8);
+
+  const region: PadlockRegionRect = isSlideDown
+    ? {
+        w: s * 0.92,
+        h: s * 0.92,
+        r: s * 0.14,
+        x: -s * 0.46,
+        y: -s * 0.46,
+        centerY: 0,
+      }
+    : {
+        w: s * 0.68,
+        h: s * 0.54,
+        r: s * 0.14,
+        x: -s * 0.34,
+        y: -(s * 0.54) * 0.16,
+        centerY: -(s * 0.54) * 0.16 + (s * 0.54) * 0.5,
+      };
+
+  // 1. Optional shockwave burst emitted right at lock closure (double concentric rings).
+  if (params.emitShockwave && p > lockEnd - 0.04) {
+    const swP = clamp01((p - (lockEnd - 0.04)) / Math.max(0.12, 1 - (lockEnd - 0.04)));
+    if (swP > 0 && swP < 1) {
+      renderShockwaveRing(ctx, {
+        x: 0,
+        y: region.centerY,
+        progress: swP,
+        startRadiusPx: isSlideDown ? s * 0.42 : s * 0.36,
+        endRadiusPx: params.shockwaveRadiusPx ?? (isSlideDown ? s * 1.24 : s * 1.18),
+        colorRgb: params.shockwaveColorRgb ?? params.glowRgb ?? (isSlideDown ? WHITE_RGB : accentRgb),
+        ringCount: 2,
+        lineWidthPx: isSlideDown ? Math.max(2.5, s * 0.036) : Math.max(2, s * 0.032),
+        glowBlurPx: params.glowBlurPx ?? s * 0.14,
+        opacity: isSlideDown ? 0.92 : 0.9,
+      });
     }
-    ctx.beginPath();
-    ctx.arc(0, holeY, holeR, 0, Math.PI * 2);
-    ctx.fillStyle = rgbaCss(keyholeFill, 0.9);
-    ctx.fill();
+  }
 
+  // 2. Optional ambient outer glow behind the frosted padlock body (skipped when bodyOpacity <= 0.001
+  // so shackle-only card overlays keep the card center 100% transparent).
+  if (drawBody && params.glowRgb) {
+    const glowOp = clamp01(params.glowOpacity ?? 0.45) * (0.72 + 0.28 * closeT);
+    const glowBlur = Math.max(4, params.glowBlurPx ?? s * 0.22);
+    const glowR = s * 0.62 + glowBlur;
+    const glowGrad = ctx.createRadialGradient(0, region.centerY, s * 0.08, 0, region.centerY, glowR);
+    glowGrad.addColorStop(0, rgbaCss(params.glowRgb, glowOp));
+    glowGrad.addColorStop(0.55, rgbaCss(params.glowRgb, glowOp * 0.35));
+    glowGrad.addColorStop(1, rgbaCss(params.glowRgb, 0));
     ctx.beginPath();
-    ctx.moveTo(-slotTopW, holeY + holeR * 0.45);
-    ctx.lineTo(slotTopW, holeY + holeR * 0.45);
-    ctx.lineTo(slotBotW, slotBotY);
-    ctx.quadraticCurveTo(0, slotBotY + s * 0.022, -slotBotW, slotBotY);
-    ctx.closePath();
+    ctx.arc(0, region.centerY, glowR, 0, Math.PI * 2);
+    ctx.fillStyle = glowGrad;
     ctx.fill();
-    ctx.restore();
+  }
+
+  // Subtle tactile settle motion when shackle snaps shut.
+  let settleBounce = 0;
+  if (p > lockEnd && p < Math.min(1, lockEnd + 0.22)) {
+    const settleT = (p - lockEnd) / 0.22;
+    settleBounce = Math.sin(settleT * Math.PI) * (1 - settleT);
+  }
+  const settleScale = !isSlideDown && settleBounce > 0 ? 1 + 0.035 * settleBounce : 1;
+
+  ctx.save();
+  if (settleScale !== 1) ctx.scale(settleScale, settleScale);
+
+  // 3. Shackle (either sliding straight down flush into topEdgeY, or classic swinging hinge).
+  if (isSlideDown) {
+    renderSlideDownShackle(
+      ctx,
+      s,
+      region.y,
+      shackleRgb,
+      params.glowRgb ?? shackleRgb,
+      clamp01(params.glowOpacity ?? 0.62),
+      Math.max(0, params.glowBlurPx ?? s * 0.16),
+      closeT,
+      openFactor,
+      openLiftRatio,
+      params.shackleWidthRatio,
+      settleBounce,
+    );
+  } else {
+    renderSwingShackle(
+      ctx,
+      s,
+      region.w,
+      region.h,
+      region.y,
+      shackleRgb,
+      openFactor,
+      openAngleRad,
+      openLiftRatio,
+      params.shackleWidthRatio,
+    );
+  }
+
+  // 4. Optional frosted translucent glassmorphic rounded padlock body.
+  if (drawBody) {
+    renderPadlockBody(ctx, s, region, bodyRgb, accentRgb, bodyOpacity, closeT, params);
+  }
+
+  // 5. Optional subtle frosted-white glass highlight wash over the card region near closure.
+  if (glassWashOpacity > 0.001) {
+    const washRgb = lerpRgb(bodyRgb, WHITE_RGB, 0.75);
+    renderCardGlassWash(ctx, region, washRgb, glassWashOpacity, p, lockStart, lockEnd, closeT);
+  }
+
+  // 6. Optional centered icon glyph or clean geometric keyhole.
+  if (showKeyhole) {
+    renderPadlockKeyhole(ctx, s, region, accentRgb, closeT, params);
   }
 
   ctx.restore();

@@ -102,6 +102,14 @@ pub struct Pass2Config {
     /// [`apply_screen_fx_rgb24`] prior to texture upload so 3D body & glass remain sharp.
     #[serde(default)]
     pub screen_blur_px: f32,
+    /// Perceptual sRGB screen scrim opacity in `[0.0, 1.0]` (`0.0` = exact no-op).
+    /// Attenuates linear glass specular by `(1.0 - opacity * 0.75)` before sRGB encoding and
+    /// blends the encoded sRGB screen pixel toward `screen_scrim_rgb`, leaving `body_rgba` untouched.
+    #[serde(default)]
+    pub screen_scrim_opacity: f32,
+    /// Target sRGB tint color `[R, G, B]` for the perceptual screen scrim (default `[0, 0, 0]`).
+    #[serde(default)]
+    pub screen_scrim_rgb: [u8; 3],
 }
 
 impl Default for Pass2Config {
@@ -111,6 +119,8 @@ impl Default for Pass2Config {
             glass_reflection_intensity: 0.04,
             screen_dim: 0.0,
             screen_blur_px: 0.0,
+            screen_scrim_opacity: 0.0,
+            screen_scrim_rgb: [0, 0, 0],
         }
     }
 }
@@ -624,6 +634,34 @@ fn blend_foreground_pixel(
     }
 }
 
+#[inline]
+fn blend_scrim_u8(enc_c: u8, scrim_c: u8, scrim_op: f32) -> u8 {
+    (f32::from(enc_c) * (1.0 - scrim_op) + f32::from(scrim_c) * scrim_op)
+        .round()
+        .clamp(0.0, 255.0) as u8
+}
+
+#[inline]
+fn encode_screen_srgb_with_scrim(
+    total_lin: Vec3,
+    scrim_op: f32,
+    scrim_rgb: [u8; 3],
+    lut: &[u8],
+) -> [u8; 3] {
+    let r = encode_srgb_u8(total_lin.x, lut);
+    let g = encode_srgb_u8(total_lin.y, lut);
+    let b = encode_srgb_u8(total_lin.z, lut);
+    if scrim_op > 0.0 {
+        [
+            blend_scrim_u8(r, scrim_rgb[0], scrim_op),
+            blend_scrim_u8(g, scrim_rgb[1], scrim_op),
+            blend_scrim_u8(b, scrim_rgb[2], scrim_op),
+        ]
+    } else {
+        [r, g, b]
+    }
+}
+
 fn add_screen_pixel_contribution(
     fg: &mut [f32; 4],
     pass1: &Pass1Frame,
@@ -636,6 +674,8 @@ fn add_screen_pixel_contribution(
     aniso_taps: f32,
     spec_scale: f32,
     screen_gain: f32,
+    scrim_op: f32,
+    scrim_rgb: [u8; 3],
     lut: &[u8],
     dec_lut: &[f32; 256],
 ) {
@@ -648,9 +688,10 @@ fn add_screen_pixel_contribution(
     ) * spec_scale;
     let screen_lin = sample_screen_linear(screen_tex, homography, fx, fy, aniso_taps, dec_lut) * screen_gain;
     let total_lin = screen_lin + spec_lin;
-    fg[0] += f32::from(encode_srgb_u8(total_lin.x, lut)) / 255.0 * a_s;
-    fg[1] += f32::from(encode_srgb_u8(total_lin.y, lut)) / 255.0 * a_s;
-    fg[2] += f32::from(encode_srgb_u8(total_lin.z, lut)) / 255.0 * a_s;
+    let [sr, sg, sb] = encode_screen_srgb_with_scrim(total_lin, scrim_op, scrim_rgb, lut);
+    fg[0] += f32::from(sr) / 255.0 * a_s;
+    fg[1] += f32::from(sg) / 255.0 * a_s;
+    fg[2] += f32::from(sb) / 255.0 * a_s;
     fg[3] = (fg[3] + a_s).min(1.0);
 }
 
@@ -667,7 +708,18 @@ fn composite_bbox_pixels(
     let lut = LINEAR_TO_SRGB_LUT.as_slice();
     let dec_lut = crate::texture::srgb_lut();
     let homography = pass1.screens.first().filter(|s| s.visible).map(|s| s.homography_px_to_uv);
-    let spec_scale = (GLASS_SPEC_MAX / 255.0) * config.glass_reflection_intensity.max(0.0);
+    let scrim_op = if config.screen_scrim_opacity.is_finite() {
+        config.screen_scrim_opacity.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let scrim_rgb = config.screen_scrim_rgb;
+    let spec_scale_base = (GLASS_SPEC_MAX / 255.0) * config.glass_reflection_intensity.max(0.0);
+    let spec_scale = if scrim_op > 0.0 {
+        spec_scale_base * (1.0 - scrim_op * 0.75)
+    } else {
+        spec_scale_base
+    };
     let screen_gain = 1.0 - if config.screen_dim.is_finite() { config.screen_dim.clamp(0.0, 1.0) } else { 0.0 };
     let aniso_taps = config.aniso_max_taps.max(1.0);
     let (bx0, by0, bw, bh) = (pass1.bbox.x as usize, pass1.bbox.y as usize, pass1.bbox.w as usize, pass1.bbox.h as usize);
@@ -696,9 +748,10 @@ fn composite_bbox_pixels(
                 ) * spec_scale;
                 let screen_lin = sample_screen_linear(screen_tex, homography, (bx0 + lx) as f32 + 0.5, fy, aniso_taps, dec_lut) * screen_gain;
                 let total_lin = screen_lin + spec_lin;
-                out[dst] = encode_srgb_u8(total_lin.x, lut);
-                out[dst + 1] = encode_srgb_u8(total_lin.y, lut);
-                out[dst + 2] = encode_srgb_u8(total_lin.z, lut);
+                let [sr, sg, sb] = encode_screen_srgb_with_scrim(total_lin, scrim_op, scrim_rgb, lut);
+                out[dst] = sr;
+                out[dst + 1] = sg;
+                out[dst + 2] = sb;
                 if rgba_output {
                     out[dst + 3] = 255;
                 }
@@ -721,7 +774,23 @@ fn composite_bbox_pixels(
                 f32::from(body_a) / 255.0,
             ];
             if sa_u8 > 0 {
-                add_screen_pixel_contribution(&mut fg, pass1, local_idx, sa_u8, screen_tex, homography, (bx0 + lx) as f32 + 0.5, fy, aniso_taps, spec_scale, screen_gain, lut, dec_lut);
+                add_screen_pixel_contribution(
+                    &mut fg,
+                    pass1,
+                    local_idx,
+                    sa_u8,
+                    screen_tex,
+                    homography,
+                    (bx0 + lx) as f32 + 0.5,
+                    fy,
+                    aniso_taps,
+                    spec_scale,
+                    screen_gain,
+                    scrim_op,
+                    scrim_rgb,
+                    lut,
+                    dec_lut,
+                );
             }
             blend_foreground_pixel(out, dst, fg, rgba_output, is_transparent_bg);
         }
@@ -915,21 +984,21 @@ mod tests {
             &pass1,
             Some(&tex),
             &bg,
-            &Pass2Config { aniso_max_taps: 8.0, glass_reflection_intensity: 0.0, screen_dim: 0.0, screen_blur_px: 0.0 },
+            &Pass2Config { aniso_max_taps: 8.0, glass_reflection_intensity: 0.0, screen_dim: 0.0, screen_blur_px: 0.0, ..Pass2Config::default() },
             false,
         );
         let dimmed = composite_pass2(
             &pass1,
             Some(&tex),
             &bg,
-            &Pass2Config { aniso_max_taps: 8.0, glass_reflection_intensity: 0.0, screen_dim: 0.5, screen_blur_px: 0.0 },
+            &Pass2Config { aniso_max_taps: 8.0, glass_reflection_intensity: 0.0, screen_dim: 0.5, screen_blur_px: 0.0, ..Pass2Config::default() },
             false,
         );
         let black_with_spec = composite_pass2(
             &pass1,
             Some(&tex),
             &bg,
-            &Pass2Config { aniso_max_taps: 8.0, glass_reflection_intensity: 0.5, screen_dim: 1.0, screen_blur_px: 0.0 },
+            &Pass2Config { aniso_max_taps: 8.0, glass_reflection_intensity: 0.5, screen_dim: 1.0, screen_blur_px: 0.0, ..Pass2Config::default() },
             false,
         );
 
@@ -1031,5 +1100,200 @@ mod tests {
         assert_eq!(px(30, 51), [210, 215, 225]);
         // Just inside straight left edge past the corner radius (x=21, y=60) -> solid fill.
         assert_eq!(px(21, 60), [210, 215, 225]);
+    }
+
+    #[test]
+    fn pass2_perceptual_scrim_dims_white_tints_and_preserves_body() {
+        let white_tex = Texture::from_rgba8(2, 2, &[255, 255, 255, 255].repeat(4), true);
+        let pass1 = Pass1Frame {
+            frame_width: 3,
+            frame_height: 1,
+            bbox: Bbox { x: 0, y: 0, w: 3, h: 1 },
+            body_rgba: vec![
+                90, 120, 150, 255, // opaque body
+                0, 0, 0, 0,        // pure opaque screen
+                45, 60, 75, 128,   // premultiplied 50% body / 50% screen edge
+            ],
+            screen_alpha: vec![0, 255, 127],
+            glass_spec: vec![0; 3 * 3],
+            screens: vec![ScreenProjection {
+                screen_id: 0,
+                visible: true,
+                homography_px_to_uv: [1.0 / 3.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+                screen_bbox: Bbox { x: 1, y: 0, w: 2, h: 1 },
+                projected_width_px: 2.0,
+                projected_height_px: 1.0,
+            }],
+        };
+        let bg = BackgroundSpec::Solid { rgb: [10, 10, 10] };
+
+        // Serde backward compatibility: omitted scrim fields default to exact no-op.
+        let deser: Pass2Config = serde_json::from_str(
+            r#"{"aniso_max_taps":8.0,"glass_reflection_intensity":0.0}"#,
+        )
+        .expect("legacy Pass2Config JSON should deserialize");
+        assert_eq!(deser.screen_scrim_opacity, 0.0);
+        assert_eq!(deser.screen_scrim_rgb, [0, 0, 0]);
+
+        let base = composite_pass2(&pass1, Some(&white_tex), &bg, &deser, false);
+        assert_eq!(&base[0..3], &[90, 120, 150]);
+        assert_eq!(&base[3..6], &[255, 255, 255]);
+
+        // Perceptual black scrim opacity 0.55 maps white 255 -> round(255 * 0.45) = 115.
+        let black_scrim = composite_pass2(
+            &pass1,
+            Some(&white_tex),
+            &bg,
+            &Pass2Config {
+                glass_reflection_intensity: 0.0,
+                screen_scrim_opacity: 0.55,
+                screen_scrim_rgb: [0, 0, 0],
+                ..Pass2Config::default()
+            },
+            false,
+        );
+        assert_eq!(&black_scrim[0..3], &[90, 120, 150], "opaque body must remain bit-for-bit identical");
+        assert_eq!(&black_scrim[3..6], &[115, 115, 115], "white screen with 0.55 black scrim must dim to 115");
+        assert!(black_scrim[6] < base[6] && black_scrim[6] >= 45, "blended edge must dim while keeping body");
+        assert!(black_scrim[7] < base[7] && black_scrim[7] >= 60);
+        assert!(black_scrim[8] < base[8] && black_scrim[8] >= 75);
+
+        // Non-black scrim tint [20, 40, 80] at opacity 0.6 blends white -> [114, 126, 150].
+        let tinted = composite_pass2(
+            &pass1,
+            Some(&white_tex),
+            &bg,
+            &Pass2Config {
+                glass_reflection_intensity: 0.0,
+                screen_scrim_opacity: 0.6,
+                screen_scrim_rgb: [20, 40, 80],
+                ..Pass2Config::default()
+            },
+            false,
+        );
+        assert_eq!(&tinted[0..3], &[90, 120, 150], "opaque body must remain bit-for-bit identical under tinted scrim");
+        assert_eq!(&tinted[3..6], &[114, 126, 150]);
+        assert!(tinted[8] > tinted[7] && tinted[7] > tinted[6], "blended edge must preserve tint channel ordering");
+
+        // Clamping & non-finite safety: NaN and negative opacity are exact no-ops; >1.0 clamps to 1.0.
+        let nan_scrim = composite_pass2(
+            &pass1,
+            Some(&white_tex),
+            &bg,
+            &Pass2Config {
+                glass_reflection_intensity: 0.0,
+                screen_scrim_opacity: f32::NAN,
+                screen_scrim_rgb: [20, 40, 80],
+                ..Pass2Config::default()
+            },
+            false,
+        );
+        assert_eq!(nan_scrim, base);
+
+        let full_scrim = composite_pass2(
+            &pass1,
+            Some(&white_tex),
+            &bg,
+            &Pass2Config {
+                glass_reflection_intensity: 0.0,
+                screen_scrim_opacity: 1.5,
+                screen_scrim_rgb: [20, 40, 80],
+                ..Pass2Config::default()
+            },
+            false,
+        );
+        assert_eq!(&full_scrim[0..3], &[90, 120, 150]);
+        assert_eq!(&full_scrim[3..6], &[20, 40, 80]);
+    }
+
+    #[test]
+    fn pass2_perceptual_scrim_attenuates_glass_spec_wash() {
+        let black_tex = Texture::from_rgba8(2, 2, &[0, 0, 0, 255].repeat(4), true);
+        let pass1 = Pass1Frame {
+            frame_width: 3,
+            frame_height: 1,
+            bbox: Bbox { x: 0, y: 0, w: 3, h: 1 },
+            body_rgba: vec![
+                90, 120, 150, 255, // opaque body
+                0, 0, 0, 0,        // pure screen with strong glass_spec
+                45, 60, 75, 128,   // blended edge with strong glass_spec
+            ],
+            screen_alpha: vec![0, 255, 127],
+            glass_spec: vec![
+                0, 0, 0,
+                128, 128, 128,
+                128, 128, 128,
+            ],
+            screens: vec![ScreenProjection {
+                screen_id: 0,
+                visible: true,
+                homography_px_to_uv: [1.0 / 3.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+                screen_bbox: Bbox { x: 1, y: 0, w: 2, h: 1 },
+                projected_width_px: 2.0,
+                projected_height_px: 1.0,
+            }],
+        };
+        let bg = BackgroundSpec::Solid { rgb: [10, 10, 10] };
+
+        let no_scrim = composite_pass2(
+            &pass1,
+            Some(&black_tex),
+            &bg,
+            &Pass2Config {
+                glass_reflection_intensity: 0.5,
+                screen_scrim_opacity: 0.0,
+                screen_scrim_rgb: [0, 0, 0],
+                ..Pass2Config::default()
+            },
+            false,
+        );
+        let scrim_op = 0.6_f32;
+        let with_scrim = composite_pass2(
+            &pass1,
+            Some(&black_tex),
+            &bg,
+            &Pass2Config {
+                glass_reflection_intensity: 0.5,
+                screen_scrim_opacity: scrim_op,
+                screen_scrim_rgb: [0, 0, 0],
+                ..Pass2Config::default()
+            },
+            false,
+        );
+
+        // Body pixel stays bit-for-bit identical.
+        assert_eq!(&no_scrim[0..3], &[90, 120, 150]);
+        assert_eq!(&with_scrim[0..3], &[90, 120, 150]);
+
+        // If glass_spec were NOT attenuated by (1 - scrim_op * 0.75) before encoding,
+        // the result would be round(no_scrim * (1 - scrim_op)).
+        let unattenuated_expected = (f32::from(no_scrim[3]) * (1.0 - scrim_op)).round() as u8;
+        let lut = LINEAR_TO_SRGB_LUT.as_slice();
+        let spec_lin = 128.0 * (GLASS_SPEC_MAX / 255.0) * 0.5 * (1.0 - scrim_op * 0.75);
+        let attenuated_expected = blend_scrim_u8(encode_srgb_u8(spec_lin, lut), 0, scrim_op);
+
+        assert!(
+            with_scrim[3] + 10 < unattenuated_expected,
+            "glass_spec must be strongly attenuated before sRGB scrim blend: got {}, unattenuated would be {}",
+            with_scrim[3],
+            unattenuated_expected
+        );
+        assert!(
+            (i16::from(with_scrim[3]) - i16::from(attenuated_expected)).abs() <= 1,
+            "expected attenuated specular pixel ~{}, got {}",
+            attenuated_expected,
+            with_scrim[3]
+        );
+        assert_eq!(with_scrim[3], with_scrim[4]);
+        assert_eq!(with_scrim[4], with_scrim[5]);
+
+        // Blended edge pixel also receives attenuated glass specular contribution.
+        let unattenuated_edge = (45.0 + f32::from(unattenuated_expected) * (127.0 / 255.0)).round() as u8;
+        assert!(
+            with_scrim[6] + 5 < unattenuated_edge,
+            "blended edge glass_spec must also be attenuated: got {}, unattenuated edge ~{}",
+            with_scrim[6],
+            unattenuated_edge
+        );
     }
 }
