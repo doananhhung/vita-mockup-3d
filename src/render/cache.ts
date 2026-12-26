@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
-import { mkdir, readdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm, stat, statfs, utimes, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { deflateSync, inflateSync } from "node:zlib";
 import type { RuntimeConfig } from "../config.js";
@@ -299,6 +300,17 @@ async function collectStep1Bucket(bucketDir: string, key: string): Promise<DiskC
     }
   }
   return { kind: "step1", key, fullPath: bucketDir, bytes, mtimeMs };
+}
+
+/** A full disk fails far from its cause, in a worker or in FFmpeg. Says which folders are in use, how full they are and what to do. */
+export async function explainFullDisk(err: unknown, outputPath: string, cacheDir: string): Promise<unknown> {
+  if (!/ENOSPC|EDQUOT|No space left on device/i.test(err instanceof Error ? err.message : String(err))) return err;
+  const folders = { cache: path.resolve(cacheDir), output: path.dirname(path.resolve(outputPath)), "temporary files": tmpdir() };
+  const free = await Promise.all(Object.entries(folders).map(async ([use, folder]) => {
+    const space = await statfs(folder).catch(() => undefined);
+    return `${use} in "${folder}"${space ? `: ${Math.floor((space.bavail * space.bsize) / 1e6)} MB free` : ""}`;
+  }));
+  return new Error(`No space left on the disk (ENOSPC), so no video was made. ${free.join("; ")}. Make room, or choose another cache folder with cacheDir, --cache-dir or VITA_CACHE_DIR.`, { cause: err });
 }
 
 /**

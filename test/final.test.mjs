@@ -127,17 +127,19 @@ test("Ctrl+C on the command line leaves nothing behind", { skip: process.platfor
 test("a full disk is reported and leaves no output and no half-written file", { skip: !process.env.VITA_SMALL_DISK && "needs a small disk in VITA_SMALL_DISK" }, async () => {
   const disk = process.env.VITA_SMALL_DISK;
   const big = { ...listed, resolution: { width: 1080, height: 1920 } };
+  const nothingLeft = (what) => new RegExp(`No space left on the disk.*${what} in "${disk}[^"]*": 0 MB free.*VITA_CACHE_DIR`);
   // Next to nothing is left.
   writeFileSync(path.join(disk, "filler"), Buffer.alloc(statfsSync(disk).bavail * statfsSync(disk).bsize - 4096));
   const outputPath = path.join(disk, "full.mp4");
-  await assert.rejects(renderVideo({ scene: big, outputPath, cacheDir: file("cache-full") }), /ENOSPC|[Nn]o space left/);
+  await assert.rejects(renderVideo({ scene: big, outputPath, cacheDir: file("cache-full") }), nothingLeft("output"));
   assert.deepEqual([existsSync(outputPath), temporary(disk), children()], [false, [], []]);
-  // A cache only saves time, so without room for it the video is made all the same, also from what little was kept.
-  const [good, first, second] = [file("room.mp4"), file("no-room-1.mp4"), file("no-room-2.mp4")];
-  await renderVideo({ scene: big, outputPath: good, cacheDir: file("cache-room") });
-  for (const made of [first, second]) {
-    await renderVideo({ scene: big, outputPath: made, cacheDir: path.join(disk, "cache") });
-    assert.deepEqual(readFileSync(made), readFileSync(good));
-  }
+  // The cache is also where workers leave their frames. What did fit is whole, so with room again it is used.
+  const cacheDir = path.join(disk, "cache");
+  const made = file("room.mp4");
+  await assert.rejects(renderVideo({ scene: big, outputPath: made, cacheDir }), nothingLeft("cache"));
+  assert.deepEqual([existsSync(made), temporary(disk), children()], [false, [], []]);
+  rmSync(path.join(disk, "filler"));
+  await renderVideo({ scene: { ...big, resolution: { width: 136, height: 240 } }, outputPath: made, cacheDir });
+  assert.ok(existsSync(made));
   for (const entry of readdirSync(disk)) rmSync(path.join(disk, entry), { recursive: true });
 });

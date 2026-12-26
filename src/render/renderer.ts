@@ -16,6 +16,7 @@ import {
   computeDeviceStep1CacheKey,
   computePass1CacheKey,
   computeStep2CacheKey,
+  explainFullDisk,
   Pass1Cache,
   sha256Hex,
   Step2Cache,
@@ -2305,7 +2306,11 @@ function buildRenderVideoResult(params: {
  * approval; `renderFinal` does both and says whether the video may be called finished.
  */
 export function renderVideo(options: RenderVideoOptions): Promise<RenderVideoResult> {
-  return withCancel(options.signal, () => renderSceneVideo(options));
+  return withCancel(options.signal, () =>
+    renderSceneVideo(options).catch(async (err: unknown) => {
+      throw await explainFullDisk(err, options.outputPath, options.cache?.directory ?? options.cacheDir ?? resolveRuntimeConfig(options.runtime).cacheDir);
+    }),
+  );
 }
 
 async function renderSceneVideo(options: RenderVideoOptions): Promise<RenderVideoResult> {
