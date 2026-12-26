@@ -17,7 +17,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import {
+  anchorOriginXSchema,
+  anchorOriginYSchema,
   buildAudioFilterGraph,
+  buildFootageDecodeArgs,
   computeDeviceStep1CacheKey,
   computeRectHomography,
   computeShotStep1CacheKey,
@@ -33,8 +36,11 @@ import {
   motionAssetConfigSchema,
   motionAssetKindSchema,
   normalizeScene,
+  openFootageDecodePipe,
+  openRawVideoReadPipe,
   overlayAnimationSchema,
   overlayKindSchema,
+  padlockShackleMotionSchema,
   projectPxToUv,
   projectUvToPx,
   renderCustomTransitionFrame,
@@ -46,6 +52,7 @@ import {
   resolveSfxPresetPath,
   screenDimKeyframeSchema,
   screenRedactRectSchema,
+  screenScrimKeyframeSchema,
   selectMotionAssetFrameIndex,
   SFX_PRESET_IDS,
   sfxPresetIdSchema,
@@ -57,6 +64,7 @@ import {
   tapRippleConfigSchema,
   transitionDirectionSchema,
   transitionIconStyleSchema,
+  transitionPortalStyleSchema,
   transitionShapeSchema,
   uiPopoutConfigSchema,
   uiPopoutModeSchema,
@@ -94,6 +102,14 @@ function testBarrelExports() {
     footageSchema,
     screenDimKeyframeSchema,
     screenRedactRectSchema,
+    screenScrimKeyframeSchema,
+    anchorOriginXSchema,
+    anchorOriginYSchema,
+    padlockShackleMotionSchema,
+    transitionPortalStyleSchema,
+    buildFootageDecodeArgs,
+    openFootageDecodePipe,
+    openRawVideoReadPipe,
     shotKindSchema,
     shotTransitionSchema,
     shotTransitionTypeSchema,
@@ -139,9 +155,13 @@ function testLegacyV1AndV2BackwardCompatibility() {
   assert.deepEqual(v1Norm.shots[0].screenDimKeyframes, []);
   assert.deepEqual(v1Norm.shots[0].screenBlurKeyframes, []);
   assert.deepEqual(v1Norm.shots[0].screenRedactRects, []);
+  assert.deepEqual(v1Norm.shots[0].screenScrimKeyframes, []);
+  assert.deepEqual(v1Norm.shots[0].screenScrimRgb, [0, 0, 0]);
   assert.deepEqual(v1Norm.shots[0].devices[0].screenDimKeyframes, []);
   assert.deepEqual(v1Norm.shots[0].devices[0].screenBlurKeyframes, []);
   assert.deepEqual(v1Norm.shots[0].devices[0].screenRedactRects, []);
+  assert.deepEqual(v1Norm.shots[0].devices[0].screenScrimKeyframes, []);
+  assert.deepEqual(v1Norm.shots[0].devices[0].screenScrimRgb, [0, 0, 0]);
 
   // 2. Existing v2.0 multi-shot scene with graphic + device, xfade, v2 overlays, custom sfx path
   const v2Scene = {
@@ -589,6 +609,171 @@ function testV3PrimitivesParseAndNormalize() {
   assert.equal(resolveSfxPath(timeline.audio.sfx[6]), "override.wav");
 }
 
+function testP4SchemaExtensionsAndNormalization() {
+  const p4Scene = {
+    schemaVersion: "2.0",
+    resolution: { width: 1080, height: 1920 },
+    fps: 30,
+    shots: [
+      {
+        id: "shot-a",
+        kind: "device",
+        durationSec: 1.5,
+        screenScrimKeyframes: [
+          { timeSec: 1.0, value: 0.65, easing: "ease_out_cubic" },
+          { timeSec: 0.0, value: 0.0, easing: "linear" },
+        ],
+        screenScrimRgb: [12, 18, 32],
+        devices: [
+          { id: "dev-inherit", zIndex: 0 },
+          {
+            id: "dev-override",
+            zIndex: 1,
+            screenScrimKeyframes: [
+              { timeSec: 0.8, value: 0.9 },
+              { timeSec: 0.2, value: 0.1 },
+            ],
+            screenScrimRgb: [40, 10, 20],
+          },
+        ],
+      },
+      {
+        id: "shot-b",
+        kind: "device",
+        durationSec: 1.5,
+        transitionIn: {
+          type: "shape_portal",
+          durationSec: 0.4,
+          shape: "shield",
+          portalStyle: "clean_cutout",
+          colorRgb: [16, 185, 129],
+          iconStyle: "sparkle_check",
+        },
+      },
+      {
+        id: "shot-c",
+        kind: "graphic",
+        durationSec: 1.2,
+        transitionIn: {
+          type: "circle_iris_out",
+          durationSec: 0.4,
+          centerX: 0.5,
+          centerY: 0.5,
+          ringWidthPx: 0,
+          colorRgb: [255, 255, 255],
+        },
+      },
+    ],
+    overlays: [
+      {
+        id: "ov-defaults",
+        kind: "headline",
+        shotId: "shot-a",
+        text: "Default behavior",
+      },
+      {
+        id: "ov-clipped-out",
+        kind: "headline",
+        shotId: "shot-a",
+        text: "Stays into transition",
+        anchor: { xRatio: 0.06, yRatio: 0.12 },
+        anchorOriginX: "left",
+        anchorOriginY: "top",
+        wordTimingsSec: [0.0, 0.2, 0.4],
+        wordRevealDurationSec: 0.24,
+        clipToShotTransition: true,
+      },
+      {
+        id: "ov-padlock-shackle-only",
+        kind: "motion_asset",
+        shotId: "shot-b",
+        anchor: { xRatio: 0.5, yRatio: 0.5 },
+        motionAsset: {
+          kind: "padlock",
+          sizePx: 200,
+          bodyOpacity: 0,
+          showKeyhole: false,
+          shackleMotion: "slide_down",
+          shackleWidthRatio: 0.62,
+          glassWashOpacity: 0.14,
+          triggerProgress: 0.5,
+          emitShockwave: true,
+        },
+      },
+    ],
+  };
+
+  const tl = normalizeScene(p4Scene);
+
+  // Perceptual scrim sorting, default [0,0,0], inheritance, and device override
+  const shotA = tl.shots[0];
+  assert.equal(shotA.screenScrimKeyframes[0].timeSec, 0.0);
+  assert.equal(shotA.screenScrimKeyframes[1].timeSec, 1.0);
+  assert.deepEqual(shotA.screenScrimRgb, [12, 18, 32]);
+  assert.deepEqual(shotA.devices[0].screenScrimKeyframes, shotA.screenScrimKeyframes);
+  assert.deepEqual(shotA.devices[0].screenScrimRgb, [12, 18, 32]);
+  assert.equal(shotA.devices[1].screenScrimKeyframes[0].timeSec, 0.2);
+  assert.equal(shotA.devices[1].screenScrimKeyframes[1].timeSec, 0.8);
+  assert.deepEqual(shotA.devices[1].screenScrimRgb, [40, 10, 20]);
+
+  const shotB = tl.shots[1];
+  assert.deepEqual(shotB.screenScrimKeyframes, []);
+  assert.deepEqual(shotB.screenScrimRgb, [0, 0, 0]);
+  assert.deepEqual(shotB.devices[0].screenScrimRgb, [0, 0, 0]);
+
+  // Transition portalStyle & ringWidthPx
+  assert.equal(shotB.transitionIn.portalStyle, "clean_cutout");
+  assert.equal(tl.shots[2].transitionIn.ringWidthPx, 0);
+
+  // Overlays: defaults vs explicit P4 fields & clipToShotTransition window extension
+  const byId = new Map(tl.overlays.map((o) => [o.id, o]));
+  const ovDef = byId.get("ov-defaults");
+  assert.equal(ovDef.anchorOriginX, "center");
+  assert.equal(ovDef.anchorOriginY, "center");
+  assert.equal(ovDef.wordRevealDurationSec, 0.16);
+  assert.equal(ovDef.clipToShotTransition, false);
+  // Non-clipped overlay on shot-a stops at shot-b's outputStartFrame (1.1s)
+  assert.ok(Math.abs(ovDef.endSec - shotB.outputStartFrame / tl.fps) < 1e-6);
+
+  const ovClip = byId.get("ov-clipped-out");
+  assert.equal(ovClip.anchorOriginX, "left");
+  assert.equal(ovClip.anchorOriginY, "top");
+  assert.equal(ovClip.wordRevealDurationSec, 0.24);
+  assert.equal(ovClip.clipToShotTransition, true);
+  // Clipped overlay on shot-a spans shot-a's full duration including outgoing overlap tail (1.5s)
+  assert.ok(Math.abs(ovClip.endSec - shotA.frameCount / tl.fps) < 1e-6);
+
+  // Padlock bodyOpacity: 0 & new fields
+  const ovLock = byId.get("ov-padlock-shackle-only");
+  assert.equal(ovLock.motionAsset.bodyOpacity, 0);
+  assert.equal(ovLock.motionAsset.showKeyhole, false);
+  assert.equal(ovLock.motionAsset.shackleMotion, "slide_down");
+  assert.equal(ovLock.motionAsset.shackleWidthRatio, 0.62);
+  assert.equal(ovLock.motionAsset.glassWashOpacity, 0.14);
+
+  // Invalid P4 values fail clearly
+  assert.throws(
+    () => validateSceneAny({ schemaVersion: "2.0", shots: [{ id: "d1", durationSec: 1, screenScrimKeyframes: [{ timeSec: 0, value: 1.2 }] }] }),
+    /less than or equal to 1/,
+  );
+  assert.throws(
+    () => validateSceneAny({ schemaVersion: "2.0", shots: [{ id: "s1", durationSec: 1 }, { id: "s2", durationSec: 1, transitionIn: { type: "circle_iris_out", ringWidthPx: 250 } }] }),
+    /less than or equal to 200/,
+  );
+  assert.throws(
+    () => validateSceneAny({ schemaVersion: "2.0", shots: [{ id: "s1", durationSec: 1 }], overlays: [{ id: "l1", kind: "motion_asset", shotId: "s1", motionAsset: { kind: "padlock", shackleWidthRatio: 0.1 } }] }),
+    /greater than or equal to 0.25/,
+  );
+  assert.throws(
+    () => validateSceneAny({ schemaVersion: "2.0", shots: [{ id: "s1", durationSec: 1 }], overlays: [{ id: "l2", kind: "motion_asset", shotId: "s1", motionAsset: { kind: "padlock", glassWashOpacity: 1.5 } }] }),
+    /less than or equal to 1/,
+  );
+  assert.throws(
+    () => validateSceneAny({ schemaVersion: "2.0", shots: [{ id: "s1", durationSec: 1 }], overlays: [{ id: "h1", kind: "headline", shotId: "s1", text: "Hi", wordRevealDurationSec: 0.001 }] }),
+    /greater than or equal to 0.01/,
+  );
+}
+
 function testInvalidCasesFailClearly() {
   // 1. kind: "footage" without footage config
   assert.throws(
@@ -876,6 +1061,18 @@ function testStep1CacheInvarianceAndStep2Invalidation() {
       },
     },
     {
+      label: "screenScrimKeyframes",
+      mutate: (s) => {
+        s.shots[0].screenScrimKeyframes = [{ timeSec: 0, value: 0 }, { timeSec: 1.0, value: 0.55 }];
+      },
+    },
+    {
+      label: "screenScrimRgb",
+      mutate: (s) => {
+        s.shots[0].screenScrimRgb = [18, 28, 52];
+      },
+    },
+    {
       label: "footage.path/startSec/dim/fit",
       mutate: (s) => {
         s.shots[1].footage = { path: "broll-b.mp4", startSec: 0.5, playbackRate: 1.25, fit: "contain", dim: 0.25, vignette: 0.3 };
@@ -954,9 +1151,28 @@ function testStep1CacheInvarianceAndStep2Invalidation() {
           type: "shape_portal",
           durationSec: 0.35,
           shape: "shield",
+          portalStyle: "clean_cutout",
+          ringWidthPx: 0,
           colorRgb: [16, 185, 129],
           iconStyle: "sparkle_check",
         };
+      },
+    },
+    {
+      label: "clipToShotTransition + anchorOrigin + wordRevealDurationSec",
+      mutate: (s) => {
+        s.overlays.push({
+          id: "clip-hl",
+          kind: "headline",
+          shotId: "device-main",
+          text: "Pinned copy",
+          anchor: { xRatio: 0.06, yRatio: 0.1 },
+          anchorOriginX: "left",
+          anchorOriginY: "top",
+          wordTimingsSec: [0, 0.2],
+          wordRevealDurationSec: 0.2,
+          clipToShotTransition: true,
+        });
       },
     },
   ];
@@ -1169,6 +1385,7 @@ async function main() {
   testBarrelExports();
   testLegacyV1AndV2BackwardCompatibility();
   testV3PrimitivesParseAndNormalize();
+  testP4SchemaExtensionsAndNormalization();
   testInvalidCasesFailClearly();
   testStep1CacheInvarianceAndStep2Invalidation();
   const audioReport = await testAudioPresetsAndFootageMixWithFfmpeg();

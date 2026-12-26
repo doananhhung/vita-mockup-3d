@@ -99,6 +99,7 @@ interface WasmMockupSessionHandle {
 interface WasmVideoCompositorHandle {
   update_screen(rgb: Uint8Array, width: number, height: number): void;
   set_screen_fx?(screenDim: number, screenBlurPx: number, redactRectsJson?: string): void;
+  set_screen_scrim?(opacity: number, r: number, g: number, b: number): void;
   composite_frame(
     metaJson: string,
     bodyRgba: Uint8Array,
@@ -355,6 +356,16 @@ function computeEffectiveScreenBlurPx(
   return Math.max(0, raw);
 }
 
+function computeEffectiveScreenScrim(
+  device: ResolvedDeviceLayer,
+  localFrame: number,
+  fps: number,
+): number {
+  if (device.screenScrimKeyframes.length === 0) return 0;
+  const raw = evaluateScalarKeyframes(device.screenScrimKeyframes, localFrame / Math.max(1, fps), 0);
+  return Math.max(0, Math.min(1, raw));
+}
+
 function deviceHasScreenFx(device: ResolvedDeviceLayer): boolean {
   return (
     device.screenDimKeyframes.length > 0 ||
@@ -374,6 +385,7 @@ function buildPass2ParamsJsonWithScreenFx(params: {
 }): string {
   const screenDim = computeEffectiveScreenDim(params.device, params.localFrame, params.fps);
   const screenBlurPx = computeEffectiveScreenBlurPx(params.device, params.localFrame, params.fps);
+  const screenScrimOpacity = computeEffectiveScreenScrim(params.device, params.localFrame, params.fps);
   const payload: Record<string, unknown> = {
     anisoMaxTaps: params.anisoMaxTaps,
     glassReflectionIntensity: params.glassReflectionIntensity,
@@ -384,6 +396,10 @@ function buildPass2ParamsJsonWithScreenFx(params: {
   if (screenBlurPx > 0) payload.screenBlurPx = screenBlurPx;
   if (params.device.screenRedactRects.length > 0) {
     payload.screenRedactRects = params.device.screenRedactRects;
+  }
+  if (screenScrimOpacity > 0) {
+    payload.screenScrimOpacity = screenScrimOpacity;
+    payload.screenScrimRgb = params.device.screenScrimRgb;
   }
   return JSON.stringify(payload);
 }
@@ -2324,10 +2340,13 @@ interface DeviceStreamState {
   rustBg: Record<string, unknown>;
   rgbaOutput: boolean;
   hasScreenFx: boolean;
+  hasScreenScrim: boolean;
   screenRedactRectsJson: string | undefined;
   screenFxInitialized: boolean;
+  screenScrimInitialized: boolean;
   lastScreenDim: number;
   lastScreenBlurPx: number;
+  lastScreenScrim: number;
   compositor?: WasmVideoCompositorHandle | undefined;
 }
 
@@ -2397,10 +2416,13 @@ function buildDeviceStreamStates(
       rustBg,
       rgbaOutput: layered,
       hasScreenFx: hasFx,
+      hasScreenScrim: device.screenScrimKeyframes.length > 0,
       screenRedactRectsJson,
       screenFxInitialized: false,
+      screenScrimInitialized: false,
       lastScreenDim: 0,
       lastScreenBlurPx: 0,
+      lastScreenScrim: 0,
       compositor,
     };
   });
@@ -2411,23 +2433,38 @@ function syncDeviceStreamScreenFx(
   localFrame: number,
   fps: number,
 ): void {
-  if (!state.hasScreenFx || !state.compositor) return;
-  const dim = computeEffectiveScreenDim(state.device, localFrame, fps);
-  const blur = computeEffectiveScreenBlurPx(state.device, localFrame, fps);
-  if (
-    state.screenFxInitialized &&
-    Math.abs(dim - state.lastScreenDim) <= 1e-5 &&
-    Math.abs(blur - state.lastScreenBlurPx) <= 1e-5
-  ) {
-    return;
+  if (!state.compositor) return;
+  if (state.hasScreenFx) {
+    const dim = computeEffectiveScreenDim(state.device, localFrame, fps);
+    const blur = computeEffectiveScreenBlurPx(state.device, localFrame, fps);
+    if (
+      !state.screenFxInitialized ||
+      Math.abs(dim - state.lastScreenDim) > 1e-5 ||
+      Math.abs(blur - state.lastScreenBlurPx) > 1e-5
+    ) {
+      if (typeof state.compositor.set_screen_fx !== "function") {
+        throw new Error("WASM VideoCompositor is missing set_screen_fx required for per-screen Pass 2 FX");
+      }
+      state.compositor.set_screen_fx(dim, blur, state.screenRedactRectsJson);
+      state.screenFxInitialized = true;
+      state.lastScreenDim = dim;
+      state.lastScreenBlurPx = blur;
+    }
   }
-  if (typeof state.compositor.set_screen_fx !== "function") {
-    throw new Error("WASM VideoCompositor is missing set_screen_fx required for per-screen Pass 2 FX");
+  if (state.hasScreenScrim) {
+    const scrim = computeEffectiveScreenScrim(state.device, localFrame, fps);
+    if (!state.screenScrimInitialized || Math.abs(scrim - state.lastScreenScrim) > 1e-5) {
+      if (typeof state.compositor.set_screen_scrim !== "function") {
+        throw new Error(
+          "WASM VideoCompositor is missing set_screen_scrim required for perceptual Pass 2 screen scrim",
+        );
+      }
+      const rgb = state.device.screenScrimRgb;
+      state.compositor.set_screen_scrim(scrim, rgb[0], rgb[1], rgb[2]);
+      state.screenScrimInitialized = true;
+      state.lastScreenScrim = scrim;
+    }
   }
-  state.compositor.set_screen_fx(dim, blur, state.screenRedactRectsJson);
-  state.screenFxInitialized = true;
-  state.lastScreenDim = dim;
-  state.lastScreenBlurPx = blur;
 }
 
 function compositeDeviceViaState(
@@ -2450,7 +2487,7 @@ function compositeDeviceViaState(
     syncDeviceStreamScreenFx(state, localFrame, fps);
     return state.compositor.composite_frame(frame.metaJson, frame.bodyRgba, frame.screenAlpha, frame.glassSpec);
   }
-  const paramsJson = state.hasScreenFx
+  const paramsJson = state.hasScreenFx || state.hasScreenScrim
     ? buildPass2ParamsJsonWithScreenFx({
         anisoMaxTaps: state.anisoMaxTaps,
         glassReflectionIntensity: state.glassReflectionIntensity,
@@ -2568,6 +2605,12 @@ async function encodeSingleFastShotParallel(
     ...(state.device.screenDimKeyframes.length > 0 ? { screenDimKeyframes: state.device.screenDimKeyframes } : {}),
     ...(state.device.screenBlurKeyframes.length > 0 ? { screenBlurKeyframes: state.device.screenBlurKeyframes } : {}),
     ...(state.device.screenRedactRects.length > 0 ? { screenRedactRects: state.device.screenRedactRects } : {}),
+    ...(state.device.screenScrimKeyframes.length > 0
+      ? {
+          screenScrimKeyframes: state.device.screenScrimKeyframes,
+          screenScrimRgb: state.device.screenScrimRgb,
+        }
+      : {}),
     ...(captureContexts ? { includeMetaJson: true } : {}),
   };
   const workers: Worker[] = [];
@@ -2740,6 +2783,12 @@ async function encodeLayeredShotParallel(
         ...(st.device.screenDimKeyframes.length > 0 ? { screenDimKeyframes: st.device.screenDimKeyframes } : {}),
         ...(st.device.screenBlurKeyframes.length > 0 ? { screenBlurKeyframes: st.device.screenBlurKeyframes } : {}),
         ...(st.device.screenRedactRects.length > 0 ? { screenRedactRects: st.device.screenRedactRects } : {}),
+        ...(st.device.screenScrimKeyframes.length > 0
+          ? {
+              screenScrimKeyframes: st.device.screenScrimKeyframes,
+              screenScrimRgb: st.device.screenScrimRgb,
+            }
+          : {}),
       })),
     },
   };
@@ -2899,7 +2948,9 @@ async function encodeShotStep2Frames(params: EncodeShotStep2Params): Promise<{ r
   const primaryDev = params.shot.devices[0]!;
   const primaryMotion = primaryDev.motion;
   const hasAnimatedScreenFx =
-    primaryDev.screenDimKeyframes.length > 0 || primaryDev.screenBlurKeyframes.length > 0;
+    primaryDev.screenDimKeyframes.length > 0 ||
+    primaryDev.screenBlurKeyframes.length > 0 ||
+    primaryDev.screenScrimKeyframes.length > 0;
   const held =
     !layered &&
     !hasAnimatedScreenFx &&

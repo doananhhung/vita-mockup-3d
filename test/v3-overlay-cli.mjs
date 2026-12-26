@@ -20,6 +20,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import {
+  computeOverlayAnimState,
   computeRectHomography,
   createOverlaySession,
   critiqueScene,
@@ -887,12 +888,250 @@ async function testSchemaCliReference() {
   }
 }
 
+async function testP4AnchorOriginSmoothWordAndPadlockFilter() {
+  const width = 1000;
+  const height = 1000;
+
+  // 1. Exact anchorOriginX / anchorOriginY alignment regardless of line length
+  const anchorTl = normalizeScene({
+    schemaVersion: "2.0",
+    resolution: { width, height },
+    shots: [{ id: "g1", kind: "graphic", durationSec: 2.0 }],
+    overlays: [
+      {
+        id: "left-short",
+        kind: "headline",
+        shotId: "g1",
+        text: "HI",
+        fontSizePx: 64,
+        align: "left",
+        anchor: { xRatio: 0.06, yRatio: 0.12 },
+        anchorOriginX: "left",
+        anchorOriginY: "top",
+        enterAnimation: "none",
+        exitAnimation: "none",
+      },
+      {
+        id: "left-long",
+        kind: "headline",
+        shotId: "g1",
+        text: "A MUCH LONGER HEADLINE LINE",
+        fontSizePx: 64,
+        align: "left",
+        anchor: { xRatio: 0.06, yRatio: 0.12 },
+        anchorOriginX: "left",
+        anchorOriginY: "top",
+        enterAnimation: "none",
+        exitAnimation: "none",
+      },
+      {
+        id: "right-bottom",
+        kind: "headline",
+        shotId: "g1",
+        text: "CORNER",
+        fontSizePx: 56,
+        align: "right",
+        anchor: { xRatio: 0.9, yRatio: 0.85 },
+        anchorOriginX: "right",
+        anchorOriginY: "bottom",
+        enterAnimation: "none",
+        exitAnimation: "none",
+      },
+      {
+        id: "center-default",
+        kind: "headline",
+        shotId: "g1",
+        text: "CENTERED",
+        fontSizePx: 56,
+        anchor: { xRatio: 0.5, yRatio: 0.5 },
+        enterAnimation: "none",
+        exitAnimation: "none",
+      },
+    ],
+  });
+
+  const measured = await measureOverlayRectsAtTime({
+    width,
+    height,
+    overlays: anchorTl.overlays,
+    timeSec: 0.5,
+  });
+  const byId = new Map(measured.map((m) => [m.overlay.id, m.rect]));
+  const rShort = byId.get("left-short");
+  const rLong = byId.get("left-long");
+  const rRightBot = byId.get("right-bottom");
+  const rCenter = byId.get("center-default");
+
+  assert.equal(rShort.x, 60, `left-short rect.x must lock to exact 0.06*1000=60, got ${rShort.x}`);
+  assert.equal(rShort.y, 120, `left-short rect.y must lock to exact 0.12*1000=120, got ${rShort.y}`);
+  assert.equal(rLong.x, 60, `left-long rect.x must lock to exact 60 regardless of width, got ${rLong.x}`);
+  assert.equal(rLong.y, 120, `left-long rect.y must lock to exact 120 regardless of height, got ${rLong.y}`);
+  assert.ok(rLong.width > rShort.width * 2, `Expected left-long (${rLong.width}) much wider than left-short (${rShort.width})`);
+  assert.ok(Math.abs(rRightBot.x + rRightBot.width - 900) <= 1, `right-bottom right edge must pin to 900, got ${rRightBot.x + rRightBot.width}`);
+  assert.ok(Math.abs(rRightBot.y + rRightBot.height - 850) <= 1, `right-bottom bottom edge must pin to 850, got ${rRightBot.y + rRightBot.height}`);
+  assert.ok(Math.abs(rCenter.x + rCenter.width / 2 - 500) <= 1, `default center X must center around 500, got ${rCenter.x + rCenter.width / 2}`);
+  assert.ok(Math.abs(rCenter.y + rCenter.height / 2 - 500) <= 1, `default center Y must center around 500, got ${rCenter.y + rCenter.height / 2}`);
+
+  // Also verify rendered pixels of left-short start near x=60 (not shifted left of 55)
+  const leftShortSess = await createOverlaySession({
+    width,
+    height,
+    overlays: anchorTl.overlays,
+    filter: (o) => o.id === "left-short",
+  });
+  const leftShortBox = activeAlphaBbox(Buffer.from(leftShortSess.renderFrameRgba(0.5)), width, height, 20);
+  assert.ok(leftShortBox.x >= 56 && leftShortBox.x <= 72, `Rendered left-short ink must start at x~60, got ${leftShortBox.x}`);
+
+  // 2. Smooth wordRevealDurationSec alpha ramp (0 -> 1) + vertical glide + stateKey expiry window
+  const smoothTl = normalizeScene({
+    schemaVersion: "2.0",
+    resolution: { width: 900, height: 500 },
+    shots: [{ id: "g1", kind: "graphic", durationSec: 2.5 }],
+    overlays: [
+      {
+        id: "smooth-wt",
+        kind: "headline",
+        slot: "center",
+        startSec: 0.0,
+        endSec: 2.2,
+        text: "ONE TWO",
+        fontSizePx: 88,
+        colorRgb: [255, 255, 255],
+        enterAnimation: "word_stagger",
+        exitAnimation: "none",
+        wordTimingsSec: [0.0, 0.5],
+        wordRevealDurationSec: 0.24,
+      },
+    ],
+  });
+  const smoothOv = smoothTl.overlays[0];
+  // stateKey must vary inside maxWt + revealDur (0.5 + 0.24 = 0.74) and stabilize after +0.04 (0.78)
+  const stEarly = computeOverlayAnimState(smoothOv, 0.68, 900, 500);
+  const stLate = computeOverlayAnimState(smoothOv, 0.72, 900, 500);
+  const stSettledA = computeOverlayAnimState(smoothOv, 0.85, 900, 500);
+  const stSettledB = computeOverlayAnimState(smoothOv, 0.95, 900, 500);
+  assert.notEqual(stEarly.stateKey, stLate.stateKey, "wordTimingKey must stay active across full wordRevealDurationSec");
+  assert.equal(stSettledA.stateKey, stSettledB.stateKey, "wordTimingKey must expire after maxWt + revealDur + 0.04");
+
+  const smoothSess = await createOverlaySession({ width: 900, height: 500, overlays: smoothTl.overlays });
+  const settledBuf = Buffer.from(smoothSess.renderFrameRgba(1.0));
+  const fullBox = activeAlphaBbox(settledBuf, 900, 500, 20);
+  const w2x0 = Math.floor(fullBox.x + fullBox.width * 0.52);
+  const w2x1 = fullBox.x + fullBox.width + 6;
+  const word2Stats = (buf) => {
+    let maxA = 0;
+    let sumY = 0;
+    let sumW = 0;
+    for (let y = 0; y < 500; y++) {
+      for (let x = w2x0; x < Math.min(900, w2x1); x++) {
+        const a = buf[(y * 900 + x) * 4 + 3];
+        if (a > maxA) maxA = a;
+        if (a >= 10) {
+          sumY += y * a;
+          sumW += a;
+        }
+      }
+    }
+    return { maxA, centroidY: sumW > 0 ? sumY / sumW : 0 };
+  };
+  const beforeW2 = word2Stats(Buffer.from(smoothSess.renderFrameRgba(0.49)));
+  const earlyW2 = word2Stats(Buffer.from(smoothSess.renderFrameRgba(0.52))); // dt=0.02, eased~0.23
+  const midW2 = word2Stats(Buffer.from(smoothSess.renderFrameRgba(0.60))); // dt=0.10, eased~0.80
+  const doneW2 = word2Stats(settledBuf);
+
+  assert.equal(beforeW2.maxA, 0, "Word 2 must have 0 alpha before its reveal timestamp");
+  assert.ok(
+    earlyW2.maxA >= 25 && earlyW2.maxA <= 110,
+    `Smooth wordRevealDurationSec must ramp alpha from 0 (not jump to 0.65=166!), got maxA=${earlyW2.maxA}`,
+  );
+  assert.ok(
+    midW2.maxA > earlyW2.maxA + 60 && doneW2.maxA >= 245,
+    `Alpha must rise smoothly (${earlyW2.maxA} -> ${midW2.maxA} -> ${doneW2.maxA})`,
+  );
+  assert.ok(
+    earlyW2.centroidY > doneW2.centroidY + 3.0 && earlyW2.centroidY > midW2.centroidY,
+    `Word 2 must glide smoothly upward into place (centroidY: ${earlyW2.centroidY.toFixed(1)} -> ${midW2.centroidY.toFixed(1)} -> ${doneW2.centroidY.toFixed(1)})`,
+  );
+
+  // 3. Padlock shackle-only slide_down + bodyOpacity: 0 + showKeyhole: false + glassWashOpacity + createOverlaySession filter
+  const lockTl = normalizeScene({
+    schemaVersion: "2.0",
+    resolution: { width: 600, height: 600 },
+    shots: [{ id: "g1", kind: "graphic", durationSec: 1.0 }],
+    overlays: [
+      {
+        id: "lock-slide-only",
+        kind: "motion_asset",
+        shotId: "g1",
+        anchor: { xRatio: 0.5, yRatio: 0.5 },
+        clipToShotTransition: true,
+        motionAsset: {
+          kind: "padlock",
+          sizePx: 220,
+          bodyOpacity: 0,
+          showKeyhole: false,
+          shackleMotion: "slide_down",
+          shackleWidthRatio: 0.56,
+          glassWashOpacity: 0.12,
+          triggerProgress: 0.5,
+          emitShockwave: false,
+        },
+      },
+      {
+        id: "post-label",
+        kind: "headline",
+        shotId: "g1",
+        text: "POST ONLY",
+        fontSizePx: 48,
+        anchor: { xRatio: 0.5, yRatio: 0.9 },
+        enterAnimation: "none",
+        exitAnimation: "none",
+        clipToShotTransition: false,
+      },
+    ],
+  });
+  const preSess = await createOverlaySession({
+    width: 600,
+    height: 600,
+    overlays: lockTl.overlays,
+    filter: (o) => o.clipToShotTransition === true,
+  });
+  const postSess = await createOverlaySession({
+    width: 600,
+    height: 600,
+    overlays: lockTl.overlays,
+    filter: (o) => o.clipToShotTransition === false,
+  });
+
+  const preOpen = Buffer.from(preSess.renderFrameRgba(0.1));
+  const preClose = Buffer.from(preSess.renderFrameRgba(0.55));
+  const postFrame = Buffer.from(postSess.renderFrameRgba(0.55));
+
+  // Center of card at t=0.1 (bodyOpacity=0, showKeyhole=false, before wash) must be 100% transparent
+  const centerOpen = getPixelRgba(preOpen, 600, 300, 300);
+  assert.equal(centerOpen[3], 0, `Shackle-only padlock card center must be 100% transparent when open, got alpha=${centerOpen[3]}`);
+  // Shackle strictly above top edge (y < 300 - 0.46*220*(600/1080) ~ 244) must have visible frosted pixels
+  const shacklePixels = countAlphaInRect(preOpen, 600, 600, 200, 120, 400, 250, 40);
+  assert.ok(shacklePixels > 100, `Expected visible frosted slide_down shackle above card, got ${shacklePixels} px`);
+  // Near closure (t=0.55), subtle glassWashOpacity=0.12 washes card center with alpha <= 35
+  const centerWash = getPixelRgba(preClose, 600, 300, 300);
+  assert.ok(
+    centerWash[3] > 0 && centerWash[3] <= 36,
+    `Expected subtle glass wash (0 < alpha <= 36) at closure, got alpha=${centerWash[3]}`,
+  );
+  // Filter isolation: preSess has 0 pixels in bottom headline band (y=500..590); postSess has >50 pixels there & 0 in shackle region
+  assert.equal(countAlphaInRect(preClose, 600, 600, 100, 500, 500, 595, 20), 0, "preSess filter must exclude post-label");
+  assert.ok(countAlphaInRect(postFrame, 600, 600, 100, 500, 500, 595, 20) > 50, "postSess filter must include post-label");
+  assert.equal(countAlphaInRect(postFrame, 600, 600, 200, 120, 400, 250, 20), 0, "postSess filter must exclude lock-slide-only");
+}
+
 async function main() {
   const tmpDir = await mkdtemp(path.join(os.tmpdir(), "vita-v3-overlay-cli-"));
   try {
     await testUiPopoutAndCacheInvalidation();
     await testMicroFxAndMotionAssets(tmpDir);
     await testTextAnimationsV3();
+    await testP4AnchorOriginSmoothWordAndPadlockFilter();
     await testProbeUvGridCliAndScene(tmpDir);
     await testAlignVoiceCliAndDiacritics(tmpDir);
     await testCritiqueExemptionsAndFootageVariety();
@@ -906,6 +1145,7 @@ async function main() {
             "ui_popout_and_cache_invalidation",
             "micro_fx_and_motion_assets",
             "text_animations_v3",
+            "p4_anchor_origin_smooth_word_and_padlock_filter",
             "probe_uv_grid_cli_and_scene",
             "align_voice_cli_and_diacritics",
             "critique_exemptions_and_footage_variety",

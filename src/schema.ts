@@ -9,7 +9,7 @@ import {
   type TypographyPresetId,
   type TypographyRoleDefaults,
 } from "./presets.js";
-import type { MotionAssetKind } from "./micro-fx.js";
+import type { MotionAssetKind, PadlockShackleMotion } from "./micro-fx.js";
 import type { UiPopoutMode } from "./popout.js";
 import { SFX_PRESET_IDS } from "./sfx-presets.js";
 import { CUSTOM_TRANSITION_TYPES } from "./transitions.js";
@@ -56,6 +56,8 @@ export const opacityKeyframeSchema = scalarKeyframeSchema.extend({
 export const screenDimKeyframeSchema = scalarKeyframeSchema.extend({
   value: z.number().min(0).max(1),
 });
+
+export const screenScrimKeyframeSchema = opacityKeyframeSchema;
 
 export const screenRedactRectSchema = z
   .object({
@@ -215,6 +217,9 @@ export type TransitionDirection = z.infer<typeof transitionDirectionSchema>;
 export const transitionIconStyleSchema = z.enum(["none", "check", "sparkle_check"]);
 export type TransitionIconStyle = z.infer<typeof transitionIconStyleSchema>;
 
+export const transitionPortalStyleSchema = z.enum(["clean_cutout", "framed"]);
+export type TransitionPortalStyle = z.infer<typeof transitionPortalStyleSchema>;
+
 export const shotTransitionSchema = z.object({
   type: shotTransitionTypeSchema.default("cut"),
   durationSec: z.number().min(0).max(2).optional(),
@@ -226,6 +231,8 @@ export const shotTransitionSchema = z.object({
   centerY: z.number().min(0).max(1).optional(),
   direction: transitionDirectionSchema.optional(),
   iconStyle: transitionIconStyleSchema.optional(),
+  portalStyle: transitionPortalStyleSchema.optional(),
+  ringWidthPx: z.number().min(0).max(200).optional(),
 });
 export type ShotTransitionConfig = z.infer<typeof shotTransitionSchema>;
 
@@ -302,6 +309,12 @@ export const overlayAnchorSchema = z.object({
   yRatio: z.number().min(0.05).max(0.95),
 });
 export type OverlayAnchorConfig = z.infer<typeof overlayAnchorSchema>;
+
+export const anchorOriginXSchema = z.enum(["left", "center", "right"]);
+export type AnchorOriginX = z.infer<typeof anchorOriginXSchema>;
+
+export const anchorOriginYSchema = z.enum(["top", "center", "bottom"]);
+export type AnchorOriginY = z.infer<typeof anchorOriginYSchema>;
 
 export const sfxPresetIdSchema = z.enum(SFX_PRESET_IDS);
 
@@ -405,6 +418,8 @@ export interface ShockwaveConfig {
 
 export const motionAssetKindSchema = z.enum(["padlock", "shield_check", "external"]);
 
+export const padlockShackleMotionSchema = z.enum(["swing", "slide_down"]);
+
 export const motionAssetConfigSchema = z.object({
   kind: motionAssetKindSchema,
   sizePx: z.number().positive().max(1200).optional(),
@@ -419,6 +434,10 @@ export const motionAssetConfigSchema = z.object({
   bodyColorRgb: rgbTupleSchema.optional(),
   shackleColorRgb: rgbTupleSchema.optional(),
   bodyOpacity: z.number().min(0).max(1).optional(),
+  showKeyhole: z.boolean().optional(),
+  shackleMotion: padlockShackleMotionSchema.optional(),
+  shackleWidthRatio: z.number().min(0.25).max(1.2).optional(),
+  glassWashOpacity: z.number().min(0).max(1).optional(),
   triggerProgress: z.number().min(0).max(1).optional(),
   openAngleDeg: z.number().min(0).max(90).optional(),
   openLiftRatio: z.number().min(0).max(1).optional(),
@@ -445,6 +464,10 @@ export interface MotionAssetConfig {
   bodyColorRgb?: [number, number, number];
   shackleColorRgb?: [number, number, number];
   bodyOpacity?: number;
+  showKeyhole?: boolean;
+  shackleMotion?: PadlockShackleMotion;
+  shackleWidthRatio?: number;
+  glassWashOpacity?: number;
   triggerProgress?: number;
   openAngleDeg?: number;
   openLiftRatio?: number;
@@ -497,6 +520,8 @@ export const overlaySchema = z
     rotationDeg: z.number().min(-180).max(180).default(0),
     zIndex: z.number().finite().default(0),
     anchor: overlayAnchorSchema.optional(),
+    anchorOriginX: anchorOriginXSchema.default("center"),
+    anchorOriginY: anchorOriginYSchema.default("center"),
     glow: overlayGlowSchema.optional(),
     keyframes: z.array(overlayKeyframe2DSchema).min(2).max(32).optional(),
     elevationShadow: z.boolean().default(false),
@@ -511,6 +536,8 @@ export const overlaySchema = z
     screenUv: z.tuple([z.number().min(0).max(1), z.number().min(0).max(1)]).optional(),
     deviceId: z.string().min(1).optional(),
     wordTimingsSec: z.array(z.number().min(0).max(120)).max(256).optional(),
+    wordRevealDurationSec: z.number().min(0.01).max(1.5).default(0.16),
+    clipToShotTransition: z.boolean().default(false),
     backdrop: overlayBackdropSchema.optional(),
     enterAnimation: overlayAnimationSchema.default("fade_up"),
     exitAnimation: overlayAnimationSchema.default("fade_up"),
@@ -880,6 +907,8 @@ export const deviceLayerSchema = z.object({
   screenDimKeyframes: z.array(screenDimKeyframeSchema).min(1).max(32).optional(),
   screenBlurKeyframes: z.array(blurKeyframeSchema).min(1).max(32).optional(),
   screenRedactRects: z.array(screenRedactRectSchema).max(32).optional(),
+  screenScrimKeyframes: z.array(screenScrimKeyframeSchema).min(1).max(32).optional(),
+  screenScrimRgb: rgbTupleSchema.optional(),
 });
 export type DeviceLayerConfig = z.infer<typeof deviceLayerSchema>;
 
@@ -897,6 +926,8 @@ export const shotSchema = z
     screenDimKeyframes: z.array(screenDimKeyframeSchema).min(1).max(32).optional(),
     screenBlurKeyframes: z.array(blurKeyframeSchema).min(1).max(32).optional(),
     screenRedactRects: z.array(screenRedactRectSchema).max(32).optional(),
+    screenScrimKeyframes: z.array(screenScrimKeyframeSchema).min(1).max(32).optional(),
+    screenScrimRgb: rgbTupleSchema.default([0, 0, 0]),
     footage: footageSchema.optional(),
     motion: shotMotionV2Schema.default({
       preset: "rise_in",
@@ -1007,6 +1038,8 @@ export interface ResolvedTransition {
   centerY?: number;
   direction?: TransitionDirection;
   iconStyle?: TransitionIconStyle;
+  portalStyle?: TransitionPortalStyle;
+  ringWidthPx?: number;
 }
 
 export interface ResolvedOverlay {
@@ -1040,6 +1073,8 @@ export interface ResolvedOverlay {
   rotationDeg: number;
   zIndex: number;
   anchor?: OverlayAnchorConfig;
+  anchorOriginX: AnchorOriginX;
+  anchorOriginY: AnchorOriginY;
   glow?: OverlayGlowConfig;
   keyframes?: OverlayKeyframe2D[];
   elevationShadow: boolean;
@@ -1054,6 +1089,8 @@ export interface ResolvedOverlay {
   screenUv?: [number, number];
   deviceId?: string;
   wordTimingsSec?: number[];
+  wordRevealDurationSec: number;
+  clipToShotTransition: boolean;
   backdrop?: {
     colorRgb: [number, number, number];
     opacity: number;
@@ -1095,6 +1132,8 @@ export interface ResolvedDeviceLayer {
   screenDimKeyframes: ScalarKeyframe[];
   screenBlurKeyframes: ScalarKeyframe[];
   screenRedactRects: ScreenRedactRectConfig[];
+  screenScrimKeyframes: ScalarKeyframe[];
+  screenScrimRgb: [number, number, number];
 }
 
 export interface ResolvedShot {
@@ -1113,6 +1152,8 @@ export interface ResolvedShot {
   screenDimKeyframes: ScalarKeyframe[];
   screenBlurKeyframes: ScalarKeyframe[];
   screenRedactRects: ScreenRedactRectConfig[];
+  screenScrimKeyframes: ScalarKeyframe[];
+  screenScrimRgb: [number, number, number];
   footage?: FootageConfig;
   motionPreset: ShotMotionPresetId;
   motion: ResolvedDeviceLayer["motion"];
@@ -1358,9 +1399,10 @@ function resolveOverlayWindow(
     const nextShot = shots[anchoredShot.shotIndex + 1];
     defaultStart = anchoredShot.outputStartFrame / fps;
     const rawEnd = (anchoredShot.outputStartFrame + anchoredShot.frameCount) / fps;
-    const cappedEnd = nextShot && nextShot.transitionIn.overlapFrames > 0
-      ? Math.max(defaultStart + 1 / fps, nextShot.outputStartFrame / fps)
-      : rawEnd;
+    const cappedEnd =
+      !item.clipToShotTransition && nextShot && nextShot.transitionIn.overlapFrames > 0
+        ? Math.max(defaultStart + 1 / fps, nextShot.outputStartFrame / fps)
+        : rawEnd;
     defaultEnd = Math.min(outputDurationSec, cappedEnd);
   }
   const startSec = item.startSec ?? defaultStart;
@@ -1508,6 +1550,10 @@ function cloneOverlayMotionAsset(cfg: OverlayConfig["motionAsset"]): MotionAsset
     ...(cfg.bodyColorRgb !== undefined ? { bodyColorRgb: cloneRgbTuple(cfg.bodyColorRgb) } : {}),
     ...(cfg.shackleColorRgb !== undefined ? { shackleColorRgb: cloneRgbTuple(cfg.shackleColorRgb) } : {}),
     ...(cfg.bodyOpacity !== undefined ? { bodyOpacity: cfg.bodyOpacity } : {}),
+    ...(cfg.showKeyhole !== undefined ? { showKeyhole: cfg.showKeyhole } : {}),
+    ...(cfg.shackleMotion !== undefined ? { shackleMotion: cfg.shackleMotion } : {}),
+    ...(cfg.shackleWidthRatio !== undefined ? { shackleWidthRatio: cfg.shackleWidthRatio } : {}),
+    ...(cfg.glassWashOpacity !== undefined ? { glassWashOpacity: cfg.glassWashOpacity } : {}),
     ...(cfg.triggerProgress !== undefined ? { triggerProgress: cfg.triggerProgress } : {}),
     ...(cfg.openAngleDeg !== undefined ? { openAngleDeg: cfg.openAngleDeg } : {}),
     ...(cfg.openLiftRatio !== undefined ? { openLiftRatio: cfg.openLiftRatio } : {}),
@@ -1577,6 +1623,8 @@ function toResolvedOverlay(
     opacity: item.opacity, offsetXPx: item.offsetXPx, offsetYPx: item.offsetYPx,
     rotationDeg: item.rotationDeg, zIndex: item.zIndex,
     ...(item.anchor ? { anchor: { ...item.anchor } } : {}),
+    anchorOriginX: item.anchorOriginX,
+    anchorOriginY: item.anchorOriginY,
     ...(item.glow ? { glow: { ...item.glow, colorRgb: cloneRgbTuple(item.glow.colorRgb) } } : {}),
     ...(item.keyframes ? { keyframes: item.keyframes.map((kf) => ({ ...kf })) } : {}),
     elevationShadow: item.elevationShadow, allowScreenOverlap: item.allowScreenOverlap,
@@ -1590,6 +1638,8 @@ function toResolvedOverlay(
     ...(item.screenUv !== undefined ? { screenUv: [item.screenUv[0], item.screenUv[1]] as [number, number] } : {}),
     ...(item.deviceId !== undefined ? { deviceId: item.deviceId } : {}),
     ...(item.wordTimingsSec !== undefined ? { wordTimingsSec: [...item.wordTimingsSec] } : {}),
+    wordRevealDurationSec: item.wordRevealDurationSec,
+    clipToShotTransition: item.clipToShotTransition,
     ...(item.backdrop ? { backdrop: { ...item.backdrop, colorRgb: cloneRgbTuple(item.backdrop.colorRgb) } } : {}),
     enterAnimation: item.enterAnimation, exitAnimation: item.exitAnimation,
     enterDurationSec: item.enterDurationSec, exitDurationSec: item.exitDurationSec,
@@ -1658,11 +1708,13 @@ function buildV1Shot(parsed: SceneConfig, totalFrames: number): ResolvedShot {
     screenDimKeyframes: [],
     screenBlurKeyframes: [],
     screenRedactRects: [],
+    screenScrimKeyframes: [],
+    screenScrimRgb: [0, 0, 0],
   };
   return {
     id: "shot-1", kind: "device", shotIndex: 0, startFrame: 0, frameCount: totalFrames, durationSec: parsed.durationSec,
     framing: "center", deviceBlurPx: 0, deviceBlurStartSec: 0, blurKeyframes: [], opacityKeyframes: [],
-    screenDimKeyframes: [], screenBlurKeyframes: [], screenRedactRects: [],
+    screenDimKeyframes: [], screenBlurKeyframes: [], screenRedactRects: [], screenScrimKeyframes: [], screenScrimRgb: [0, 0, 0],
     motionPreset: parsed.motion.archetype, motion: resolvedMotion, lighting: resolvedLighting,
     shadow: parsed.shadow, background: parsed.background, backgroundOrbs: [],
     ...(parsed.glassReflectionIntensity !== undefined ? { glassReflectionIntensity: parsed.glassReflectionIntensity } : {}),
@@ -1721,6 +1773,8 @@ function resolveShotTransition(
     ...(raw.centerY !== undefined ? { centerY: raw.centerY } : {}),
     ...(raw.direction !== undefined ? { direction: raw.direction } : {}),
     ...(raw.iconStyle !== undefined ? { iconStyle: raw.iconStyle } : {}),
+    ...(raw.portalStyle !== undefined ? { portalStyle: raw.portalStyle } : {}),
+    ...(raw.ringWidthPx !== undefined ? { ringWidthPx: raw.ringWidthPx } : {}),
   };
 }
 
@@ -1745,6 +1799,8 @@ function resolveSingleDeviceLayer(
   shotScreenDimKeyframes: ScalarKeyframe[],
   shotScreenBlurKeyframes: ScalarKeyframe[],
   shotScreenRedactRects: ScreenRedactRectConfig[],
+  shotScreenScrimKeyframes: ScalarKeyframe[],
+  shotScreenScrimRgb: [number, number, number],
 ): ResolvedDeviceLayer {
   const devGlass = dev.glassReflectionIntensity ?? shotGlassRef;
   const devScreen = dev.screenSegment ?? shot.screenSegment ?? parsed.screenClip;
@@ -1763,6 +1819,12 @@ function resolveSingleDeviceLayer(
   const devScreenRedact = dev.screenRedactRects !== undefined
     ? cloneScreenRedactRects(dev.screenRedactRects)
     : cloneScreenRedactRects(shotScreenRedactRects);
+  const devScreenScrim = dev.screenScrimKeyframes
+    ? dev.screenScrimKeyframes.map((k) => ({ ...k })).sort((a, b) => a.timeSec - b.timeSec)
+    : shotScreenScrimKeyframes.map((k) => ({ ...k }));
+  const devScreenScrimRgb = dev.screenScrimRgb
+    ? cloneRgbTuple(dev.screenScrimRgb)
+    : cloneRgbTuple(shotScreenScrimRgb);
   const isSingleDevice = (shot.devices?.length ?? 0) === 1;
   const resolvedFraming = dev.framing ?? (isSingleDevice ? shot.framing : "center");
   const resolvedViewport = dev.viewport ?? (isSingleDevice ? shot.viewport : undefined);
@@ -1778,6 +1840,7 @@ function resolveSingleDeviceLayer(
     ...(dev.focusRect ? { focusRect: dev.focusRect } : {}),
     blurKeyframes: devBlur, opacityKeyframes: devOpacity,
     screenDimKeyframes: devScreenDim, screenBlurKeyframes: devScreenBlur, screenRedactRects: devScreenRedact,
+    screenScrimKeyframes: devScreenScrim, screenScrimRgb: devScreenScrimRgb,
   };
 }
 
@@ -1791,6 +1854,8 @@ function resolveDeviceLayersForShot(
   shotScreenDimKeyframes: ScalarKeyframe[],
   shotScreenBlurKeyframes: ScalarKeyframe[],
   shotScreenRedactRects: ScreenRedactRectConfig[],
+  shotScreenScrimKeyframes: ScalarKeyframe[],
+  shotScreenScrimRgb: [number, number, number],
 ): ResolvedDeviceLayer[] {
   if (shot.kind === "graphic" || shot.kind === "footage") return [];
   if (!shot.devices || shot.devices.length === 0) {
@@ -1807,6 +1872,8 @@ function resolveDeviceLayersForShot(
       screenDimKeyframes: shotScreenDimKeyframes.map((k) => ({ ...k })),
       screenBlurKeyframes: shotScreenBlurKeyframes.map((k) => ({ ...k })),
       screenRedactRects: cloneScreenRedactRects(shotScreenRedactRects),
+      screenScrimKeyframes: shotScreenScrimKeyframes.map((k) => ({ ...k })),
+      screenScrimRgb: cloneRgbTuple(shotScreenScrimRgb),
     }];
   }
   return shot.devices
@@ -1816,6 +1883,7 @@ function resolveDeviceLayersForShot(
         parsed, shot, dev, shotLighting, shotGlassRef,
         shotBlurKeyframes, shotOpacityKeyframes,
         shotScreenDimKeyframes, shotScreenBlurKeyframes, shotScreenRedactRects,
+        shotScreenScrimKeyframes, shotScreenScrimRgb,
       ),
     }))
     .sort((a, b) => (a.layer.zIndex !== b.layer.zIndex ? a.layer.zIndex - b.layer.zIndex : a.order - b.order))
@@ -1844,10 +1912,15 @@ function resolveShotV2(
     ? shot.screenBlurKeyframes.map((k) => ({ ...k })).sort((a, b) => a.timeSec - b.timeSec)
     : [];
   const screenRedactRects = cloneScreenRedactRects(shot.screenRedactRects);
+  const screenScrimKeyframes = shot.screenScrimKeyframes
+    ? shot.screenScrimKeyframes.map((k) => ({ ...k })).sort((a, b) => a.timeSec - b.timeSec)
+    : [];
+  const screenScrimRgb = cloneRgbTuple(shot.screenScrimRgb);
   const devices = resolveDeviceLayersForShot(
     parsed, shot, shotLighting, glassRef,
     blurKeyframes, opacityKeyframes,
     screenDimKeyframes, screenBlurKeyframes, screenRedactRects,
+    screenScrimKeyframes, screenScrimRgb,
   );
   const primary = devices[0];
   const rawOrbs = shot.backgroundOrbs ?? parsed.backgroundOrbs ?? [];
@@ -1861,7 +1934,7 @@ function resolveShotV2(
     framing: primary?.framing ?? shot.framing,
     ...(primary?.viewport ? { viewport: { ...primary.viewport } } : shot.viewport ? { viewport: { ...shot.viewport } } : {}),
     deviceBlurPx: shot.deviceBlurPx, deviceBlurStartSec: shot.deviceBlurStartSec, blurKeyframes, opacityKeyframes,
-    screenDimKeyframes, screenBlurKeyframes, screenRedactRects,
+    screenDimKeyframes, screenBlurKeyframes, screenRedactRects, screenScrimKeyframes, screenScrimRgb,
     ...(footage ? { footage } : {}),
     motionPreset: primary?.motionPreset ?? shot.motion.preset,
     motion: primary?.motion ?? resolveShotMotionV2(shot.motion),

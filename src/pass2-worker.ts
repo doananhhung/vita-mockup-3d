@@ -20,6 +20,8 @@ export interface Pass2LayeredDeviceInit {
   screenDimKeyframes?: ScalarKeyframe[];
   screenBlurKeyframes?: ScalarKeyframe[];
   screenRedactRects?: ScreenRedactRectConfig[];
+  screenScrimKeyframes?: ScalarKeyframe[];
+  screenScrimRgb?: [number, number, number];
 }
 
 export interface Pass2LayeredWorkerConfig {
@@ -41,6 +43,8 @@ export interface Pass2WorkerInitData {
   screenDimKeyframes?: ScalarKeyframe[];
   screenBlurKeyframes?: ScalarKeyframe[];
   screenRedactRects?: ScreenRedactRectConfig[];
+  screenScrimKeyframes?: ScalarKeyframe[];
+  screenScrimRgb?: [number, number, number];
   includeMetaJson?: boolean;
   layered?: Pass2LayeredWorkerConfig;
 }
@@ -90,6 +94,7 @@ export interface Pass2WorkerError {
 interface WasmVideoCompositorHandle {
   update_screen(rgb: Uint8Array, width: number, height: number): void;
   set_screen_fx?(screenDim: number, screenBlurPx: number, redactRectsJson?: string): void;
+  set_screen_scrim?(opacity: number, r: number, g: number, b: number): void;
   composite_frame(
     metaJson: string,
     bodyRgba: Uint8Array,
@@ -149,31 +154,45 @@ function expandBboxForBlur(bbox: PixelBbox, radiusPx: number, width: number, hei
 
 interface ScreenFxTracker {
   readonly hasFx: boolean;
+  readonly hasScrim: boolean;
   readonly dimKeyframes: readonly ScalarKeyframe[];
   readonly blurKeyframes: readonly ScalarKeyframe[];
   readonly redactJson: string | undefined;
+  readonly scrimKeyframes: readonly ScalarKeyframe[];
+  readonly scrimRgb: readonly [number, number, number];
   initialized: boolean;
+  scrimInitialized: boolean;
   lastDim: number;
   lastBlur: number;
+  lastScrim: number;
 }
 
 function createScreenFxTracker(
   dimKeyframes: readonly ScalarKeyframe[] | undefined,
   blurKeyframes: readonly ScalarKeyframe[] | undefined,
   redactRects: readonly ScreenRedactRectConfig[] | undefined,
+  scrimKeyframes: readonly ScalarKeyframe[] | undefined,
+  scrimRgb: readonly [number, number, number] | undefined,
 ): ScreenFxTracker {
   const dims = dimKeyframes ?? [];
   const blurs = blurKeyframes ?? [];
   const rects = redactRects ?? [];
+  const scrims = scrimKeyframes ?? [];
   const hasFx = dims.length > 0 || blurs.length > 0 || rects.length > 0;
+  const hasScrim = scrims.length > 0;
   return {
     hasFx,
+    hasScrim,
     dimKeyframes: dims,
     blurKeyframes: blurs,
     redactJson: rects.length > 0 ? JSON.stringify(rects) : undefined,
+    scrimKeyframes: scrims,
+    scrimRgb: scrimRgb ?? [0, 0, 0],
     initialized: false,
+    scrimInitialized: false,
     lastDim: 0,
     lastBlur: 0,
+    lastScrim: 0,
   };
 }
 
@@ -182,29 +201,50 @@ function syncScreenFx(
   tracker: ScreenFxTracker,
   localSec: number,
 ): void {
-  if (!tracker.hasFx) return;
-  const dim =
-    tracker.dimKeyframes.length > 0
-      ? Math.max(0, Math.min(1, evaluateScalarKeyframes(tracker.dimKeyframes, localSec, 0)))
-      : 0;
-  const blur =
-    tracker.blurKeyframes.length > 0
-      ? Math.max(0, evaluateScalarKeyframes(tracker.blurKeyframes, localSec, 0))
-      : 0;
-  if (
-    tracker.initialized &&
-    Math.abs(dim - tracker.lastDim) <= 1e-5 &&
-    Math.abs(blur - tracker.lastBlur) <= 1e-5
-  ) {
-    return;
+  if (tracker.hasFx) {
+    const dim =
+      tracker.dimKeyframes.length > 0
+        ? Math.max(0, Math.min(1, evaluateScalarKeyframes(tracker.dimKeyframes, localSec, 0)))
+        : 0;
+    const blur =
+      tracker.blurKeyframes.length > 0
+        ? Math.max(0, evaluateScalarKeyframes(tracker.blurKeyframes, localSec, 0))
+        : 0;
+    if (
+      !tracker.initialized ||
+      Math.abs(dim - tracker.lastDim) > 1e-5 ||
+      Math.abs(blur - tracker.lastBlur) > 1e-5
+    ) {
+      if (typeof compositor.set_screen_fx !== "function") {
+        throw new Error("WASM VideoCompositor is missing set_screen_fx required for per-screen Pass 2 FX");
+      }
+      compositor.set_screen_fx(dim, blur, tracker.redactJson);
+      tracker.initialized = true;
+      tracker.lastDim = dim;
+      tracker.lastBlur = blur;
+    }
   }
-  if (typeof compositor.set_screen_fx !== "function") {
-    throw new Error("WASM VideoCompositor is missing set_screen_fx required for per-screen Pass 2 FX");
+  if (tracker.hasScrim) {
+    const scrim = Math.max(
+      0,
+      Math.min(1, evaluateScalarKeyframes(tracker.scrimKeyframes, localSec, 0)),
+    );
+    if (!tracker.scrimInitialized || Math.abs(scrim - tracker.lastScrim) > 1e-5) {
+      if (typeof compositor.set_screen_scrim !== "function") {
+        throw new Error(
+          "WASM VideoCompositor is missing set_screen_scrim required for perceptual Pass 2 screen scrim",
+        );
+      }
+      compositor.set_screen_scrim(
+        scrim,
+        tracker.scrimRgb[0],
+        tracker.scrimRgb[1],
+        tracker.scrimRgb[2],
+      );
+      tracker.scrimInitialized = true;
+      tracker.lastScrim = scrim;
+    }
   }
-  compositor.set_screen_fx(dim, blur, tracker.redactJson);
-  tracker.initialized = true;
-  tracker.lastDim = dim;
-  tracker.lastBlur = blur;
 }
 
 function syncScreenTexture(
@@ -266,6 +306,8 @@ function runFastWorkerLoop(
     init.screenDimKeyframes,
     init.screenBlurKeyframes,
     init.screenRedactRects,
+    init.screenScrimKeyframes,
+    init.screenScrimRgb,
   );
   const fps = Math.max(1, init.fps ?? 30);
   let lastScreenId = -1;
@@ -332,7 +374,13 @@ function runLayeredWorkerLoop(
     (d) => new wasm.VideoCompositor(init.width, init.height, d.pass2ParamsJson),
   );
   const deviceScreenFxTrackers = layered.devices.map((d) =>
-    createScreenFxTracker(d.screenDimKeyframes, d.screenBlurKeyframes, d.screenRedactRects),
+    createScreenFxTracker(
+      d.screenDimKeyframes,
+      d.screenBlurKeyframes,
+      d.screenRedactRects,
+      d.screenScrimKeyframes,
+      d.screenScrimRgb,
+    ),
   );
   const fastSingleCompositor =
     layered.fastSingleParamsJson && layered.staticBgRgb && layered.devices.length === 1
@@ -344,6 +392,8 @@ function runLayeredWorkerLoop(
           layered.devices[0].screenDimKeyframes,
           layered.devices[0].screenBlurKeyframes,
           layered.devices[0].screenRedactRects,
+          layered.devices[0].screenScrimKeyframes,
+          layered.devices[0].screenScrimRgb,
         )
       : null;
   const cachedScreens: CachedWorkerScreen[] = layered.devices.map(() => ({

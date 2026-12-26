@@ -595,7 +595,8 @@ export function computeOverlayAnimState(
     for (const wt of overlay.wordTimingsSec) {
       if (wt > maxWt) maxWt = wt;
     }
-    if (elapsed <= maxWt + 0.09) {
+    const revealDur = Math.max(0.01, overlay.wordRevealDurationSec ?? 0.16);
+    if (elapsed <= maxWt + revealDur + 0.04) {
       wordTimingKey = `:wt${Math.round(elapsed * 1000)}`;
     }
   }
@@ -1349,6 +1350,7 @@ function drawRichLineWithWordTimings(
   let consumed = 0;
   ctx.textAlign = "left";
   const lastTiming = wordTimingsSec[wordTimingsSec.length - 1] ?? 0;
+  const revealDur = Math.max(0.01, block.overlay.wordRevealDurationSec ?? 0.16);
   for (let w = 0; w < words.length; w++) {
     const tok = words[w]!;
     const isWordToken = /\S/.test(tok.word);
@@ -1357,14 +1359,16 @@ function drawRichLineWithWordTimings(
     const revealAtSec = timingIdx < wordTimingsSec.length ? wordTimingsSec[timingIdx]! : lastTiming;
     if (block.anim.elapsedSec >= revealAtSec - 1e-6) {
       const dt = Math.max(0, block.anim.elapsedSec - revealAtSec);
-      const eased = easeOutCubic(Math.min(1, dt / 0.07));
-      const tokenX = measureKerningSafeTokenX(ctx, lineStartX, prefix, tok.word);
-      ctx.save();
-      ctx.globalAlpha = block.anim.opacity * (0.65 + 0.35 * eased);
-      const yShift = (1 - eased) * Math.round(8 * scale);
-      ctx.fillStyle = rgbaCss(tok.highlighted ? block.overlay.accentRgb : block.overlay.colorRgb, 1);
-      ctx.fillText(tok.word, tokenX, lineY + yShift);
-      ctx.restore();
+      const eased = easeOutCubic(Math.min(1, dt / revealDur));
+      if (eased > 0.004) {
+        const tokenX = measureKerningSafeTokenX(ctx, lineStartX, prefix, tok.word);
+        ctx.save();
+        ctx.globalAlpha = block.anim.opacity * eased;
+        const yShift = (1 - eased) * Math.round(18 * scale);
+        ctx.fillStyle = rgbaCss(tok.highlighted ? block.overlay.accentRgb : block.overlay.colorRgb, 1);
+        ctx.fillText(tok.word, tokenX, lineY + yShift);
+        ctx.restore();
+      }
     }
     prefix += tok.word;
   }
@@ -1781,6 +1785,10 @@ function drawSpatialFxContent(
         ...(cfg.shackleColorRgb !== undefined ? { shackleColorRgb: cfg.shackleColorRgb } : {}),
         ...(cfg.accentRgb !== undefined ? { accentRgb: cfg.accentRgb } : {}),
         ...(cfg.bodyOpacity !== undefined ? { bodyOpacity: cfg.bodyOpacity } : {}),
+        ...(cfg.showKeyhole !== undefined ? { showKeyhole: cfg.showKeyhole } : {}),
+        ...(cfg.shackleMotion !== undefined ? { shackleMotion: cfg.shackleMotion } : {}),
+        ...(cfg.shackleWidthRatio !== undefined ? { shackleWidthRatio: cfg.shackleWidthRatio } : {}),
+        ...(cfg.glassWashOpacity !== undefined ? { glassWashOpacity: cfg.glassWashOpacity } : {}),
         ...(cfg.triggerProgress !== undefined ? { triggerProgress: cfg.triggerProgress } : {}),
         ...(cfg.openAngleDeg !== undefined ? { openAngleDeg: cfg.openAngleDeg } : {}),
         ...(cfg.openLiftRatio !== undefined ? { openLiftRatio: cfg.openLiftRatio } : {}),
@@ -1965,7 +1973,11 @@ function layoutAnchoredOverlays(
     const anchor = entry.overlay.anchor!;
     const cx = anchor.xRatio * width + entry.overlay.offsetXPx * scale + entry.anim.translateXPx;
     const cy = anchor.yRatio * height + entry.overlay.offsetYPx * scale + entry.anim.translateYPx;
-    return { block, rect: makeRect(cx - block.boxW / 2, cy - block.boxH / 2, block.boxW, block.boxH) };
+    const originX = entry.overlay.anchorOriginX ?? "center";
+    const originY = entry.overlay.anchorOriginY ?? "center";
+    const rectX = originX === "left" ? cx : originX === "right" ? cx - block.boxW : cx - block.boxW / 2;
+    const rectY = originY === "top" ? cy : originY === "bottom" ? cy - block.boxH : cy - block.boxH / 2;
+    return { block, rect: makeRect(rectX, rectY, block.boxW, block.boxH) };
   });
 }
 
@@ -2261,15 +2273,17 @@ export async function createOverlaySession(options: {
   edgeScrims?: EdgeScrimConfig[];
   safeZone?: SafeZonePresetId;
   layoutSafeZone?: SafeZonePresetId;
+  filter?: (overlay: ResolvedOverlay) => boolean;
 }): Promise<OverlaySession> {
   const safeZone: SafeZonePresetId = options.safeZone ?? "none";
   const layoutSafeZone: SafeZonePresetId = options.layoutSafeZone ?? "none";
   const edgeScrims = options.edgeScrims ?? [];
-  if (options.overlays.length === 0 && edgeScrims.length === 0 && safeZone === "none") {
+  const filteredOverlays = options.filter ? options.overlays.filter(options.filter) : options.overlays;
+  if (filteredOverlays.length === 0 && edgeScrims.length === 0 && safeZone === "none") {
     return { width: options.width, height: options.height, renderFrameRgba: () => null };
   }
   const mod = await requireCanvasModule();
-  const assets = await loadOverlayImages(mod, options.overlays, true);
+  const assets = await loadOverlayImages(mod, filteredOverlays, true);
   const ctx = mod.createCanvas(options.width, options.height).getContext("2d");
   let lastKey = "";
   let cachedBuffer: Buffer | null = null;
@@ -2277,7 +2291,7 @@ export async function createOverlaySession(options: {
     width: options.width, height: options.height,
     renderFrameRgba(timeSec: number, screenContexts?: readonly OverlayScreenContext[]): Uint8Array | null {
       const { activeBySlot, anchored, spatialFx, frameKey } = collectActiveOverlaysBySlot(
-        options.overlays, timeSec, options.width, options.height, safeZone, screenContexts,
+        filteredOverlays, timeSec, options.width, options.height, safeZone, screenContexts,
       );
       if (activeBySlot.size === 0 && anchored.length === 0 && spatialFx.length === 0 && edgeScrims.length === 0 && safeZone === "none") return null;
       if (cachedBuffer && frameKey === lastKey) return cachedBuffer;
@@ -2285,7 +2299,7 @@ export async function createOverlaySession(options: {
       cachedBuffer = paintOverlayFrame({
         ctx, mod, width: options.width, height: options.height,
         activeBySlot, anchored, spatialFx, edgeScrims,
-        hasAnyOverlays: options.overlays.length > 0, safeZone, layoutSafeZone, assets,
+        hasAnyOverlays: filteredOverlays.length > 0, safeZone, layoutSafeZone, assets,
         ...(screenContexts ? { screenContexts } : {}),
       });
       return cachedBuffer;

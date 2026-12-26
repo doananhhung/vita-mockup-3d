@@ -19,16 +19,19 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import {
+  buildFootageDecodeArgs,
   createInlineStep3Compositor,
   inspectMedia,
   invertMat3RowMajor,
   normalizeScene,
+  openFootageDecodePipe,
+  openRawVideoReadPipe,
   openScreenDecodePipe,
+  projectSceneCheckpoints,
   renderContactSheet,
   renderPreview,
   renderVideo,
 } from "../dist/index.js";
-import { openFootageDecodePipe, openRawVideoReadPipe } from "../dist/media.js";
 
 const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -966,6 +969,363 @@ async function testScreenContextsThroughInlineAndRenderVideo(assets) {
   };
 }
 
+async function testPerceptualScreenScrimEndToEnd(assets) {
+  assert.equal(typeof buildFootageDecodeArgs, "function", "buildFootageDecodeArgs must be re-exported from dist/index.js");
+
+  const buildScrimScene = (extraShot = {}) => ({
+    schemaVersion: "2.0",
+    resolution: { width: 180, height: 320 },
+    fps: 30,
+    safeZone: "none",
+    shots: [
+      {
+        id: "scrim-device",
+        kind: "device",
+        durationSec: 0.6, // 18 frames
+        background: { type: "solid", rgb: [240, 244, 250] },
+        viewport: { centerX: 0.5, centerY: 0.5, heightRatio: 0.78 },
+        motion: { preset: "gentle_float", yawStartDeg: 28, yawEndDeg: 28, pitchDeg: 0, rollDeg: 0, floatAmplitude: 0 },
+        screenSegment: { path: assets.checkerScreen, startSec: 0, holdEndFrame: true, keepAudio: false },
+        screenScrimKeyframes: [
+          { timeSec: 0.0, value: 0.0, easing: "linear" },
+          { timeSec: 0.2, value: 0.0, easing: "linear" },
+          { timeSec: 0.5, value: 0.75, easing: "ease_out_cubic" },
+        ],
+        screenScrimRgb: [0, 0, 0],
+        ...extraShot,
+      },
+    ],
+  });
+
+  const baseScrimScene = buildScrimScene();
+  const scrimCheckpoints = await projectSceneCheckpoints(normalizeScene(baseScrimScene));
+  const scrBox = scrimCheckpoints[0].screenBbox;
+  assert.ok(scrBox.width > 40 && scrBox.height > 100, `Expected visible screenBbox, got ${JSON.stringify(scrBox)}`);
+  const scrX0 = Math.round(scrBox.x + scrBox.width * 0.25);
+  const scrX1 = Math.round(scrBox.x + scrBox.width * 0.75);
+  const scrY0 = Math.round(scrBox.y + scrBox.height * 0.25);
+  const scrY1 = Math.round(scrBox.y + scrBox.height * 0.75);
+
+  const measureScreenAndBorder = (frame) => {
+    let screenSum = 0;
+    let screenCnt = 0;
+    for (let y = scrY0; y < scrY1; y++) {
+      for (let x = scrX0; x < scrX1; x++) {
+        const i = (y * 180 + x) * 3;
+        screenSum += (frame[i] + frame[i + 1] + frame[i + 2]) / 3;
+        screenCnt++;
+      }
+    }
+    let bgSum = 0;
+    let bgCnt = 0;
+    for (let y = 6; y < 24; y++) {
+      for (let x = 6; x < 174; x++) {
+        const i = (y * 180 + x) * 3;
+        bgSum += (frame[i] + frame[i + 1] + frame[i + 2]) / 3;
+        bgCnt++;
+      }
+    }
+    return { screenLuma: screenSum / screenCnt, bgLuma: bgSum / bgCnt };
+  };
+
+  // 1. Parallel worker path (workerCount: 2)
+  const workerOut = path.join(OUT_DIR, "scrim-workers.mp4");
+  await renderVideo({
+    scene: baseScrimScene,
+    outputPath: workerOut,
+    cacheDir: path.join(OUT_DIR, "cache-scrim-workers"),
+    runtime: { enableStep2Cache: false, workerCount: 2, msaaSamples: 1 },
+  });
+  const workerFrames = await decodeAllFrames(workerOut, 180, 320, 30);
+  assert.equal(workerFrames.length, 18);
+  const earlyW = measureScreenAndBorder(workerFrames[1]);
+  const lateW = measureScreenAndBorder(workerFrames[16]);
+  assert.ok(
+    lateW.screenLuma < earlyW.screenLuma * 0.42,
+    `Worker screenScrim=0.75 must perceptually darken screen (early=${earlyW.screenLuma.toFixed(1)}, late=${lateW.screenLuma.toFixed(1)})`,
+  );
+  assert.ok(
+    Math.abs(lateW.bgLuma - earlyW.bgLuma) < 2.0,
+    `Non-screen background/bezel must stay invariant under screenScrim (early=${earlyW.bgLuma.toFixed(1)}, late=${lateW.bgLuma.toFixed(1)})`,
+  );
+
+  // Check exposed 3D titanium body/chassis pixels strictly OUTSIDE screenBbox (with 3px H.264 margin)
+  let bezelDiffSum = 0;
+  let bezelPx = 0;
+  for (let y = 25; y < 295; y++) {
+    for (let x = 20; x < 160; x++) {
+      const insideScreenMargin =
+        x >= scrBox.x - 3 &&
+        x <= scrBox.x + scrBox.width + 3 &&
+        y >= scrBox.y - 3 &&
+        y <= scrBox.y + scrBox.height + 3;
+      if (insideScreenMargin) continue;
+      const i = (y * 180 + x) * 3;
+      const eLuma = (workerFrames[1][i] + workerFrames[1][i + 1] + workerFrames[1][i + 2]) / 3;
+      if (eLuma < 120) {
+        bezelDiffSum +=
+          Math.abs(workerFrames[16][i] - workerFrames[1][i]) +
+          Math.abs(workerFrames[16][i + 1] - workerFrames[1][i + 1]) +
+          Math.abs(workerFrames[16][i + 2] - workerFrames[1][i + 2]);
+        bezelPx++;
+      }
+    }
+  }
+  assert.ok(bezelPx > 100, `Expected exposed dark titanium body/bezel pixels outside screenBbox, got ${bezelPx}`);
+  assert.ok(
+    bezelDiffSum / (bezelPx * 3) < 5.0,
+    `Device body/bezel pixels in H.264 MP4 must remain crisp & untouched by screenScrim (avgDiff=${(bezelDiffSum / (bezelPx * 3)).toFixed(2)}, px=${bezelPx})`,
+  );
+
+  // 1b. Single-threaded stateful VideoCompositor path (workerCount: 1)
+  const singleOut = path.join(OUT_DIR, "scrim-single-thread.mp4");
+  await renderVideo({
+    scene: baseScrimScene,
+    outputPath: singleOut,
+    cacheDir: path.join(OUT_DIR, "cache-scrim-st"),
+    runtime: { enableStep2Cache: false, workerCount: 1, msaaSamples: 1 },
+  });
+  const singleFrames = await decodeAllFrames(singleOut, 180, 320, 30);
+  const lateS = measureScreenAndBorder(singleFrames[16]);
+  assert.ok(
+    lateS.screenLuma < earlyW.screenLuma * 0.42,
+    `Single-threaded VideoCompositor must apply screenScrim=0.75 (late=${lateS.screenLuma.toFixed(1)} vs early=${earlyW.screenLuma.toFixed(1)})`,
+  );
+
+  // 1c. Lossless renderPreview comparison proves BIT-FOR-BIT zero diff on all 3D body/bezel pixels!
+  const prevEarlyPng = path.join(OUT_DIR, "preview-scrim-early.png");
+  const prevLatePng = path.join(OUT_DIR, "preview-scrim-late.png");
+  await renderPreview({ scene: baseScrimScene, outputPath: prevEarlyPng, frameIndex: 1, transparent: false, runtime: { msaaSamples: 1 } });
+  await renderPreview({ scene: baseScrimScene, outputPath: prevLatePng, frameIndex: 16, transparent: false, runtime: { msaaSamples: 1 } });
+  const prevEarlyRgb = (await decodeAllFrames(prevEarlyPng, 180, 320, 30))[0];
+  const prevLateRgb = (await decodeAllFrames(prevLatePng, 180, 320, 30))[0];
+  let losslessBezelMaxDiff = 0;
+  let losslessBezelPx = 0;
+  for (let y = 25; y < 295; y++) {
+    for (let x = 20; x < 160; x++) {
+      const insideScreenMargin =
+        x >= scrBox.x - 3 &&
+        x <= scrBox.x + scrBox.width + 3 &&
+        y >= scrBox.y - 3 &&
+        y <= scrBox.y + scrBox.height + 3;
+      if (insideScreenMargin) continue;
+      const i = (y * 180 + x) * 3;
+      if ((prevEarlyRgb[i] + prevEarlyRgb[i + 1] + prevEarlyRgb[i + 2]) / 3 < 120) {
+        const d = Math.max(
+          Math.abs(prevLateRgb[i] - prevEarlyRgb[i]),
+          Math.abs(prevLateRgb[i + 1] - prevEarlyRgb[i + 1]),
+          Math.abs(prevLateRgb[i + 2] - prevEarlyRgb[i + 2]),
+        );
+        if (d > losslessBezelMaxDiff) losslessBezelMaxDiff = d;
+        losslessBezelPx++;
+      }
+    }
+  }
+  assert.ok(losslessBezelPx > 100);
+  assert.equal(losslessBezelMaxDiff, 0, `Lossless body/bezel pixels must be bit-identical under screenScrim (maxDiff=${losslessBezelMaxDiff})`);
+
+  // 2. Layered fastSingleCompositor worker path with screenScrimKeyframes
+  const layeredOut = path.join(OUT_DIR, "scrim-layered-fast.mp4");
+  await renderVideo({
+    scene: buildScrimScene({
+      backgroundOrbs: [{ colorRgb: [56, 189, 248], opacity: 0.15, centerX: 0.5, centerY: 0.5, radius: 0.5, driftX: 0, driftY: 0 }],
+      blurKeyframes: [{ timeSec: 0, value: 4 }, { timeSec: 0.15, value: 0 }],
+    }),
+    outputPath: layeredOut,
+    cacheDir: path.join(OUT_DIR, "cache-scrim-layered"),
+    runtime: { enableStep2Cache: false, workerCount: 2, msaaSamples: 1 },
+  });
+  const layeredFrames = await decodeAllFrames(layeredOut, 180, 320, 30);
+  const lateL = measureScreenAndBorder(layeredFrames[16]);
+  assert.ok(
+    lateL.screenLuma < earlyW.screenLuma * 0.42,
+    `fastSingleCompositor must apply screenScrim=0.75 (late=${lateL.screenLuma.toFixed(1)} vs early=${earlyW.screenLuma.toFixed(1)})`,
+  );
+
+  // 3. Stateless preview path (composite_pass2_frame_v2) with tinted screenScrimRgb
+  const tintedPreviewPng = path.join(OUT_DIR, "preview-scrim-tinted.png");
+  await renderPreview({
+    scene: buildScrimScene({ screenScrimRgb: [20, 40, 220] }),
+    outputPath: tintedPreviewPng,
+    frameIndex: 16,
+    transparent: false,
+    runtime: { msaaSamples: 1 },
+  });
+  const tintedFrame = (await decodeAllFrames(tintedPreviewPng, 180, 320, 30))[0];
+  let sumR = 0;
+  let sumB = 0;
+  let cnt = 0;
+  for (let y = scrY0; y < scrY1; y++) {
+    for (let x = scrX0; x < scrX1; x++) {
+      const i = (y * 180 + x) * 3;
+      sumR += tintedFrame[i];
+      sumB += tintedFrame[i + 2];
+      cnt++;
+    }
+  }
+  assert.ok(
+    sumB / cnt > sumR / cnt + 85,
+    `Tinted screenScrimRgb=[20,40,220] must push screen strongly blue (R=${(sumR / cnt).toFixed(1)}, B=${(sumB / cnt).toFixed(1)})`,
+  );
+
+  return {
+    earlyScreenLuma: Number(earlyW.screenLuma.toFixed(1)),
+    lateWorkerScreenLuma: Number(lateW.screenLuma.toFixed(1)),
+    lateLayeredScreenLuma: Number(lateL.screenLuma.toFixed(1)),
+    tintedMeanR: Number((sumR / cnt).toFixed(1)),
+    tintedMeanB: Number((sumB / cnt).toFixed(1)),
+  };
+}
+
+async function testClipToShotTransitionEndToEnd(assetsDir) {
+  // Generate a wide solid-white logo PNG (500x200, aspect 2.5:1) centered on a 360x360 frame
+  // (maxWidthRatio: 0.95 -> rendered 342x137px, spanning x=9..351, y=111..248).
+  // At transition midpoint (progress=0.50 exact: localFrame=5 of 11 overlap frames), the
+  // circle_iris_out radius on 360x360 is ~160px from center (180,180), so:
+  // - center (180,180) (dist 0px) reveals the white logo INSIDE the circle;
+  // - early transition (progress=0.333, radius ~45px) keeps (90,180) (deep inside logo, outside circle) 100% blue fromRgb24;
+  // - midpoint (progress=0.50, radius ~160px) keeps (14,180) (inside logo bbox, outside circle) & corner (20,20) 100% fromRgb24!
+  const logoPngPath = path.join(assetsDir, "clip-test-logo.png");
+  runFfmpegSync(
+    ["-y", "-v", "error", "-f", "lavfi", "-i", "color=c=white:s=500x200:d=0.1", "-frames:v", "1", logoPngPath],
+    "generate clipTestLogo",
+  );
+
+  const clipScene = {
+    schemaVersion: "2.0",
+    resolution: { width: 360, height: 360 },
+    fps: 30,
+    safeZone: "none",
+    edgeScrims: [{ position: "bottom", colorRgb: [0, 0, 0], opacity: 0.35, heightRatio: 0.18 }],
+    shots: [
+      {
+        id: "act-from",
+        kind: "graphic",
+        durationSec: 1.0, // 30 frames
+        background: { type: "solid", rgb: [20, 60, 210] }, // pure blue
+      },
+      {
+        id: "act-to",
+        kind: "graphic",
+        durationSec: 1.0, // 30 frames, overlap 11 (Math.round(0.37 * 30) = 11 <= floor(30*0.45)=13) -> outputStartFrame = 19
+        background: { type: "solid", rgb: [210, 40, 110] },
+        transitionIn: {
+          type: "circle_iris_out",
+          durationSec: 0.37,
+          centerX: 0.5,
+          centerY: 0.5,
+          ringWidthPx: 0,
+        },
+      },
+    ],
+    overlays: [
+      {
+        id: "act-to-logo",
+        kind: "logo",
+        shotId: "act-to",
+        imagePath: logoPngPath,
+        anchor: { xRatio: 0.5, yRatio: 0.5 },
+        maxWidthRatio: 0.95,
+        maxHeightPx: 420,
+        enterAnimation: "none",
+        exitAnimation: "none",
+        clipToShotTransition: true,
+      },
+    ],
+  };
+
+  const timeline = normalizeScene(clipScene);
+  assert.equal(timeline.shots[1].transitionIn.overlapFrames, 11);
+  assert.equal(timeline.outputTotalFrames, 49);
+
+  const verifyClippedVideo = async (mp4Path, label) => {
+    const frames = await decodeAllFrames(mp4Path, 360, 360, 30);
+    assert.equal(frames.length, 49, `${label}: expected 49 output frames`);
+
+    // Shot 2 overlap frames: output frames 19..29 (localFrame 0..10).
+    // - outputFrame 22 (localFrame 3): progress = 4/12 = 0.333 -> radius ~45px
+    // - outputFrame 24 (localFrame 5): progress = 6/12 = 0.500 EXACT -> radius ~160px
+    const fEarly = frames[22];
+    const fMid = frames[24];
+
+    const earlyCenterPx = samplePixelRgb(fEarly, 360, 180, 180);
+    const earlyOutsideLogoPx = samplePixelRgb(fEarly, 360, 90, 180); // dist 90 > 45px, deep inside white logo bbox!
+    assert.ok(
+      earlyCenterPx[0] > 230 && earlyCenterPx[1] > 230 && earlyCenterPx[2] > 230,
+      `${label}: t=0.33 center inside circle must reveal white logo, got ${JSON.stringify(earlyCenterPx)}`,
+    );
+    assert.ok(
+      earlyOutsideLogoPx[2] > 180 && earlyOutsideLogoPx[0] < 45 && earlyOutsideLogoPx[1] < 85,
+      `${label}: t=0.33 pixel (90,180) inside logo bbox but outside circle must stay 100% blue fromRgb24, got ${JSON.stringify(earlyOutsideLogoPx)}`,
+    );
+
+    const midCenterPx = samplePixelRgb(fMid, 360, 180, 180);
+    const midEdgeLogoPx = samplePixelRgb(fMid, 360, 14, 180); // dist 166 > 160px, inside logo bbox (x=9..351), outside circle!
+    const midCornerPx = samplePixelRgb(fMid, 360, 20, 20); // dist 226 > 160px
+    assert.ok(
+      midCenterPx[0] > 230 && midCenterPx[1] > 230 && midCenterPx[2] > 230,
+      `${label}: t=0.50 center inside circle must reveal white logo, got ${JSON.stringify(midCenterPx)}`,
+    );
+    assert.ok(
+      midEdgeLogoPx[2] > 180 && midEdgeLogoPx[0] < 45 && midEdgeLogoPx[1] < 85,
+      `${label}: t=0.50 pixel (14,180) inside logo bbox but OUTSIDE circle must stay 100% blue fromRgb24, got ${JSON.stringify(midEdgeLogoPx)}`,
+    );
+    assert.ok(
+      midCornerPx[2] > 180 && midCornerPx[0] < 45,
+      `${label}: t=0.50 corner outside circle must stay 100% blue fromRgb24, got ${JSON.stringify(midCornerPx)}`,
+    );
+
+    // After transition finishes (outputFrame 36), full logo spans (14,180), (90,180), (180,180) as white
+    const fPost = frames[36];
+    const postLeftLogoPx = samplePixelRgb(fPost, 360, 14, 180);
+    const postMidLogoPx = samplePixelRgb(fPost, 360, 90, 180);
+    assert.ok(
+      postLeftLogoPx[0] > 230 && postLeftLogoPx[1] > 230 && postLeftLogoPx[2] > 230,
+      `${label}: post-transition logo pixel (14,180) must be white, got ${JSON.stringify(postLeftLogoPx)}`,
+    );
+    assert.ok(
+      postMidLogoPx[0] > 230 && postMidLogoPx[1] > 230 && postMidLogoPx[2] > 230,
+      `${label}: post-transition logo pixel (90,180) must be white, got ${JSON.stringify(postMidLogoPx)}`,
+    );
+
+    // Verify bottom edgeScrim (opacity 0.35 on magenta [210,40,110]) is applied ONCE (not doubled!):
+    // Single pass at bottom edge y=354: R ~ 210 * (1 - 0.32) ~ 142; double pass would drop R to ~ 96!
+    const bottomEdgePx = samplePixelRgb(fPost, 360, 180, 354);
+    assert.ok(
+      bottomEdgePx[0] > 125 && bottomEdgePx[0] < 175,
+      `${label}: edgeScrim must be applied once (not doubled!), got bottom pixel ${JSON.stringify(bottomEdgePx)}`,
+    );
+
+    return { earlyCenterPx, earlyOutsideLogoPx, midCenterPx, midEdgeLogoPx, postLeftLogoPx, bottomEdgePx };
+  };
+
+  // Path 1: enableStep2Cache: true (runStep3FromStep2File custom transition path)
+  const cachedMp4 = path.join(OUT_DIR, "clip-transition-step2-on.mp4");
+  const cacheDirOn = path.join(OUT_DIR, "cache-clip-on");
+  await renderVideo({
+    scene: clipScene,
+    outputPath: cachedMp4,
+    cacheDir: cacheDirOn,
+    runtime: { enableStep2Cache: true, workerCount: 2, msaaSamples: 1 },
+  });
+  const cachedStats = await verifyClippedVideo(cachedMp4, "clipToShotTransition (step2Cache:true)");
+
+  // Path 2: enableStep2Cache: false (createInlineStep3Compositor direct path)
+  const inlineMp4 = path.join(OUT_DIR, "clip-transition-step2-off.mp4");
+  await renderVideo({
+    scene: clipScene,
+    outputPath: inlineMp4,
+    cacheDir: path.join(OUT_DIR, "cache-clip-off"),
+    runtime: { enableStep2Cache: false, workerCount: 2, msaaSamples: 1 },
+  });
+  const inlineStats = await verifyClippedVideo(inlineMp4, "clipToShotTransition (step2Cache:false)");
+
+  // Verify zero temp PNGs inside Step 2 cache directory
+  assert.equal((await findFilesByExt(cacheDirOn, ".png")).length, 0, "Zero temp PNGs allowed in cache dir");
+
+  return { cachedStats, inlineStats };
+}
+
 async function main() {
   await rm(OUT_DIR, { recursive: true, force: true });
   await mkdir(OUT_DIR, { recursive: true });
@@ -978,6 +1338,8 @@ async function main() {
     const mixedReport = await testMixedPipelineCachedAndInline(assets);
     const previewReport = await testPreviewAndContactSheet(assets);
     const contextReport = await testScreenContextsThroughInlineAndRenderVideo(assets);
+    const scrimReport = await testPerceptualScreenScrimEndToEnd(assets);
+    const clipTransitionReport = await testClipToShotTransitionEndToEnd(assetsDir);
 
     console.log(
       JSON.stringify(
@@ -988,6 +1350,8 @@ async function main() {
           mixedReport,
           previewReport,
           contextReport,
+          scrimReport,
+          clipTransitionReport,
         },
         null,
         2,
