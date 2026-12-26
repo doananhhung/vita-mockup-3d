@@ -9,7 +9,7 @@ Follow this playbook when building 3D device mockup commercials in a CPU-only sa
    npm install --no-audit --no-fund ./vita-mockup-3d-*.tgz
    ```
 2. **Never grep `dist/scene/schema.d.ts`:** Run `npx vita-mockup-3d schema` (or `schema overlay` / `schema shot`) for the complete compact JSON field reference (`< 80` lines).
-3. **Never write ad-hoc `ffmpeg`/`PIL` frame-check scripts:** Use `npx vita-mockup-3d probe --scene scene.v1.json --time 2.5 --out probe.png` (1 Full HD frame with `0.1-0.9` grid + `overlayId`/`screen` boxes in `< 1s`), `contact-sheet`, `analyze-ref <ref.mp4>`, `diff-scene`, and `compare <a.mp4> <b.mp4> --out cmp.png --diff-mask`.
+3. **Never write ad-hoc `ffmpeg`/`PIL` frame-check scripts:** Use `npx vita-mockup-3d probe --scene scene.v1.json --time 2.5 --out probe.png` (1 Full HD frame with `0.1-0.9` grid + `overlayId`/`screen` boxes in `< 1s`), `contact-sheet`, `analyze-ref <ref.mp4>`, `diff-scene`, and `compare <a.mp4> <b.mp4> --out cmp.png --diff-mask`. Looking at the recording itself is another matter: `analyze-app` gives the times of its changes, and a frame taken out with FFmpeg at such a time shows a tap.
 4. **Auto-Critique Guard:** `npx vita-mockup-3d render` automatically runs `critiqueScene` first and aborts on `errorCount > 0` (`--skip-critique` to override). Leave `lineHeight` out for uppercase multi-line Vietnamese headlines.
 
 This text describes the package it comes with. Older releases have fewer devices and do not know `action`, `cutout`, `foldKeyframes` or the storyboards below.

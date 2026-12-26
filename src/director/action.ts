@@ -316,7 +316,7 @@ export function solveActionShot(input: ActionShotInput): ActionShot {
   if (k < kRead * (1 - EPS)) {
     warnings.push({
       code: "ACTION_TEXT_TOO_SMALL",
-      message: `Shot "${shotId}": action.textPx = ${Number(textPx.toFixed(2))} renders at ${(textPx * k).toFixed(1)} px, below ${((kRead * textPx)).toFixed(1)} px. Use a smaller action.rect, show less text, or use a taller frame.`,
+      message: `Shot "${shotId}": action.textPx = ${Number(textPx.toFixed(2))} renders at ${(textPx * k).toFixed(1)} px, below ${((kRead * textPx)).toFixed(1)} px. ${action.textPx === undefined ? "That letter height is an estimate; measure the capital letters in the recording and set action.textPx first. " : ""}Use a smaller action.rect, show less text, or use a taller frame.`,
     });
   }
   if (k > MAX_SHARP_ENLARGEMENT * (1 + EPS)) {

@@ -293,6 +293,9 @@ test("errors: excluded fields", () => {
 test("warnings carry their codes", () => {
   const codes = (over) => solveActionShot(base(over)).warnings.map((w) => w.code);
   assert.deepEqual(codes({ action: { startSec: 2, endSec: 4, rect: [0, 0, 540, 1170], textPx: 8 } }), ["ACTION_TEXT_TOO_SMALL"]);
+  const message = (textPx) => solveActionShot(base({ action: { startSec: 2, endSec: 4, rect: [0, 0, 540, 1170], ...textPx } })).warnings[0].message;
+  assert.match(message({}), /is an estimate; measure/);
+  assert.doesNotMatch(message({ textPx: 8 }), /estimate/);
   assert.deepEqual(
     codes({ recording: { width: 270, height: 585 }, action: { startSec: 2, endSec: 4, rect: [20, 100, 100, 50], textPx: 8 } }),
     ["RECORDING_TOO_SMALL"],
