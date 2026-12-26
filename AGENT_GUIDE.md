@@ -47,6 +47,7 @@ npx vita-mockup-3d moments scene.v1.json --confirm --save scene.v2.json
 | Colour, theme, pace, music | Letter colours that can be read on them |
 | Whether it is a good ad: look at it | What is measurably wrong with it |
 
+- `schema brief` lists every field of the brief, with an example.
 - Read `guide storytelling-and-copy` before you write the words.
 - `missing` in the output is what only you or the creator can answer. Do not fill it with invented facts.
 - `decisions` says for each shot what was chosen, why, and what else there is. When the creator wants another view for one shot, put it in `choices` of the brief: `"choices": { "endcard": "name and button only" }`. `without` leaves shots out, `variant` gives other camera moves.

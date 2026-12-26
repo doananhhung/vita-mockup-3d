@@ -449,7 +449,7 @@ export function getRecipeTemplate(id: RecipeId): SceneConfigV2Input {
   return RECIPE_CATALOG[id].buildScene();
 }
 
-export type SchemaSectionId = "all" | "scene" | "shot" | "overlay" | "audio";
+export type SchemaSectionId = "all" | "scene" | "shot" | "overlay" | "audio" | "brief";
 
 // test/schema.test.mjs checks every field name, quoted value and a..b range here against the schema.
 const SCHEMA_SECTIONS: Readonly<Record<Exclude<SchemaSectionId, "all">, string>> = {
@@ -498,6 +498,17 @@ const SCHEMA_SECTIONS: Readonly<Record<Exclude<SchemaSectionId, "all">, string>>
     '- callout?: { badgeText?, metaRightText?, subtitle?, iconPath?, cardFillRgb?, cardOpacity?: 0.1..1, radiusPx?: 0..96, minWidthRatio?: 0.1..0.95, paddingXPx?: 4..120, paddingYPx?: 4..120, iconSizePx? }',
     '- donut?: { slices: [{ value, colorRgb }], sizePx?: 80..900, thicknessRatio?: 0.1..0.48, startAngleDeg?, sweepDurationSec?: 0..10, gapDeg?: 0..8, centerFillRgb?, centerCounter? }',
   ].join("\n"),
+  brief: [
+    '## Brief (the input of `direct`, not a part of a scene). Unknown keys are errors.',
+    '- purpose: "feature_demo"|"tutorial"|"brand"|"device"|"mood"',
+    '- recording: { path, sha256?, moments?: [{ id, kind: "action"|"result", startSec, endSec?, rect?: [x,y,w,h], expect?, minVisibleSec?: 1..30, check? }] } (max 12; as in recordings of a scene. An action needs endSec; take check out once you have looked)',
+    '- copy: { hook?: string[] (max 3), problem?, promise?, moments?: { [id of a moment]: caption, or "" for none }, facts?: string[] (max 3), factsTitle?, strengths?: string[] (max 2), overview?, name?, cta? } (up to 80 characters each; *accent* and line breaks work. promise, name, cta and a caption for each moment are asked for in missing; the others add a shot each)',
+    '- aspect?: "9:16"|"4:5"|"1:1"|"16:9" (default "9:16"), safeZone?: "none"|"tiktok"|"reels"|"shorts" (default "tiktok" for 9:16, else "none")',
+    '- theme?: "apple_light"|"midnight_dark"|"warm_editorial"|"neon_dynamic"|"fintech_ice" (default "apple_light"), brandRgb?: [r,g,b] (button, emphasis, word shots), deviceId?',
+    '- pace?: "lively"|"calm" (default "lively"), maxDurationSec?: 5..60, music?: path, variant?: 0..1000 (other camera moves)',
+    '- choices?: { [shotId]: a name from alternatives in decisions }, without?: string[] (shots to leave out)',
+    '- Example: { "purpose": "feature_demo", "recording": { "path": "app.mp4", "moments": [{ "id": "pick", "kind": "action", "startSec": 2.1, "endSec": 2.6, "rect": [40,900,300,120] }, { "id": "done", "kind": "result", "startSec": 4, "rect": [40,300,800,500] }] }, "copy": { "hook": ["..."], "promise": "...", "moments": { "pick": "...", "done": "..." }, "name": "...", "cta": "..." } }',
+  ].join("\n"),
   audio: [
     '## Audio (audio)',
     '- clipAudio?: { enabled?, volumeDb?: -60..12, fadeInSec?, fadeOutSec? } (every clip with keepAudio is heard)',
@@ -518,7 +529,7 @@ export function getCompactSchemaReference(section: SchemaSectionId = "all"): str
     return [SCHEMA_SECTIONS.scene, SCHEMA_SECTIONS.shot, SCHEMA_SECTIONS.overlay, SCHEMA_SECTIONS.audio].join("\n\n");
   }
   if (!Object.hasOwn(SCHEMA_SECTIONS, section)) {
-    throw new Error(`Unknown schema section "${String(section)}". Valid: all, scene, shot, overlay, audio`);
+    throw new Error(`Unknown schema section "${String(section)}". Valid: all, ${Object.keys(SCHEMA_SECTIONS).join(", ")}`);
   }
   return SCHEMA_SECTIONS[section];
 }

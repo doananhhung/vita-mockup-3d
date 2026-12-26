@@ -5,7 +5,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { approveScene, confirmRecordings, critiqueScene, directAd, draftBrief, improveScene, normalizeScene } from "../dist/index.js";
+import { adBriefSchema, approveScene, confirmRecordings, critiqueScene, directAd, draftBrief, getCompactSchemaReference, improveScene, normalizeScene } from "../dist/index.js";
 import { ffmpeg, freshDir } from "./helpers.mjs";
 
 const dir = freshDir("direct");
@@ -106,6 +106,19 @@ test("a missing result is left for a decision, never dropped", async () => {
   assert.equal(ok, false);
   assert.ok(open.some(({ code, momentId }) => code === "MOMENT_NOT_SHOWN" && momentId === "done"));
   assert.deepEqual(next.recordings, without.recordings);
+});
+
+test("schema brief names every field, and its example is a valid brief", () => {
+  const reference = getCompactSchemaReference("brief");
+  for (const key of [...Object.keys(adBriefSchema.shape), ...Object.keys(adBriefSchema.shape.recording.shape), ...Object.keys(adBriefSchema.shape.copy.parse({}))]) assert.match(reference, new RegExp(`\\b${key}\\b`), key);
+  assert.equal(adBriefSchema.safeParse(JSON.parse(reference.match(/Example: (.*)$/m)[1])).success, true);
+  for (const key of ["problem", "promise", "factsTitle", "overview", "name", "cta"]) assert.match(reference, new RegExp(`${key}\\?`));
+});
+
+test("a tall ad keeps clear of the buttons of TikTok unless the brief says otherwise", async () => {
+  assert.equal((await quick({})).scene.safeZone, "tiktok");
+  assert.equal((await quick({ safeZone: "shorts" })).scene.safeZone, "shorts");
+  assert.equal((await quick({ aspect: "4:5" })).scene.safeZone, "none");
 });
 
 test("the commands go from a recording to a scene", () => {

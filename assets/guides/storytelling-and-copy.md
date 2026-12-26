@@ -12,14 +12,14 @@ Máy tính được góc quay, thời lượng và chỗ đặt chữ. Chọn đ
 
 Một quảng cáo ngắn chỉ nên có một kết quả và một đến ba thao tác dẫn tới nó.
 
-| Phần trong brief | Vai trò | Ví dụ cho app đặt sân |
+| Phần trong brief | Vai trò | Ví dụ cho một app gửi xe |
 | :--- | :--- | :--- |
-| `hook` | một đến ba chữ rất ngắn, đúng tình huống của người xem | "Tối nay" / "đánh cầu" / "không?" |
-| `problem` | điều bực mình khi chưa có app | "Sân nào còn?" |
-| `promise` | điều người xem nhận được, không phải tên tính năng | "Sân trống *gần bạn*" |
-| `moments` | nói thêm điều hình chưa nói; "" nếu hình đã đủ rõ | "Chọn giờ" |
-| `strengths` | một câu ngắn để nghỉ mắt | "Rủ thêm bạn đi" |
-| `cta` | việc làm tiếp theo, gọi đúng tên | "Đặt sân tối nay" |
+| `hook` | một đến ba chữ rất ngắn, đúng tình huống của người xem | "Trễ rồi" / "còn tìm chỗ?" |
+| `problem` | điều bực mình khi chưa có app | "Vòng thêm *lần nữa*?" |
+| `promise` | điều người xem nhận được, không phải tên tính năng | "Biết chỗ trống *trước khi tới*" |
+| `moments` | nói thêm điều hình chưa nói; "" nếu hình đã đủ rõ | "Giữ chỗ" |
+| `strengths` | một câu ngắn để nghỉ mắt | "Cổng tự mở" (chỉ khi app làm được) |
+| `cta` | việc làm tiếp theo, gọi đúng tên | "Giữ chỗ gần đây" |
 
 ## Viết lời
 
@@ -29,7 +29,7 @@ Một quảng cáo ngắn chỉ nên có một kết quả và một đến ba t
 | Gộp nhiều ý: "Tính năng X, Y, Z trong tầm tay" | Một ý rõ nhất |
 | Tự khen: "Trải nghiệm đỉnh cao", "Giao diện hiện đại" | Để hình tự chứng minh, không viết |
 | Khẩu hiệu chung: "Một chạm cho mọi hóa đơn" | Việc cụ thể mà bản quay cho thấy |
-| "Khám phá ngay", "Tìm hiểu thêm" | Động từ của chính app: "Tạo ghi chú đầu tiên" |
+| "Khám phá ngay", "Tìm hiểu thêm" | Động từ của chính app: "Giữ chỗ gần đây" |
 
 - Hai đến sáu từ một dòng, tối đa hai dòng. Đọc thành tiếng: vấp thì viết lại.
 - Không mở nhiều câu liên tiếp bằng cùng một động từ.

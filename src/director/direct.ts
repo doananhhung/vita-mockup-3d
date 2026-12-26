@@ -6,7 +6,7 @@
  * long it has to be, where camera, phone and texts go. Every choice is listed and can be changed.
  */
 import { z } from "zod";
-import { DEFAULT_DEVICE_ID, momentSchema, normalizeScene, purposeSchema, type MomentConfig, type SceneConfigV2Input } from "../scene/schema.js";
+import { DEFAULT_DEVICE_ID, momentSchema, normalizeScene, purposeSchema, safeZonePresetSchema, type MomentConfig, type SceneConfigV2Input } from "../scene/schema.js";
 import { describeUnknownName } from "../scene/suggest.js";
 import { critiqueScene, computeWcagContrastRatio as contrast, type CritiqueIssue } from "./critique.js";
 import { ASPECT_RESOLUTIONS, listThemePresets } from "./guide.js";
@@ -30,6 +30,8 @@ export const adBriefSchema = strict({
     moments: z.array(momentSchema).max(12).default([]),
   }),
   aspect: z.enum(["9:16", "4:5", "1:1", "16:9"]).default("9:16"),
+  /** Whose buttons to keep clear of. Without it, TikTok's for 9:16. */
+  safeZone: safeZonePresetSchema.optional(),
   theme: z.enum(["apple_light", "midnight_dark", "warm_editorial", "neon_dynamic", "fintech_ice"]).default("apple_light"),
   /** The colour of the brand, for button, emphasis and word shots. */
   brandRgb: z.tuple([z.number().int().min(0).max(255), z.number().int().min(0).max(255), z.number().int().min(0).max(255)]).optional(),
@@ -230,9 +232,12 @@ function openingPlans(material: Material): Plan[] {
   const problem = copy.problem;
   if (problem !== undefined) {
     const sec = Math.max(1, lengthOf(readingSec(problem) + 0.2, pace));
+    // The phones are dark, so they stand out only before something light.
+    const behind: Vec3 = contrast(theme.ctaTextRgb, [0, 0, 0]) >= 10 ? theme.ctaTextRgb : [244, 245, 248];
+    const ink: Vec3 = contrast(theme.ctaFillRgb, behind) >= 3 ? theme.ctaFillRgb : [12, 14, 20];
     plans.push({
       id: "problem", role: "problem", why: "Names what is annoying today, so that the promise means something.", optional: 2,
-      takes: [{ name: "phone rises under the words", shot: risingPhoneShot(look, "problem", sec, theme.ctaTextRgb), texts: [bigWord(look, "problem", problem, theme.ctaFillRgb, { enterAnimation: "word_stagger", enterDurationSec: Math.min(0.45, sec / 2) })] }],
+      takes: [{ name: "phone rises under the words", shot: risingPhoneShot(look, "problem", sec, behind), texts: [bigWord(look, "problem", problem, ink, { enterAnimation: "word_stagger", enterDurationSec: Math.min(0.45, sec / 2) })] }],
     });
   }
   const promise = pace === "calm" && hooks[0] !== undefined && copy.promise === undefined ? hooks[0] : wordsFor(material, copy.promise, "promise", "what the viewer gets, in 3 to 8 words");
@@ -422,7 +427,7 @@ function assemble(material: Material, plans: Plan[], picked: number[]): SceneCon
     at += shot.durationSec;
   });
   return structuredClone({
-    schemaVersion: "2.0", purpose: brief.purpose, deviceId: brief.deviceId, resolution: { ...ASPECT_RESOLUTIONS[brief.aspect] }, fps: 30, safeZone: "none",
+    schemaVersion: "2.0", purpose: brief.purpose, deviceId: brief.deviceId, resolution: { ...ASPECT_RESOLUTIONS[brief.aspect] }, fps: 30, safeZone: brief.safeZone ?? (brief.aspect === "9:16" ? "tiktok" : "none"),
     lighting: { preset: theme.lightingPreset }, typographyPreset: theme.typographyPreset, background: theme.background, backgroundOrbs: theme.backgroundOrbs,
     recordings: [{ path: brief.recording.path, ...(brief.recording.sha256 ? { sha256: brief.recording.sha256 } : {}), moments: brief.recording.moments }],
     ...(brief.music ? { audio: { bgm: { path: brief.music } } } : {}),

@@ -11,6 +11,7 @@ A contribution build. It does not continue 2.4 to 2.6 of the main branch.
 
 ### Added
 - `direct`: works out an ad from a brief, which says what the video is for, what happens in the recording, and the words. The shots, their lengths and cameras follow from it, and every choice is listed and can be changed. `direct --draft` starts the brief from a recording.
+- `schema brief` lists every field of the brief for `direct`. A 9:16 ad from a brief keeps clear of TikTok's buttons unless `safeZone` says otherwise, and its problem shot puts the dark phone before a light ground.
 - `guide storytelling-and-copy`: what to tell and how to word it, based on the guide of 2.5.0 by Hùng Đoàn (466d55f).
 - `improve`: repairs what `critique` measures and numbers can repair, in rounds that are logged and can be gone back to. It keeps words, order and requirements.
 - Issues of `critique` carry the repair as numbers in `fix` where there is one.
