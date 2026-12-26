@@ -273,3 +273,6 @@ export {
   type RunBenchmarkV2Options,
   type RunBenchmarkV2Result,
 } from "./bench.js";
+export { project } from "./project/index.js";
+export { validateProjectScene } from "./project/validate.js";
+export type { ProjectAPI, Command as ProjectCommand, Rules as ProjectRules, Result as ProjectResult } from "./project/contract.js";

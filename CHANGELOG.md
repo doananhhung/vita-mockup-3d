@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.0.0-contrib.3 - Unreleased
+
+- Added the experimental project/v1 Node and CLI interfaces for brief or scene input, scoped edits, recording review, local bundles and output checks.
+- Added validateProjectScene for duration, format, CTA and moment constraints. See [Hybrid projects](docs/project-v1.md) for limits.
+
 ## 3.0.0-contrib.2 - 2026-12-26
 
 - Studio M is the default light rig for v2 scenes without a preset and for the midnight_dark theme.

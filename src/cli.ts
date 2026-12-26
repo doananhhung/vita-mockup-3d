@@ -833,6 +833,7 @@ async function handleBench(rest: string[]): Promise<void> {
 
 async function main(): Promise<void> {
   const [command, ...args] = process.argv.slice(2);
+  if (command === "project") return (await import("./project/cli.js")).projectCLI(args);
   const known = command !== undefined && Object.hasOwn(COMMANDS, command);
   if (known && args.some((arg) => arg === "--help" || arg === "-h")) {
     console.log(usage(command));

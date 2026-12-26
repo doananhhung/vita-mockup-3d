@@ -1,5 +1,7 @@
 # AGENT_GUIDE.md: Operating `vita-mockup-3d` in Vita Dream Sandbox
 
+For iterative drafts and scoped edits, see [Hybrid projects](docs/project-v1.md). Use a separate project root, explicit frame constraints and one version per idea. Review recording evidence before confirming. Only record an approval when the creator chose that version.
+
 For schema 2.0, start with [Studio M](docs/studio-m.md). Keep the selected device and light rig when editing. Adjust `lighting.effects` selectively. Set `glassReflectionIntensity` to 0 for a glare-free display. Use `fit: "contain"` for a portrait recording on the Duo main screen and supply a cover clip when available.
 
 Follow this playbook when building 3D device mockup commercials in a CPU-only sandbox (Node 20+, FFmpeg 5.1+, preinstalled `@napi-rs/canvas` via `NODE_PATH`, no GPU). Never patch files inside `node_modules/vita-mockup-3d`.
