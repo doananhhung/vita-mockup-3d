@@ -1,5 +1,7 @@
 # vita-mockup-3d
 
+[Studio M settings and migration](docs/studio-m.md) covers the default v2 finish, camera glass, screen reflections and floating shadows for all three bundled devices.
+
 CPU-only 3-step 3D device mockup commercial video renderer built in Rust (WebAssembly SIMD `v128`) and TypeScript for GPU-free sandboxes such as Vita Dream (Linux ARM64, 2 vCPU).
 
 ## AI Agent Quickstart (Read First)

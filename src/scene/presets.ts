@@ -1,11 +1,12 @@
 /**
  * Calibrated v2 Stage 2A creative presets:
- * - 6 studio lighting rigs mapped to spherical lights + HDRI environment
+ * - 7 studio lighting rigs mapped to spherical lights + HDRI environment
  * - 5 framing presets reserving negative space for overlays
  * - Commercial shot motion presets + focusRect zoom helpers
  */
 
 export type LightingPresetId =
+  | "studio_m"
   | "studio_dark"
   | "studio_bright"
   | "dramatic_rim"
@@ -168,13 +169,54 @@ export interface SphericalLightSpec {
 export interface LightingPresetDefinition {
   id: LightingPresetId;
   displayName: string;
-  envPreset: "studio" | "studio_bright";
+  envPreset: "studio" | "studio_bright" | "studio_m";
   envIntensity: number;
   envRotationDeg: number;
   exposure: number;
   toneMapping: "aces" | "neutral" | "linear";
   lights: SphericalLightSpec[];
 }
+
+const rim: LightingPresetDefinition = {
+  id: "dramatic_rim",
+  displayName: "Dramatic Rim (Dark Background Separation)",
+  envPreset: "studio",
+  envIntensity: 0.95,
+  envRotationDeg: 12,
+  exposure: 1.02,
+  toneMapping: "aces",
+  lights: [
+    {
+      role: "key",
+      kind: "spot",
+      azimuthDeg: -18,
+      elevationDeg: 16,
+      distance: 0.38,
+      colorRgb: [248, 250, 255],
+      intensity: 0.24,
+      angleDeg: 14,
+      softness: 0.92,
+    },
+    {
+      role: "rim",
+      kind: "directional",
+      azimuthDeg: -125,
+      elevationDeg: 20,
+      distance: 1.0,
+      colorRgb: [215, 230, 255],
+      intensity: 0.48,
+    },
+    {
+      role: "rim",
+      kind: "directional",
+      azimuthDeg: 125,
+      elevationDeg: 16,
+      distance: 1.0,
+      colorRgb: [235, 242, 255],
+      intensity: 0.42,
+    },
+  ],
+};
 
 export const LIGHTING_PRESETS: Readonly<Record<LightingPresetId, LightingPresetDefinition>> = {
   studio_dark: {
@@ -239,45 +281,13 @@ export const LIGHTING_PRESETS: Readonly<Record<LightingPresetId, LightingPresetD
       },
     ],
   },
-  dramatic_rim: {
-    id: "dramatic_rim",
-    displayName: "Dramatic Rim (Dark Background Separation)",
-    envPreset: "studio",
-    envIntensity: 0.95,
-    envRotationDeg: 12,
-    exposure: 1.02,
-    toneMapping: "aces",
-    lights: [
-      {
-        role: "key",
-        kind: "spot",
-        azimuthDeg: -18,
-        elevationDeg: 16,
-        distance: 0.38,
-        colorRgb: [248, 250, 255],
-        intensity: 0.24,
-        angleDeg: 14,
-        softness: 0.92,
-      },
-      {
-        role: "rim",
-        kind: "directional",
-        azimuthDeg: -125,
-        elevationDeg: 20,
-        distance: 1.0,
-        colorRgb: [215, 230, 255],
-        intensity: 0.48,
-      },
-      {
-        role: "rim",
-        kind: "directional",
-        azimuthDeg: 125,
-        elevationDeg: 16,
-        distance: 1.0,
-        colorRgb: [235, 242, 255],
-        intensity: 0.42,
-      },
-    ],
+  dramatic_rim: rim,
+  studio_m: {
+    ...rim,
+    id: "studio_m",
+    displayName: "Device Studio M",
+    envPreset: "studio_m",
+    envRotationDeg: 0,
   },
   soft_editorial: {
     id: "soft_editorial",

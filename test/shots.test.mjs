@@ -222,7 +222,7 @@ function buildV2MultishotScene(clipPath, bgImgPath) {
 }
 
 function verifySchemaAndCatalogs() {
-  assert.equal(listLightingPresets().length, 6);
+  assert.equal(listLightingPresets().length, 7);
   for (const preset of ["rise_in", "orbit_showcase", "focus_zoom", "tilt_settle", "side_dock", "hero_outro"]) {
     assert.ok(listMotionPresets().includes(preset));
   }

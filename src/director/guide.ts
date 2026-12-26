@@ -53,7 +53,7 @@ const THEME_CATALOG: Readonly<Record<ThemePresetId, ThemePresetDefinition>> = {
     inkRgb: [10, 12, 16], mutedRgb: [71, 85, 105], accentRgb: [10, 126, 56], ctaFillRgb: [14, 16, 20], ctaTextRgb: [255, 255, 255], scrimRgb: [246, 248, 251],
   },
   midnight_dark: {
-    id: "midnight_dark", displayName: "Midnight Indigo Dark", lightingPreset: "dramatic_rim", typographyPreset: "minimal_keynote",
+    id: "midnight_dark", displayName: "Midnight Indigo Dark", lightingPreset: "studio_m", typographyPreset: "minimal_keynote",
     background: { type: "radial_gradient", innerRgb: [52, 72, 118], outerRgb: [10, 14, 26], centerX: 0.5, centerY: 0.58, radius: 0.78 },
     backgroundOrbs: [
       { colorRgb: [56, 189, 248], opacity: 0.14, centerX: 0.16, centerY: 0.14, radius: 0.42, driftX: 0.015, driftY: 0.012 },
@@ -459,7 +459,7 @@ const SCHEMA_SECTIONS: Readonly<Record<Exclude<SchemaSectionId, "all">, string>>
     '- deviceId?: string (default "iphone-18-pro-max"; the `devices` command lists all), materialMode?: "realistic"',
     '- safeZone?: "none" | "tiktok" | "reels" | "shorts" (default "none")',
     '- typographyPreset?: "editorial_clean" | "minimal_keynote" | "editorial_serif" | "bold_campaign"',
-    '- lighting?: { preset?: "studio_dark"|"studio_bright"|"dramatic_rim"|"soft_editorial"|"warm_golden"|"dual_color_accent", envPreset?, envIntensity?: 0..5, envRotationDeg?, exposure?: 0.1..4, toneMapping?: "aces"|"neutral"|"linear", spotIntensity?: 0..5, lights?: SphericalLight[] }',
+    '- lighting?: { preset?: "studio_m"|"studio_dark"|"studio_bright"|"dramatic_rim"|"soft_editorial"|"warm_golden"|"dual_color_accent", effects?: { finish?, lens?, glass?, softShadow? } (boolean flags, default true), envPreset?, envIntensity?: 0..5, envRotationDeg?, exposure?: 0.1..4, toneMapping?: "aces"|"neutral"|"linear", spotIntensity?: 0..5, lights?: SphericalLight[] }',
     '- SphericalLight: { role: "key"|"fill"|"rim", kind?: "spot"|"directional"|"point", azimuthDeg: -180..180, elevationDeg: -90..90, intensity: 0..10, distance?, colorRgb?, angleDeg?: 3..80, softness?: 0..1 }',
     '- shadow?: { mode?: "floating"|"floor"|"none", opacity?: 0..1, offsetY? }, glassReflectionIntensity?: 0..1',
     '- background?: { type: "transparent" } | { type: "solid", rgb } | { type: "linear_gradient", topRgb, bottomRgb } | { type: "radial_gradient", innerRgb, outerRgb, centerX?, centerY?, radius? } | { type: "mesh_gradient", topLeftRgb, topRightRgb, bottomLeftRgb, bottomRightRgb } | { type: "image", path, blur?: 0..60, dim?: 0..1, vignette?: 0..1 }',

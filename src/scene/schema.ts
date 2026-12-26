@@ -456,6 +456,7 @@ export const backgroundV2Schema = z.discriminatedUnion("type", [
 export type BackgroundConfigV2 = z.infer<typeof backgroundV2Schema>;
 
 export const lightingPresetIdSchema = z.enum([
+  "studio_m",
   "studio_dark",
   "studio_bright",
   "dramatic_rim",
@@ -652,7 +653,15 @@ export type SceneConfigInput = z.input<typeof sceneConfigSchema>;
 
 const shadowV2Schema = strictV2(sceneConfigSchema.shape.shadow.unwrap().shape);
 
+const studioEffectsSchema = strictV2({
+  finish: z.boolean().optional(),
+  lens: z.boolean().optional(),
+  glass: z.boolean().optional(),
+  softShadow: z.boolean().optional(),
+});
+
 export const lightingV2Schema = strictV2({
+  effects: studioEffectsSchema.optional(),
   preset: lightingPresetIdSchema.optional(),
   envPreset: z.string().min(1).optional(),
   envIntensity: z.number().min(0).max(5).optional(),
@@ -812,7 +821,7 @@ export const sceneConfigV2Schema = strictV2({
     /** Without it, a scene that lists `recordings` counts as a feature demo. */
     purpose: purposeSchema.optional(),
     deviceId: z.string().min(1).default(DEFAULT_DEVICE_ID),
-    /** v2 keeps calibrated Black Titanium (`realistic`) finish only. */
+    /** Device-specific physically based finish. */
     materialMode: z.literal("realistic").default("realistic"),
     resolution: strictV2({
         width: z.number().int().min(64).max(3840),
@@ -820,7 +829,7 @@ export const sceneConfigV2Schema = strictV2({
       })
       .prefault({ width: 1080, height: 1920 }),
     fps: z.number().int().min(1).max(60).default(30),
-    lighting: lightingV2Schema.prefault({ preset: "studio_dark" }),
+    lighting: lightingV2Schema.prefault({ preset: "studio_m" }),
     shadow: shadowV2Schema.prefault({ mode: "floating", opacity: 0.52 }),
     glassReflectionIntensity: z.number().min(0).max(1).optional(),
     background: backgroundV2Schema.prefault({
@@ -866,6 +875,7 @@ export type AnySceneConfig = SceneConfig | SceneConfigV2;
 export type AnySceneConfigInput = SceneConfigInput | SceneConfigV2Input;
 
 export interface ResolvedLightingConfig {
+  effects?: LightingConfigV2["effects"];
   preset?: LightingPresetId;
   envPreset: string;
   envIntensity: number;
@@ -1143,7 +1153,7 @@ function resolveLightingV2(
   const switchedPreset =
     shotOverride?.preset !== undefined && shotOverride.preset !== sceneDefault.preset;
   const inherited: LightingConfigV2 = switchedPreset ? {} : sceneDefault;
-  const presetId: LightingPresetId = shotOverride?.preset ?? sceneDefault.preset ?? "studio_dark";
+  const presetId: LightingPresetId = shotOverride?.preset ?? sceneDefault.preset ?? "studio_m";
   const presetDef = getLightingPreset(presetId);
 
   const customLights = shotOverride?.lights ?? inherited.lights;
@@ -1156,6 +1166,11 @@ function resolveLightingV2(
   const lights = cloneSphericalLights(customLights, presetDef.lights, effectiveSpotIntensity);
   return {
     preset: presetId,
+    // The material controls follow the device even if a shot switches light rigs.
+    effects: {
+      finish: true, lens: true, glass: true, softShadow: true,
+      ...sceneDefault.effects, ...shotOverride?.effects,
+    },
     envPreset: shotOverride?.envPreset ?? inherited.envPreset ?? presetDef.envPreset,
     envIntensity: shotOverride?.envIntensity ?? inherited.envIntensity ?? presetDef.envIntensity,
     envRotationDeg: shotOverride?.envRotationDeg ?? inherited.envRotationDeg ?? presetDef.envRotationDeg,

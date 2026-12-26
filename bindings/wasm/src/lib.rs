@@ -1,5 +1,7 @@
 //! Thin wasm-bindgen bridge exposing Vita Mockup Core Pass 1 & Pass 2 to Node.js.
 
+mod studio;
+
 use std::cell::RefCell;
 use std::sync::Arc;
 
@@ -32,6 +34,16 @@ struct SphericalLightDto {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SceneSetupDto {
+    #[serde(default)]
+    device_id: String,
+    #[serde(default)]
+    finish: bool,
+    #[serde(default)]
+    glass: bool,
+    #[serde(default)]
+    lens: bool,
+    #[serde(default)]
+    soft_shadow: bool,
     width: u32,
     height: u32,
     msaa_samples: u8,
@@ -138,6 +150,7 @@ enum ShadowModeKind {
 }
 
 struct CachedPreparedScene {
+    studio_shadow: Option<(studio::ModelProfile, f32)>,
     setup_key: String,
     scene: Scene,
     root_node: NodeId,
@@ -300,8 +313,17 @@ fn build_prepared_scene(
         add_legacy_v1_lights(&mut scene, setup.spot_intensity, use_floor_shadow);
     }
 
-    let shadow_node = add_shadow_node(&mut scene, shadow_mode, setup.shadow_opacity, floating_shadow_tex);
+    let profile = studio::ModelProfile::from_id(&setup.device_id);
+    if let Some(profile) = profile {
+        profile.apply(&mut scene, setup);
+    }
+    let studio_shadow = profile
+        .filter(|_| setup.soft_shadow && matches!(shadow_mode, ShadowModeKind::Floating) && setup.shadow_opacity > 0.0)
+        .map(|profile| (profile, setup.shadow_opacity.clamp(0.0, 1.0)));
+    let soft = studio_shadow.map(|_| studio::soft_texture());
+    let shadow_node = add_shadow_node(&mut scene, shadow_mode, setup.shadow_opacity, soft.as_ref().unwrap_or(floating_shadow_tex));
     Ok(CachedPreparedScene {
+        studio_shadow,
         setup_key: setup_key.to_string(),
         scene,
         root_node: inst.root,
@@ -360,6 +382,9 @@ fn apply_frame_transforms(prepared: &mut CachedPreparedScene, pose: &FramePoseDt
             prepared.scene[shadow_id].scale = Vec3::ONE;
         }
         ShadowModeKind::Floating => {
+            if let Some((profile, opacity)) = prepared.studio_shadow {
+                return studio::shadow(&mut prepared.scene[shadow_id], profile, opacity, pose, rot);
+            }
             let s = pose.shadow_scale.unwrap_or(1.0).max(0.2);
             prepared.scene[shadow_id].position = Vec3::new(
                 pose.device_position[0],

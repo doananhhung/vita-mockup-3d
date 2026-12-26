@@ -798,6 +798,17 @@ fn shade_screen_glass_spec(frame: &Frame, t: &ScreenTri, at: Vec2) -> Vec3 {
     let env_highlights = (env - Vec3::splat(STUDIO_BLACK_FLOOR)).max(Vec3::ZERO);
     // Pre-gain by 3.0x (calibrated for anti-reflective Ceramic Shield sheen without washing out
     // dark OLED UIs even when a slim studio tube reflects directly across the screen at ~64 deg).
+    if draw.material.edge_glass && draw.has_uv {
+        // Interpolate display-space coordinates before attenuating the central 62%.
+        let uv = s.uv[i0] * b.x + s.uv[i1] * b.y + s.uv[i2] * b.z;
+        let u = (2.0 * uv.x - 1.0).abs();
+        let w = ((u - 0.62) / 0.38).clamp(0.0, 1.0);
+        let edge = w * w * (3.0 - 2.0 * w);
+        let beam = (1.0 - ((refl.x + 0.44 + 0.26 * refl.y) * 3.0).abs()).max(0.0);
+        let sheen = beam * beam * (3.0 - 2.0 * beam);
+        let highlight = env_highlights * 0.84 + Vec3::new(0.50, 0.57, 0.64) * sheen;
+        return (highlight * (fresnel * (0.12 + 2.15 * edge))).min(Vec3::splat(0.39));
+    }
     (env_highlights * (fresnel * 3.0)).max(Vec3::ZERO)
 }
 

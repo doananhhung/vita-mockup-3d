@@ -22,7 +22,7 @@ export interface CachedPass1Frame {
 }
 
 const CACHE_MAGIC = Buffer.from("VP1C", "ascii");
-const CACHE_FORMAT_VERSION = 6;
+const CACHE_FORMAT_VERSION = 7;
 const STEP2_SUBDIR = "step2";
 
 function getErrorCode(err: unknown): string | undefined {

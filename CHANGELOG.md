@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.0.0-contrib.2 - 2026-12-26
+
+- Studio M is the default light rig for v2 scenes without a preset and for the midnight_dark theme.
+- Added device-specific materials, coated optics, edge-weighted glass and adaptive floating shadows. Each effect can be overridden per scene, shot or device.
+- The pass cache is invalidated. For an existing v2 scene, see [migration and controls](docs/studio-m.md) before approving a new render.
+
 ## 3.0.0-contrib.1 - 2026-12-26
 
 A contribution build. It does not continue 2.4 to 2.6 of the main branch.

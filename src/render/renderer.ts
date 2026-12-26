@@ -783,6 +783,8 @@ export function buildDevicePass1SetupJson(
     exposure: device.lighting.exposure,
     toneMapping: device.lighting.toneMapping,
     materialMode: timeline.materialMode,
+    deviceId: device.deviceId,
+    ...device.lighting.effects,
     shadowMode: device.shadow.mode,
     shadowOpacity: device.shadow.opacity,
     envIntensity: device.lighting.envIntensity,

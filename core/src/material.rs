@@ -76,6 +76,8 @@ pub struct Material {
     pub emissive: Rgb,
     /// The multiplier for `emissive`. Default 1.
     pub emissive_intensity: f32,
+    /// Attenuate glass reflections in the interior of a display.
+    pub edge_glass: bool,
     /// A second glossy layer on top, as on car paint, `0..1`. Default 0.
     pub clearcoat: f32,
     /// The roughness of the clearcoat. Default 0.05.
@@ -127,6 +129,7 @@ impl Default for Material {
             roughness: 1.0,
             emissive: Rgb::BLACK,
             emissive_intensity: 1.0,
+            edge_glass: false,
             clearcoat: 0.0,
             clearcoat_roughness: 0.05,
             reflection: 0.0,
