@@ -10,12 +10,16 @@ A contribution build. It does not continue 2.4 to 2.6 of the main branch.
 - Scenes now support only `iphone-18-pro-max`, `galaxy-s26-ultra` and `iphone-duo`. Choose a supported device and check the framing before reusing a scene.
 
 ### Added
+- `direct`: works out an ad from a brief, which says what the video is for, what happens in the recording, and the words. The shots, their lengths and cameras follow from it, and every choice is listed and can be changed. `direct --draft` starts the brief from a recording.
+- `improve`: repairs what `critique` measures and numbers can repair, in rounds that are logged and can be gone back to. It keeps words, order and requirements.
+- Issues of `critique` carry the repair as numbers in `fix` where there is one.
 - `renderFinal`, and `acceptance` in the output of `render`: `verified`, `unverified`, `bypassed` or `draft`, with the reasons, the hash of the video and the build that made it.
 - `restore`, and `approve --keep-files`: brings back an approved version with the files it was approved with.
 - `reformat`: the same ad in another frame shape, with several layouts tried for each shot.
 - `--allow copy@endcard-cta` lets a part change only in the shot, phone, text or moment with that id.
 - `signal` in `renderVideo` and `renderFinal`, and Ctrl+C in `render`, stop workers and FFmpeg and leave no half-written file.
 - `critique` warns with `MOMENT_LOOKS_WRONG` when nothing happens in the recording at the time and place of a moment.
+- A full disk is reported with the folders in use, the room left in each and the settings that choose another one.
 - `getBuildInfo` returns the version and a fingerprint of the code and assets.
 - `recordings`: a scene names the action and the result its video must show. `critique` and `render` measure whether both are long enough in the picture, and a final render needs a recording that was confirmed with `moments --confirm` and has not changed since.
 - `swap-recording` finds the same moments in another recording, moves shots and close-ups to them, and reports a moment that is missing or at another place. Camera, texts and cuts stay. Cards made with `cutout` remember where they were cut, so one that still shows the old recording is reported.

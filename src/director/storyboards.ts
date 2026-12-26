@@ -30,7 +30,7 @@ export const STORYBOARDS: readonly { id: StoryboardId; displayName: string; targ
 
 export const FOLDABLE_DEVICE_ID = "iphone-duo";
 
-interface Look {
+export interface Look {
   theme: ThemePresetDefinition;
   deviceId: string;
   /** Portrait formats have titles above the phone; the others beside it. */
@@ -45,13 +45,13 @@ const FOV_DEG = 34;
  * A 9:16 video is made for TikTok, Reels and Shorts, whose own buttons and captions cover the top 13%, the
  * bottom 24% and a strip at the right. Texts stand where all three leave them free, on the axis of the phone.
  */
-const isTall = (look: Look): boolean => look.aspect < 0.6;
+export const isTall = (look: Look): boolean => look.aspect < 0.6;
 const TALL_TITLE = { slot: undefined, anchor: { xRatio: 0.5, yRatio: 0.198 }, align: "center" as const, fontSizePx: 104, maxWidthRatio: 0.9 };
 /** In the middle of the free area, and narrow enough to stay clear of the buttons at the right. */
 const TALL_BIG_WORD = { slot: undefined, anchor: { xRatio: 0.5, yRatio: 0.44 }, align: "center" as const, fontSizePx: 150, maxWidthRatio: 0.7 };
 
 /** A camera that looks straight at `target`; `distance` in metres (0.38 shows a whole phone, 0.18 is a close-up). */
-function view(timeSec: number, rotation: Vec3, distance: number, target: [number, number], easing: Easing, position: Vec3 = [0, 0, 0]) {
+export function view(timeSec: number, rotation: Vec3, distance: number, target: [number, number], easing: Easing, position: Vec3 = [0, 0, 0]) {
   const [x, y] = target;
   return {
     timeSec, easing, devicePosition: position, deviceRotationDeg: rotation, deviceScale: 1,
@@ -59,20 +59,20 @@ function view(timeSec: number, rotation: Vec3, distance: number, target: [number
   };
 }
 
-function camera(...keyframes: ReturnType<typeof view>[]): NonNullable<Shot["motion"]> {
+export function camera(...keyframes: ReturnType<typeof view>[]): NonNullable<Shot["motion"]> {
   return { preset: "keyframes", floatAmplitude: 0, keyframes };
 }
 
 /** Where a camera at `distance` looks so that the phone leaves room for the title. */
-function besideTitle(look: Look, distance: number): [number, number] {
+export function besideTitle(look: Look, distance: number): [number, number] {
   const height = 2 * distance * Math.tan((FOV_DEG * Math.PI) / 360);
   // Two lines of text take a larger share of a 4:5 picture than of a 9:16 one.
   return look.portrait ? [0, height * (look.aspect > 0.9 ? 0.25 : look.aspect > 0.7 ? 0.2 : 0.15)] : [-height * look.aspect * 0.2, 0];
 }
 
-const NO_SHADOW = { mode: "none" as const, opacity: 0 };
+export const NO_SHADOW = { mode: "none" as const, opacity: 0 };
 
-function title(look: Look, shotId: string, text: string, extra: Partial<Overlay> = {}): Overlay {
+export function title(look: Look, shotId: string, text: string, extra: Partial<Overlay> = {}): Overlay {
   return {
     id: `${shotId}-title`, kind: "headline", slot: look.portrait ? "top_safe" : "left_col", shotId, text,
     fontSizePx: look.portrait ? 116 : 96, fontWeight: 800, lineHeight: 1.14, letterSpacingEm: -0.04,
@@ -82,7 +82,7 @@ function title(look: Look, shotId: string, text: string, extra: Partial<Overlay>
 }
 
 /** Text on a card, for shots where the screen fills the frame. */
-function caption(look: Look, shotId: string, text: string): Overlay {
+export function caption(look: Look, shotId: string, text: string): Overlay {
   return title(look, shotId, text, {
     ...(isTall(look) ? { anchor: { xRatio: 0.5, yRatio: 0.215 } } : { slot: "bottom_safe" as const }), fontSizePx: 96, colorRgb: [...look.theme.ctaTextRgb], accentRgb: [...look.theme.ctaTextRgb],
     backdrop: { colorRgb: [...look.theme.ctaFillRgb], opacity: 1, radiusPx: 44, paddingPx: 40 },
@@ -90,12 +90,12 @@ function caption(look: Look, shotId: string, text: string): Overlay {
   });
 }
 
-function wordShot(id: string, durationSec: number, rgb: Rgb): Shot {
+export function wordShot(id: string, durationSec: number, rgb: Rgb): Shot {
   return { id, kind: "graphic", durationSec, background: { type: "solid", rgb: [...rgb] }, backgroundOrbs: [] };
 }
 
 /** Words over the back of a phone that rises from below, so the product is there before the reveal. */
-function risingPhoneShot(look: Look, id: string, durationSec: number, rgb: Rgb): Shot {
+export function risingPhoneShot(look: Look, id: string, durationSec: number, rgb: Rgb): Shot {
   const distance = 0.3;
   const height = 2 * distance * Math.tan((FOV_DEG * Math.PI) / 360);
   // The top of the phone stops below the words, which stand higher in a 9:16 picture.
@@ -110,14 +110,14 @@ function risingPhoneShot(look: Look, id: string, durationSec: number, rgb: Rgb):
   };
 }
 
-function bigWord(look: Look, shotId: string, text: string, colorRgb: Rgb, extra: Partial<Overlay> = {}): Overlay {
+export function bigWord(look: Look, shotId: string, text: string, colorRgb: Rgb, extra: Partial<Overlay> = {}): Overlay {
   return title(look, shotId, text, {
     ...(isTall(look) ? TALL_BIG_WORD : { slot: "center" as const, fontSizePx: 164, maxWidthRatio: 0.92 }), colorRgb: [...colorRgb], accentRgb: [...colorRgb],
     enterAnimation: "scale_pop", enterDurationSec: 0.16, ...extra,
   });
 }
 
-function endcard(look: Look): { shot: Shot; overlays: Overlay[] } {
+export function endcard(look: Look): { shot: Shot; overlays: Overlay[] } {
   const { theme } = look;
   return {
     shot: { id: "endcard", kind: "graphic", durationSec: 3 },

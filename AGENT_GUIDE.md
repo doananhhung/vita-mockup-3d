@@ -25,7 +25,40 @@ Caches default to `<cwd>/.cache/vita-mockup-3d` (override with `VITA_CACHE_DIR`)
 
 ## Make an ad
 
-A good ad has many short shots, a new camera angle in each, and motion in every second. Three slow shots of an upright phone are not an ad, and neither are seven short ones. **Run `compose` first and edit the scene it writes; do not write the shots yourself.** Its camera moves (the back of the phone turning to the front, a tilted close-up, a phone lying across the picture, floating cards, three phones) are what makes the ad look expensive, and they are hard to find by trial and error.
+A good ad has many short shots, a new camera angle in each, and motion in every second. Three slow shots of an upright phone are not an ad, and neither are seven short ones. **Start from `direct` (below) when you have a recording of the app, or from `compose`, and edit the scene it writes; do not write the shots yourself.** Their camera moves (the back of the phone turning to the front, a tilted close-up, a phone lying across the picture, floating cards, three phones) are what makes the ad look expensive, and they are hard to find by trial and error.
+
+### From a recording to an ad: `direct`
+
+`direct` works the shots out from what happens in the recording and from your words, so another app gets another ad. `compose` fills a fixed storyboard; take it when there is no recording, or when the creator wants that storyboard.
+
+```bash
+npx vita-mockup-3d direct --draft recording.mp4 --save brief.json   # lists the changes in the recording
+npx vita-mockup-3d analyze-app recording.mp4 --out changes.png      # look at them
+npx vita-mockup-3d direct brief.json --save scene.v1.json
+npx vita-mockup-3d moments scene.v1.json --out moments.png          # is each moment what it says?
+npx vita-mockup-3d moments scene.v1.json --confirm --save scene.v2.json
+```
+
+| You decide, in the brief | The package calculates |
+| :--- | :--- |
+| What the video is for (`purpose`), and what the creator said about style and length | Which shots there are and in what order |
+| Which changes matter, what each one is (`action` or `result`), and its `id` | Which part of the recording each shot plays, how long it takes to see and to read |
+| Every word: `hook`, `problem`, `promise`, a caption for each moment, `name`, `cta` | Camera, phone and places of the texts, clear of each other and of the app |
+| Colour, theme, pace, music | Letter colours that can be read on them |
+| Whether it is a good ad: look at it | What is measurably wrong with it |
+
+- `missing` in the output is what only you or the creator can answer. Do not fill it with invented facts.
+- `decisions` says for each shot what was chosen, why, and what else there is. When the creator wants another view for one shot, put it in `choices` of the brief: `"choices": { "endcard": "name and button only" }`. `without` leaves shots out, `variant` gives other camera moves.
+- The scene is an ordinary scene. Edit it like any other; nothing binds it to the brief.
+
+### Repair what can be calculated: `improve`
+
+```bash
+npx vita-mockup-3d improve scene.v2.json --save scene.v3.json --log rounds.json --keep-rounds rounds
+```
+It moves texts, changes their times and lengthens shots, looks at the scene again, and takes a change back that did not help. It never changes words, the order of shots or what has to be seen. `open` lists what takes a decision of yours. `--keep-rounds` keeps the scene of each round, so you can go back to one. With `--approved approved.json --allow <parts>` it stays within what the creator allowed.
+
+### From a storyboard: `compose`
 
 1. **Watch the recording first.** Run `analyze-app <recording> --out events.png` and look at the picture: it lists every change with its time and place, the last frame, and the app's colours. What a change means is for you to see. Write down the seconds at which something happens (a tap, a result, a new screen), where it is, and the app's main colours. Everything below depends on this.
 2. **Pick the storyboard that fits the app**, not the first one:

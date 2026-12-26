@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
 import { publishOutput } from "./media/publish.js";
 import { describeUnknownName } from "./scene/suggest.js";
 import {
@@ -17,7 +18,10 @@ import {
   DEFAULT_DEVICE_ID,
   diffScenes,
   getCompactSchemaReference,
+  directAd,
+  draftBrief,
   hashRecording,
+  improveScene,
   inspectMedia,
   isApproval,
   keepApprovedFiles,
@@ -40,17 +44,21 @@ import {
   reformatScene,
   restoreApproved,
   reviewMoments,
+  purposeSchema,
   runBenchmark,
   runBenchmarkV2,
   safeZonePresetSchema,
   swapRecording,
   validateSceneAny,
+  type AdBriefInput,
   type AnySceneConfig,
   type AspectRatioId,
   type PacingBlueprintId,
   type SafeZonePresetId,
   type SchemaSectionId,
+  type SceneConfigV2Input,
   type ThemePresetId,
+  type VideoPurpose,
 } from "./index.js";
 
 function parseFlag(args: string[], flag: string): string | undefined {
@@ -154,6 +162,19 @@ const COMMANDS: Record<string, CommandSpec> = {
   approve: {
     usage: "approve <scene.json> --save <approved.json> [--keep-files <folder>] [--overwrite]",
     values: ["--save", "--keep-files"],
+    switches: ["--overwrite"],
+    positionals: 1,
+  },
+  direct: {
+    usage: "direct <brief.json> --save <scene.json> [--no-search] [--overwrite], or direct --draft <recording> --save <brief.json> [--purpose feature_demo|tutorial|brand|device|mood] [--overwrite]",
+    values: ["--save", "--draft", "--purpose"],
+    choices: { "--purpose": purposeSchema.options },
+    switches: ["--no-search", "--overwrite"],
+    positionals: 1,
+  },
+  improve: {
+    usage: "improve <scene.json> --save <new-scene.json> [--log <log.json>] [--keep-rounds <folder>] [--rounds N] [--approved <approved.json> --allow <parts>] [--overwrite]",
+    values: ["--save", "--log", "--keep-rounds", "--rounds", "--approved", "--allow"],
     switches: ["--overwrite"],
     positionals: 1,
   },
@@ -541,6 +562,56 @@ async function handleReformat(rest: string[]): Promise<void> {
   if (!ok) process.exitCode = 1;
 }
 
+async function handleDirect(rest: string[]): Promise<void> {
+  const saveFile = parseFlag(rest, "--save");
+  const recording = parseFlag(rest, "--draft");
+  const briefFile = rest[0];
+  if (!saveFile) throw new Error(usage("direct"));
+  if (recording) {
+    const brief = await draftBrief(recording, parseFlag(rest, "--purpose") as VideoPurpose | undefined);
+    await writeScene(saveFile, brief, rest.includes("--overwrite"), [recording]);
+    console.log(JSON.stringify({ ok: true, savedBrief: saveFile, changes: brief.recording.moments?.length ?? 0, nextStep: `Look at the changes: analyze-app ${recording} --out changes.png. Keep the few that matter, name them, take "check" out of each, and write the texts in copy. Then: direct ${saveFile} --save scene.v1.json` }, null, 2));
+    return;
+  }
+  if (!briefFile || briefFile.startsWith("--")) throw new Error(usage("direct"));
+  const { scene, ...result } = await directAd({ brief: JSON.parse(await readFile(briefFile, "utf8")) as AdBriefInput, search: !rest.includes("--no-search") });
+  await writeScene(saveFile, scene, rest.includes("--overwrite"), [briefFile]);
+  const { ok, ...details } = result;
+  console.log(JSON.stringify({
+    ok, savedScene: saveFile, ...details,
+    nextStep: result.missing.length > 0 ? "Answer what is missing in the brief and run direct again."
+      : `Look at it: contact-sheet --scene ${saveFile} --out sheet.png and moments ${saveFile} --out moments.png. To change a shot put another choice for it in choices of the brief. Then confirm: moments ${saveFile} --confirm --save <new.json>`,
+  }, null, 2));
+  if (result.missing.length > 0) process.exitCode = 1;
+}
+
+async function handleImprove(rest: string[]): Promise<void> {
+  const sceneFile = rest[0];
+  const saveFile = parseFlag(rest, "--save");
+  if (!sceneFile || sceneFile.startsWith("--") || !saveFile) throw new Error(usage("improve"));
+  const scene = await readAndValidateScene(sceneFile);
+  if (scene.schemaVersion !== "2.0") throw new Error('Only scenes with schemaVersion "2.0" can be improved.');
+  const approvedFile = parseFlag(rest, "--approved");
+  if (rest.includes("--allow") && !approvedFile) throw new Error("--allow needs --approved.");
+  const overwrite = rest.includes("--overwrite");
+  const folder = parseFlag(rest, "--keep-rounds");
+  if (folder) await mkdir(folder, { recursive: true });
+  const maxRounds = parseFiniteNumberFlag(rest, "--rounds");
+  const { scene: next, ...result } = await improveScene({
+    // As written, without the defaults that validation adds.
+    scene: JSON.parse(await readFile(sceneFile, "utf8")) as SceneConfigV2Input,
+    ...(maxRounds !== undefined ? { maxRounds } : {}),
+    ...(approvedFile ? { approval: await readApproval(approvedFile), allow: allowedParts(rest) } : {}),
+    ...(folder ? { onRound: ({ round }, at) => writeScene(path.join(folder, `round-${round}.json`), at, overwrite, [sceneFile]) } : {}),
+  });
+  await writeScene(saveFile, next, overwrite, [sceneFile]);
+  const report = { savedScene: saveFile, ...result };
+  const logFile = parseFlag(rest, "--log");
+  if (logFile) await writeScene(logFile, report, overwrite, [sceneFile]);
+  console.log(JSON.stringify({ ...report, nextStep: result.open.length > 0 ? "What is in open takes a decision: another camera, other words, another recording, or the creator's word that it is meant." : "Look at a contact sheet before rendering." }, null, 2));
+  if (!result.ok) process.exitCode = 1;
+}
+
 async function handleRestore(rest: string[]): Promise<void> {
   const approvedFile = rest[0];
   const saveFile = parseFlag(rest, "--save");
@@ -803,6 +874,10 @@ async function main(): Promise<void> {
       return handleSwapRecording(rest);
     case "approve":
       return handleApprove(rest);
+    case "direct":
+      return handleDirect(rest);
+    case "improve":
+      return handleImprove(rest);
     case "reformat":
       return handleReformat(rest);
     case "restore":
@@ -817,7 +892,7 @@ async function main(): Promise<void> {
       return handleBench(rest);
     default:
       console.error(
-        "Commands: preflight | schema [scene|shot|overlay|audio] | devices | guide [topic] [--json] | compose [--theme ...] [--blueprint ...] [--aspect ...] [--clip <f>] [--wide-clip <f>] [--device <id>] [--out <f>] | inspect <file> | cutout <file> --rect x,y,w,h --out <png> | analyze-app <recording> [--out <png>] | moments <scene.json> [--out <png>] [--confirm --save <f>] | swap-recording <scene.json> --from <f> --to <f> --save <f> [--out <png>] | approve <scene.json> --save <f> [--keep-files <dir>] | restore <approved.json> --save <f> | reformat <scene.json> --aspect 4:5 --save <f> | analyze-ref <ref.mp4> [--out <png>] | compare <a.mp4> <b.mp4> --out <png> [--times ...] [--diff-mask] | probe --scene <f> --out <png> [--time N | --shot id] | diff-scene <v1.json> <v2.json> [--allow <parts>] | validate <scene.json> [--critique] | critique <scene.json> | preview --scene <f> --out <png> | contact-sheet --scene <f> --out <png> | render --scene <f> --out <mp4> [--draft] [--approved <f> --allow <parts>] [--skip-critique] | bench [--v2]",
+        "Commands: preflight | schema [scene|shot|overlay|audio] | devices | guide [topic] [--json] | compose [--theme ...] [--blueprint ...] [--aspect ...] [--clip <f>] [--wide-clip <f>] [--device <id>] [--out <f>] | inspect <file> | cutout <file> --rect x,y,w,h --out <png> | analyze-app <recording> [--out <png>] | moments <scene.json> [--out <png>] [--confirm --save <f>] | swap-recording <scene.json> --from <f> --to <f> --save <f> [--out <png>] | approve <scene.json> --save <f> [--keep-files <dir>] | restore <approved.json> --save <f> | reformat <scene.json> --aspect 4:5 --save <f> | direct <brief.json> --save <f> | direct --draft <recording> --save <brief.json> | improve <scene.json> --save <f> | analyze-ref <ref.mp4> [--out <png>] | compare <a.mp4> <b.mp4> --out <png> [--times ...] [--diff-mask] | probe --scene <f> --out <png> [--time N | --shot id] | diff-scene <v1.json> <v2.json> [--allow <parts>] | validate <scene.json> [--critique] | critique <scene.json> | preview --scene <f> --out <png> | contact-sheet --scene <f> --out <png> | render --scene <f> --out <mp4> [--draft] [--approved <f> --allow <parts>] [--skip-critique] | bench [--v2]",
       );
       process.exitCode = 1;
   }

@@ -87,6 +87,8 @@ npx vita-mockup-3d swap-recording ./scene.v2.json --from ./old.mp4 --to ./new.mp
 npx vita-mockup-3d approve ./scene.v2.json --save ./approved.json --keep-files ./approved-files
 npx vita-mockup-3d restore ./approved.json --save ./restored.json --files ./approved-files
 npx vita-mockup-3d reformat ./scene.v2.json --aspect 16:9 --save ./scene.16x9.json
+npx vita-mockup-3d direct ./brief.json --save ./scene.v1.json
+npx vita-mockup-3d improve ./scene.v1.json --save ./scene.v2.json --log ./rounds.json
 npx vita-mockup-3d compare ./v1.mp4 ./v2.mp4 --out ./compare.png --diff-mask
 npx vita-mockup-3d compose --theme midnight_dark --blueprint kinetic_launch --aspect 9:16 --out ./scene.v1.json
 

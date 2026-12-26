@@ -26,7 +26,7 @@ import {
   type ResolvedShot,
   type SafeZonePresetId,
 } from "../scene/schema.js";
-import { findUnstatedPurpose, type MomentIssueCode } from "./moments.js";
+import { findUnstatedPurpose, type IssueFix, type MomentIssueCode } from "./moments.js";
 
 export type CritiqueIssueCode =
   | MomentIssueCode
@@ -62,6 +62,8 @@ export interface CritiqueIssue {
   threshold: string;
   message: string;
   suggestedFix: string;
+  /** The same as numbers, when it is one change of numbers. `improve` uses it. */
+  fix?: IssueFix;
 }
 
 export interface CritiqueSceneOptions {
@@ -800,6 +802,7 @@ async function checkTextOnApp(params: {
         code: "TEXT_COVERS_APP", severity: "warning", shotId: shot.id, overlayId: overlay.id, timeSec: Number(checkpoint.timeSec.toFixed(2)),
         measuredValue: `${Math.round(here * 100)}% of the pixels behind it are text or drawing`, threshold: `< ${DETAIL_SHARE * 100}%, or no free place`,
         message: `"${overlay.id}" lies on what the app shows in shot "${shot.id}", although the frame has a free place.`,
+        fix: { offsetYPx: Math.round(overlay.offsetYPx + move / offsetScale) },
         suggestedFix: `Set offsetYPx to ${Math.round(overlay.offsetYPx + move / offsetScale)} (${Math.abs(move)} px ${move < 0 ? "higher" : "lower"}).`,
       });
     }

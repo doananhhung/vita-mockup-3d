@@ -15,6 +15,18 @@ import { MIN_RESULT_SEC, type MomentConfig, type NormalizedTimeline, type Record
 
 export type MomentIssueCode = "PLACEHOLDER_TEXT" | "RECORDING_CHANGED" | "RECORDING_NOT_CONFIRMED" | "MOMENT_NOT_SHOWN" | "MOMENT_HIDDEN" | "MOMENT_MISSING" | "MOMENT_UNRESOLVED" | "MOMENT_WITHOUT_PLACE" | "PURPOSE_NOT_STATED" | "MOMENT_LOOKS_WRONG" | "REPEATED_PART" | "TEXT_CROSSES_PHONE";
 
+/** The change that `suggestedFix` describes, for a program: values for the overlay, or seconds to add to the shot. */
+export interface IssueFix {
+  startSec?: number;
+  endSec?: number;
+  offsetYPx?: number;
+  addSec?: number;
+  /** Where in the recording the shot should start to play. */
+  playFromSec?: number;
+  /** Or: where the earlier shot should stop to play, so that the change comes only once. */
+  stopEarlier?: { shotId: string; endSec: number };
+}
+
 export interface MomentIssue {
   code: MomentIssueCode;
   shotId?: string;
@@ -25,6 +37,7 @@ export interface MomentIssue {
   threshold: string;
   message: string;
   suggestedFix: string;
+  fix?: IssueFix;
 }
 
 /** Where one moment can be seen in the finished video. */
@@ -312,21 +325,27 @@ function longestRunSec(shown: Array<{ showing: Showing; frames: number[] }>, tim
 }
 
 /** What to change so that the recording reaches the moment. */
-function adviseTiming(showings: Showing[], moment: MomentConfig, needSec: number, fps: number): string {
-  if (showings.length === 0) return "No shot plays this recording: set its path in a screenSegment, or remove it from recordings.";
+function adviseTiming(showings: Showing[], moment: MomentConfig, needSec: number, fps: number): { suggestedFix: string; shotId?: string; fix?: IssueFix } {
+  const words = (suggestedFix: string) => ({ suggestedFix });
+  if (showings.length === 0) return words("No shot plays this recording: set its path in a screenSegment, or remove it from recordings.");
   const reach = ({ clip, shot }: Showing) => clip.range.sourceStartSec + (shot.frameCount / fps - clip.range.playAtSec) * clip.range.playbackRate;
   const startsBefore = showings.filter(({ clip }) => clip.range.sourceStartSec <= moment.startSec + TIME_TOLERANCE_SEC);
   const nearest = (startsBefore.length ? startsBefore : showings).reduce((a, b) => (reach(b) > reach(a) ? b : a));
   const { shot, clip } = nearest;
   const { sourceStartSec, sourceEndSec, playbackRate, playAtSec } = clip.range;
-  if (sourceStartSec > moment.startSec + TIME_TOLERANCE_SEC) return `Shot "${shot.id}" starts the recording at ${seconds(sourceStartSec)}; set its startSec to ${seconds(moment.startSec)} or earlier.`;
-  if (sourceEndSec <= moment.startSec + TIME_TOLERANCE_SEC) return `Shot "${shot.id}" ends the recording at ${seconds(sourceEndSec)}; set its endSec to more than ${seconds(moment.startSec)}, or leave it out.`;
+  if (sourceStartSec > moment.startSec + TIME_TOLERANCE_SEC) return words(`Shot "${shot.id}" starts the recording at ${seconds(sourceStartSec)}; set its startSec to ${seconds(moment.startSec)} or earlier.`);
+  if (sourceEndSec <= moment.startSec + TIME_TOLERANCE_SEC) return words(`Shot "${shot.id}" ends the recording at ${seconds(sourceEndSec)}; set its endSec to more than ${seconds(moment.startSec)}, or leave it out.`);
   if (moment.kind === "result" && moment.endSec !== undefined && (moment.endSec - moment.startSec) / playbackRate < needSec - TIME_TOLERANCE_SEC) {
-    return `Its endSec ends it after ${seconds(moment.endSec - moment.startSec)} of the recording. If the result stays in the picture, leave out endSec; the held last frame counts. If it really passes that soon, end the screenSegment of shot "${shot.id}" (endSec) while it shows, which holds the picture.`;
+    return words(`Its endSec ends it after ${seconds(moment.endSec - moment.startSec)} of the recording. If the result stays in the picture, leave out endSec; the held last frame counts. If it really passes that soon, end the screenSegment of shot "${shot.id}" (endSec) while it shows, which holds the picture.`);
   }
   const needed = playAtSec + (moment.startSec - sourceStartSec) / playbackRate + needSec;
-  return `Shot "${shot.id}" plays the recording from ${seconds(sourceStartSec)} to ${seconds(Math.min(sourceEndSec, reach(nearest)))}. ` +
-    `Make it at least ${seconds(Math.ceil(needed * fps - 1e-6) / fps)} long, or start the recording later. If the length of the video is fixed, take the time from another shot.`;
+  const wantedSec = Math.ceil(needed * fps - 1e-6) / fps;
+  const addSec = Math.ceil((wantedSec - shot.frameCount / fps) * 10 - 1e-6) / 10;
+  return {
+    suggestedFix: `Shot "${shot.id}" plays the recording from ${seconds(sourceStartSec)} to ${seconds(Math.min(sourceEndSec, reach(nearest)))}. ` +
+      `Make it at least ${seconds(wantedSec)} long, or start the recording later. If the length of the video is fixed, take the time from another shot.`,
+    ...(addSec > 0 ? { shotId: shot.id, fix: { addSec } } : {}),
+  };
 }
 
 /** Times in the recording that do not exist in it. */
@@ -408,6 +427,7 @@ export async function findRepeatedParts(scene: MomentScene): Promise<MomentIssue
         threshold: "each change of the recording plays once",
         message: `Shot "${again.id}" plays a change that the viewer has just seen in "${shots[0]!.id}".`,
         suggestedFix: `Start the recording in "${again.id}" after ${seconds(event.endSec)}, when the picture has settled, or show another part.`,
+        fix: { playFromSec: Number((event.endSec + AROUND_CHANGE_SEC).toFixed(2)), stopEarlier: { shotId: shots[0]!.id, endSec: Number(part.startSec.toFixed(2)) } },
       });
     }
   }
@@ -523,6 +543,7 @@ export function findTextsCrossingPhones(scene: MomentScene): MomentIssue[] {
       if (!all.some(({ free }) => free) || (crossing.length * step) / fps < MIN_CROSSING_SEC - 0.5 / fps) continue;
       const from = crossing[0]!.timeSec;
       const to = crossing.at(-1)!.timeSec + step / fps;
+      const fix: IssueFix = all.at(-1)!.free ? { startSec: Math.ceil(to * 20 - 1e-6) / 20 } : all[0]!.free ? { endSec: Math.floor(from * 20 + 1e-6) / 20 } : {};
       const advice = all.at(-1)!.free
         ? `Start the text at ${seconds(to)} (startSec)`
         : all[0]!.free ? `End the text at ${seconds(from)} (endSec)` : "Move the text away from the path of the phone";
@@ -531,6 +552,7 @@ export function findTextsCrossingPhones(scene: MomentScene): MomentIssue[] {
         measuredValue: `on the phone from ${seconds(from)} to ${seconds(to)}`, threshold: "free of the phone while it moves",
         message: `The phone passes under the text "${overlayId}", which stands free in the rest of shot "${shot.id}".`,
         suggestedFix: `${advice}, or change the camera of the shot so that the phone reaches its place sooner. If the text then has too little time, make the shot longer.`,
+        fix,
       });
     }
   }
@@ -650,7 +672,7 @@ export async function checkSceneMoments(scene: MomentScene): Promise<MomentRepor
           code: "MOMENT_NOT_SHOWN", momentId: moment.id, ...at, measuredValue: measured,
           threshold: moment.kind === "result" ? `>= ${seconds(needSec)}` : `>= ${MIN_ACTION_SHARE * 100}% of the action`,
           message: `${name} is ${shownSec > 0 ? "cut short" : "never shown"}: ${measured}.`,
-          suggestedFix: adviseTiming(showings, moment, needSec, fps),
+          ...adviseTiming(showings, moment, needSec, fps),
         });
         continue;
       }
