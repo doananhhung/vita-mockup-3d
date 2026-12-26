@@ -48,8 +48,10 @@ A contribution build. It does not continue 2.4 to 2.6 of the main branch.
 - Source files are grouped into `src/scene`, `src/media`, `src/render` and `src/director`; benchmark files are in `bench/` and reports in `docs/`. The public API is unchanged.
 - Capitals with stacked Vietnamese marks (Ế, Ố) get a line height of 1.28 unless the scene sets one.
 - Blurred phones and moving backgrounds are drawn up to four times faster, with the same pixels.
+- The Wasm module no longer holds the folders of the computer that built it, so the same source and tools give the same file.
 
 ### Fixed
+- `npm pack` made an empty package from a folder that had not been built. It now refuses.
 - An approval let any change through under an overlay or shot whose id was the name of a field, such as `background`, and did not see that overlays had changed places.
 - Two short showings of a result, or the frames of a cross-fade, counted as one long one. A result now has to be on for its time without a break.
 - A result or action drawn too small or too much from the side to make out counted as seen.
