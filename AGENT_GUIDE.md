@@ -10,11 +10,12 @@ Follow this playbook when building 3D device mockup commercials in a CPU-only sa
    npm install --no-audit --no-fund ./vita-mockup-3d.tgz
    rm -f ./vita-mockup-3d.tgz
    ```
-2. **Choose the right track (2-Track Routing Rule):**
+2. **Choose the right track (3-Track Routing Rule):**
    - **Track A (App screen recording `.mp4` / `.mov`, multi-screen 10-25s commercial):** Run `preflight` -> `inspect` -> `analyze-app <clip.mp4> --out app-map.png` -> read `guide storytelling-and-copy` -> scaffold via `compose --theme <recommendedTheme> --blueprint launch_multi_act --aspect 9:16 --out scene.v1.json` (or `feature_macro_dof`) -> pull colors from `recommendedPalette` -> `validate --critique` (fix ALL errors AND anti-monotony warnings) -> `contact-sheet` -> `render`.
    - **Track B (Static screenshots `.png` / `.jpg` or fast 8s `--eco` promo):** Run `preflight` -> `templates --query "<topic>"` (inspect `assets/director/gallery.jpg` or preview `.jpg`) -> `story --template <id> --screen shot.png [--eco] --out scene.v1.json` -> adapt copy/CTA -> `validate --critique` -> `contact-sheet` -> `render`.
-3. **Never grep `dist/schema.d.ts`:** Run `npx vita-mockup-3d schema` (or `schema overlay` / `schema shot`) for the complete compact JSON field reference (`< 80` lines).
-4. **Never write ad-hoc `ffmpeg`/`PIL` frame-check scripts:** Use `npx vita-mockup-3d analyze-app <clip.mp4> --out app-map.png` to dissect app recordings, `probe --scene scene.v1.json --time 2.5 --out probe.png` (1 Full HD frame with `0.1-0.9` grid + `overlayId`/`screen` boxes in `< 1s`), `contact-sheet`, `analyze-ref <ref.mp4>`, `diff-scene`, and `compare <a.mp4> <b.mp4> --out cmp.png --diff-mask`.
+   - **Track C (Hybrid Diffusion footage + 3D feature demo mastering):** Generate voiceover first (`generate_speech` -> `transcribe_audio`) -> author `kind: "footage"` match-cut hook + 3D `kind: "device"` demo shots -> map UI coordinates with `probe --image screen.png --uv-grid --out uv.png` -> layer Pass-2 screen FX + `ui_popout` + `tap_ripple`/`shockwave_ring`/`motion_asset` + custom transitions + `sfx[].preset` -> sync copy with `align-voice transcript.json --scene scene.v1.json --out scene.v1.aligned.json` -> `validate --critique` -> `contact-sheet` -> `render`.
+3. **Never grep `dist/schema.d.ts`:** Run `npx vita-mockup-3d schema` (or `schema overlay` / `schema shot`) for the complete compact JSON field reference (`< 85` lines).
+4. **Never write ad-hoc `ffmpeg`/`PIL` frame-check scripts:** Use `npx vita-mockup-3d analyze-app <clip.mp4> --out app-map.png` to dissect app recordings, `probe --scene scene.v1.json --time 2.5 --uv-grid --out probe.png` (1 Full HD frame with `0.1-0.9` grid, `overlayId`/`screen` boxes, and per-screen UV grid in `< 1s`), `probe --image screen.png --uv-grid --out uv.png` (standalone screenshot UV ruler), `align-voice transcript.json --scene scene.v1.json --out scene.aligned.json`, `contact-sheet`, `analyze-ref <ref.mp4>`, `diff-scene`, and `compare <a.mp4> <b.mp4> --out cmp.png --diff-mask`.
 5. **Auto-Critique & Choreography Guard:** `npx vita-mockup-3d render` automatically runs `critiqueScene` first and aborts on `errorCount > 0` (`--skip-critique` to override). Always fix BOTH `error` issues AND anti-monotony `warning` issues (`MONOTONOUS_SHOT_LAYOUT`, `REPETITIVE_MOTION_PRESET`, `MISSING_VISUAL_VARIETY`, `TEXT_ON_EVERY_SHOT`, `REPETITIVE_OVERLAY_ANIMATION`) before final render. Uppercase multi-line Vietnamese headlines auto-default to `lineHeight >= 1.24` (`1.28` with stacked diacritics such as `Ế`, `Ố`, `Ấ`, `Ứ`), and opaque `backdrop` boxes over sharp `diagonal_macro_glide` / `low_angle_pitch_reveal` screens trigger `MACRO_BACKDROP_OVER_SCREEN`.
 6. **Independent App Branding:** When the user asks to omit workspace branding (or advertises an independent app whose UI has its own palette), match backdrop and accent colors to the app UI rather than mixing workspace brand colors.
 
@@ -48,9 +49,9 @@ Caches default to `<cwd>/.cache/vita-mockup-3d` (override with `VITA_CACHE_DIR`)
 
 | Step | Scope | When Re-executed |
 | :--- | :--- | :--- |
-| Step 1 (3D & Lighting) | Device geometry, `shots[]` / `devices[]` camera, `viewport`, `framing`, `lighting`, `shadow`, resolution | Only re-renders changed devices/shots (`kind: "graphic"` skips Step 1 in `0ms`). |
-| Step 2 (Screen & Background) | `screenSegment` trim/speed, `glassReflectionIntensity`, `background`, `backgroundOrbs`, `blurKeyframes`, `opacityKeyframes` | Reuses Step 1 cache; writes lightweight intermediate MP4 to `<cacheDir>/step2/`. |
-| Step 3 (Typography & Audio) | `overlays`, `typographyPreset`, `edgeScrims`, `transitionIn`, `audio` (3 tracks + `sfx[]` + ducking) | Reuses Step 1 and Step 2 caches (`step2CacheHit: true`); finishes in seconds. |
+| Step 1 (3D & Lighting) | Device geometry, `shots[]` / `devices[]` camera, `viewport`, `framing`, `lighting`, `shadow`, resolution | Only re-renders changed devices/shots (`kind: "graphic"` and `kind: "footage"` skip Step 1 in `0ms`). |
+| Step 2 (Screen & Background) | `screenSegment` trim/speed, `footage`, `glassReflectionIntensity`, `screenDimKeyframes`, `screenBlurKeyframes`, `screenRedactRects`, `background`, `backgroundOrbs`, `blurKeyframes`, `opacityKeyframes` | Reuses Step 1 cache; writes lightweight intermediate MP4 to `<cacheDir>/step2/`. |
+| Step 3 (Typography & Audio) | `overlays` (including `ui_popout`, `tap_ripple`, `shockwave_ring`, `motion_asset`, `wordTimingsSec`), `typographyPreset`, `edgeScrims`, `transitionIn` (including custom transitions), `audio` (3 tracks + `sfx[].preset` + ducking) | Reuses Step 1 and Step 2 caches (`step2CacheHit: true`); finishes in seconds. |
 
 ## 4. Composable First-Principles Primitives (`v2.2.0`)
 
@@ -67,6 +68,25 @@ Instead of relying on rigid scene templates, combine these orthogonal primitives
 | 2D motion & polish | `keyframes[]`, `rotationDeg`, `glow`, `zIndex` | Spin-pop icons, rack-focus callout pills, tilted display headlines, layered compositing. |
 | Kinetic animations | `blur_in`, `word_stagger`, `char_blur_in`, `spring_pop` | Match editorial pacing without raw cuts; reserve `char_blur_in` for brand titles and endcards. |
 | Vector data & cards | `donut_chart`, `counter`, `callout` | Animated radial charts, hero counters (`fontSizePx` up to `420` + `staggerSec`), full-width iOS notifications (`minWidthRatio: 0.86-0.90`, `metaRightText: "now"`). |
+| Footage & Pass-2 screen FX | `shot.kind: "footage"`, `screenDimKeyframes`, `screenBlurKeyframes`, `screenRedactRects` | Mix Diffusion/live B-roll clips (`0ms` Step 1) and dim, blur, or skeleton-redact private screen regions in Pass 2 without invalidating Step 1 cache. |
+| Interactive pop-out & micro-FX | `ui_popout`, `tap_ripple`, `shockwave_ring`, `motion_asset` | Extract live UI cards (`perspective_match` or `flatten_overflow`), attach `screenUv` touch ripples/shockwaves, and layer procedural (`padlock`, `shield_check`) or external PNG-sequence assets. |
+| Voice-synced text & transitions | `wordTimingsSec`, `line_stagger`, `scale_implode`, `shape_portal`, `circle_iris_out`, `circle_iris_in`, `whip_zoom`, `whip_pan`, `sfx[].preset` | Reveal captions at exact narration timestamps (`align-voice`), cut via shaped/iris/whip transitions, and trigger built-in audio cues (`tap_soft`, `lock_click`, `whoosh_short`, `pop_elevate`, `shutter_close`, `brand_chime`). |
+
+## 4b. Track C Playbook: Hybrid Diffusion Footage + 3D Feature Demo Mastering
+
+Use this sequence whenever combining generated or filmed footage (`kind: "footage"`) with precision 3D app feature demos:
+
+1. **Voice-first timing contract:** Run `generate_speech` first, then `transcribe_audio` to obtain word-level JSON (`{ words: [{ word, startSec, endSec }] }` or Whisper `{ segments: [{ words: [{ word, start, end }] }] }`). Lock every shot's `durationSec` to spoken beats before layout, then bind caption timing in one command:
+   ```bash
+   npx vita-mockup-3d align-voice ./transcript.json --scene ./scene.v1.json --out ./scene.v1.aligned.json
+   ```
+2. **Match-cut hook handoff:** Generate the opening Diffusion clip with an explicit `first/last frame` practical wipe (closing door, drawn curtain, sliding cover, or full-frame pass-by) so the final occluded frame cuts directly into the first 3D `kind: "device"` shot via a crisp `cut`, `whip_pan`, or `whip_zoom` plus `sfx[].preset` (`shutter_close` / `whoosh_short`).
+3. **One-shot UV coordinate lookup:** Inspect any app screenshot or rendered 3D frame with `--uv-grid` to read exact `sourceUvRect: [u, v, w, h]`, `screenRedactRects`, and `screenUv` positions before authoring pop-outs:
+   ```bash
+   npx vita-mockup-3d probe --image ./screen.png --uv-grid --out ./screen-uv.png
+   npx vita-mockup-3d probe --scene ./scene.v1.aligned.json --time 3.4 --uv-grid --out ./frame-uv.png
+   ```
+4. **Composable separation & Motion-UI screens:** Dim/blur the inactive screen surface via `screenDimKeyframes` / `screenBlurKeyframes`, lift the focal control with `ui_popout` (`perspective_match` on angled phones, `flatten_overflow` for hero callout zoom), punctuate touches with `tap_ripple` / `shockwave_ring` and `motion_asset` (`padlock`, `shield_check`, or `external` PNG frames), and transition into closing proof cards via `shape_portal` or `circle_iris_out`. When clean app capture is unavailable, render crisp Sandbox Canvas Motion-UI `.mp4` screen loops first and feed them to `screenSegment.path`.
 
 ## 5. Creative Presets & Production QA Rules
 

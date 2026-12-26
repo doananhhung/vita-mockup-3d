@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
 import {
   analyzeAppRecording,
   analyzeReferenceVideo,
@@ -37,6 +38,7 @@ import {
   type SchemaSectionId,
   type ThemePresetId,
 } from "./index.js";
+import { alignVoiceToScene, probeImageUvGrid } from "./visual.js";
 
 function parseFlag(args: string[], flag: string): string | undefined {
   const idx = args.indexOf(flag);
@@ -370,10 +372,26 @@ async function handleCompare(rest: string[]): Promise<void> {
 }
 
 async function handleProbe(rest: string[]): Promise<void> {
+  const imageFile = parseFlag(rest, "--image");
   const sceneFile = parseFlag(rest, "--scene");
   const outputPath = parseFlag(rest, "--out");
+  const uvGrid = rest.includes("--uv-grid");
+  if (imageFile) {
+    if (!outputPath) {
+      throw new Error("Usage: vita-mockup-3d probe --image <screen.png> --uv-grid --out <out.png>");
+    }
+    const report = await probeImageUvGrid({
+      imagePath: imageFile,
+      outputPath,
+      uvGrid: uvGrid || !rest.includes("--no-uv-grid"),
+    });
+    console.log(JSON.stringify(report, null, 2));
+    return;
+  }
   if (!sceneFile || !outputPath) {
-    throw new Error("Usage: vita-mockup-3d probe --scene <s.json> --out <probe.png> [--time 10.6 | --shot <id>] [--no-grid] [--no-boxes] [--draft]");
+    throw new Error(
+      "Usage: vita-mockup-3d probe (--scene <s.json> [--time 10.6 | --shot <id>] [--uv-grid] [--no-grid] [--no-boxes] [--draft] | --image <screen.png> --uv-grid) --out <probe.png>",
+    );
   }
   const scene = await readAndValidateScene(sceneFile);
   const timeSec = parseFiniteNumberFlag(rest, "--time");
@@ -385,9 +403,33 @@ async function handleProbe(rest: string[]): Promise<void> {
     ...(shotId ? { shotId } : {}),
     grid: !rest.includes("--no-grid"),
     boxes: !rest.includes("--no-boxes"),
+    ...(uvGrid ? { uvGrid: true } : {}),
     ...(safeZone ? { safeZone } : {}),
     draft: rest.includes("--draft"),
   });
+  console.log(JSON.stringify(report, null, 2));
+}
+
+const ALIGN_VOICE_VALUE_FLAGS: ReadonlySet<string> = new Set(["--scene", "--out", "--transcript"]);
+
+async function handleAlignVoice(rest: string[]): Promise<void> {
+  const transcriptFile = parseFlag(rest, "--transcript") ?? findPositionalArg(rest, ALIGN_VOICE_VALUE_FLAGS);
+  const sceneFile = parseFlag(rest, "--scene");
+  const outFile = parseFlag(rest, "--out");
+  if (!transcriptFile || !sceneFile) {
+    throw new Error("Usage: vita-mockup-3d align-voice <transcript.json> --scene <scene.json> [--out <out.json>]");
+  }
+  const [transcriptRaw, sceneRaw] = await Promise.all([
+    readFile(transcriptFile, "utf8").then((txt) => JSON.parse(txt) as unknown),
+    readFile(sceneFile, "utf8").then((txt) => JSON.parse(txt) as unknown),
+  ]);
+  const { updatedRawScene, report } = alignVoiceToScene({ transcript: transcriptRaw, scene: sceneRaw });
+  if (outFile) {
+    await mkdir(path.dirname(path.resolve(outFile)), { recursive: true });
+    await writeFile(outFile, JSON.stringify(updatedRawScene, null, 2), "utf8");
+    console.log(JSON.stringify({ ...report, outputPath: outFile }, null, 2));
+    return;
+  }
   console.log(JSON.stringify(report, null, 2));
 }
 
@@ -481,6 +523,8 @@ async function main(): Promise<void> {
       return handleCompare(rest);
     case "probe":
       return handleProbe(rest);
+    case "align-voice":
+      return handleAlignVoice(rest);
     case "diff-scene":
       return handleDiffScene(rest);
     case "templates": {
@@ -510,7 +554,7 @@ async function main(): Promise<void> {
       return handleBench(rest);
     default:
       console.error(
-        "Commands: preflight | schema [scene|shot|overlay|audio] | devices | guide [topic] [--json] | analyze-app <clip.mp4> [--out <png>] | analyze-ref <ref.mp4> [--out <png>] | compose [--theme ...] [--blueprint ...] [--aspect ...] [--out <f>] | templates [--query words] | story --template ID (--demo | --screen path ...) [--eco] [--brand name] [--cta label] [--out file] | inspect <file> | compare <a.mp4> <b.mp4> --out <png> [--times ...] [--diff-mask] | probe --scene <f> --out <png> [--time N | --shot id] | diff-scene <v1.json> <v2.json> | validate <scene.json> [--critique] | critique <scene.json> | preview --scene <f> --out <png> | contact-sheet --scene <f> --out <png> | render --scene <f> --out <mp4> [--draft] [--skip-critique] | bench [--v2]",
+        "Commands: preflight | schema [scene|shot|overlay|audio] | devices | guide [topic] [--json] | analyze-app <clip.mp4> [--out <png>] | analyze-ref <ref.mp4> [--out <png>] | compose [--theme ...] [--blueprint ...] [--aspect ...] [--out <f>] | templates [--query words] | story --template ID (--demo | --screen path ...) [--eco] [--brand name] [--cta label] [--out file] | inspect <file> | compare <a.mp4> <b.mp4> --out <png> [--times ...] [--diff-mask] | probe (--scene <f> [--time N | --shot id] [--uv-grid] | --image <png> --uv-grid) --out <png> | align-voice <transcript.json> --scene <f> [--out <f>] | diff-scene <v1.json> <v2.json> | validate <scene.json> [--critique] | critique <scene.json> | preview --scene <f> --out <png> | contact-sheet --scene <f> --out <png> | render --scene <f> --out <mp4> [--draft] [--skip-critique] | bench [--v2]",
       );
       process.exitCode = 1;
   }

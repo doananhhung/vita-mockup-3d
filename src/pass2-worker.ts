@@ -11,12 +11,15 @@ import {
 } from "./blur.js";
 import { Pass1Cache, type CachedPass1Frame } from "./cache.js";
 import { computeReferenceScale } from "./presets.js";
-import type { AmbientOrbConfig, ScalarKeyframe } from "./schema.js";
+import type { AmbientOrbConfig, ScalarKeyframe, ScreenRedactRectConfig } from "./schema.js";
 
 export interface Pass2LayeredDeviceInit {
   pass2ParamsJson: string;
   blurKeyframes: ScalarKeyframe[];
   opacityKeyframes: ScalarKeyframe[];
+  screenDimKeyframes?: ScalarKeyframe[];
+  screenBlurKeyframes?: ScalarKeyframe[];
+  screenRedactRects?: ScreenRedactRectConfig[];
 }
 
 export interface Pass2LayeredWorkerConfig {
@@ -32,8 +35,13 @@ export interface Pass2WorkerInitData {
   cacheDir: string;
   width: number;
   height: number;
+  fps?: number;
   paramsJson: string;
   bgRgb?: Uint8Array;
+  screenDimKeyframes?: ScalarKeyframe[];
+  screenBlurKeyframes?: ScalarKeyframe[];
+  screenRedactRects?: ScreenRedactRectConfig[];
+  includeMetaJson?: boolean;
   layered?: Pass2LayeredWorkerConfig;
 }
 
@@ -69,6 +77,8 @@ export interface Pass2WorkerResult {
   localFrame: number;
   frameRgb: Uint8Array;
   readMs: number;
+  metaJson?: string;
+  layerMetaJsons?: string[];
 }
 
 export interface Pass2WorkerError {
@@ -79,6 +89,7 @@ export interface Pass2WorkerError {
 
 interface WasmVideoCompositorHandle {
   update_screen(rgb: Uint8Array, width: number, height: number): void;
+  set_screen_fx?(screenDim: number, screenBlurPx: number, redactRectsJson?: string): void;
   composite_frame(
     metaJson: string,
     bodyRgba: Uint8Array,
@@ -136,6 +147,66 @@ function expandBboxForBlur(bbox: PixelBbox, radiusPx: number, width: number, hei
   return { x: x0, y: y0, w: Math.max(0, x1 - x0), h: Math.max(0, y1 - y0) };
 }
 
+interface ScreenFxTracker {
+  readonly hasFx: boolean;
+  readonly dimKeyframes: readonly ScalarKeyframe[];
+  readonly blurKeyframes: readonly ScalarKeyframe[];
+  readonly redactJson: string | undefined;
+  initialized: boolean;
+  lastDim: number;
+  lastBlur: number;
+}
+
+function createScreenFxTracker(
+  dimKeyframes: readonly ScalarKeyframe[] | undefined,
+  blurKeyframes: readonly ScalarKeyframe[] | undefined,
+  redactRects: readonly ScreenRedactRectConfig[] | undefined,
+): ScreenFxTracker {
+  const dims = dimKeyframes ?? [];
+  const blurs = blurKeyframes ?? [];
+  const rects = redactRects ?? [];
+  const hasFx = dims.length > 0 || blurs.length > 0 || rects.length > 0;
+  return {
+    hasFx,
+    dimKeyframes: dims,
+    blurKeyframes: blurs,
+    redactJson: rects.length > 0 ? JSON.stringify(rects) : undefined,
+    initialized: false,
+    lastDim: 0,
+    lastBlur: 0,
+  };
+}
+
+function syncScreenFx(
+  compositor: WasmVideoCompositorHandle,
+  tracker: ScreenFxTracker,
+  localSec: number,
+): void {
+  if (!tracker.hasFx) return;
+  const dim =
+    tracker.dimKeyframes.length > 0
+      ? Math.max(0, Math.min(1, evaluateScalarKeyframes(tracker.dimKeyframes, localSec, 0)))
+      : 0;
+  const blur =
+    tracker.blurKeyframes.length > 0
+      ? Math.max(0, evaluateScalarKeyframes(tracker.blurKeyframes, localSec, 0))
+      : 0;
+  if (
+    tracker.initialized &&
+    Math.abs(dim - tracker.lastDim) <= 1e-5 &&
+    Math.abs(blur - tracker.lastBlur) <= 1e-5
+  ) {
+    return;
+  }
+  if (typeof compositor.set_screen_fx !== "function") {
+    throw new Error("WASM VideoCompositor is missing set_screen_fx required for per-screen Pass 2 FX");
+  }
+  compositor.set_screen_fx(dim, blur, tracker.redactJson);
+  tracker.initialized = true;
+  tracker.lastDim = dim;
+  tracker.lastBlur = blur;
+}
+
 function syncScreenTexture(
   compositor: WasmVideoCompositorHandle,
   lastScreenId: number,
@@ -153,8 +224,21 @@ function syncScreenTexture(
   return nextScreenId;
 }
 
-function postFrameResult(port: NonNullable<typeof parentPort>, localFrame: number, frameRgb: Uint8Array, readMs: number): void {
-  const payload: Pass2WorkerResult = { ok: true, localFrame, frameRgb, readMs };
+function postFrameResult(
+  port: NonNullable<typeof parentPort>,
+  localFrame: number,
+  frameRgb: Uint8Array,
+  readMs: number,
+  extra?: { metaJson?: string; layerMetaJsons?: string[] },
+): void {
+  const payload: Pass2WorkerResult = {
+    ok: true,
+    localFrame,
+    frameRgb,
+    readMs,
+    ...(extra?.metaJson !== undefined ? { metaJson: extra.metaJson } : {}),
+    ...(extra?.layerMetaJsons !== undefined ? { layerMetaJsons: extra.layerMetaJsons } : {}),
+  };
   if (frameRgb.buffer instanceof ArrayBuffer) {
     port.postMessage(payload, [frameRgb.buffer]);
   } else {
@@ -178,6 +262,12 @@ function runFastWorkerLoop(
   diskCache: Pass1Cache,
 ): void {
   const compositor = new wasm.VideoCompositor(init.width, init.height, init.paramsJson, init.bgRgb);
+  const screenFxTracker = createScreenFxTracker(
+    init.screenDimKeyframes,
+    init.screenBlurKeyframes,
+    init.screenRedactRects,
+  );
+  const fps = Math.max(1, init.fps ?? 30);
   let lastScreenId = -1;
   let queue: Promise<void> = Promise.resolve();
 
@@ -203,13 +293,20 @@ function runFastWorkerLoop(
         }
         const readMs = performance.now() - tRead;
         lastScreenId = syncScreenTexture(compositor, lastScreenId, msg.screenId, msg.screenRgb, msg.screenW, msg.screenH);
+        syncScreenFx(compositor, screenFxTracker, msg.localFrame / fps);
         const frameRgb = compositor.composite_frame(
           frame.metaJson,
           frame.bodyRgba,
           frame.screenAlpha,
           frame.glassSpec,
         );
-        postFrameResult(port, msg.localFrame, frameRgb, readMs);
+        postFrameResult(
+          port,
+          msg.localFrame,
+          frameRgb,
+          readMs,
+          init.includeMetaJson ? { metaJson: frame.metaJson } : undefined,
+        );
       } catch (err) {
         postFrameError(port, msg.localFrame, err);
       }
@@ -234,9 +331,20 @@ function runLayeredWorkerLoop(
   const deviceCompositors = layered.devices.map(
     (d) => new wasm.VideoCompositor(init.width, init.height, d.pass2ParamsJson),
   );
+  const deviceScreenFxTrackers = layered.devices.map((d) =>
+    createScreenFxTracker(d.screenDimKeyframes, d.screenBlurKeyframes, d.screenRedactRects),
+  );
   const fastSingleCompositor =
     layered.fastSingleParamsJson && layered.staticBgRgb && layered.devices.length === 1
       ? new wasm.VideoCompositor(init.width, init.height, layered.fastSingleParamsJson, layered.staticBgRgb)
+      : null;
+  const fastSingleScreenFxTracker =
+    fastSingleCompositor && layered.devices[0]
+      ? createScreenFxTracker(
+          layered.devices[0].screenDimKeyframes,
+          layered.devices[0].screenBlurKeyframes,
+          layered.devices[0].screenRedactRects,
+        )
       : null;
   const cachedScreens: CachedWorkerScreen[] = layered.devices.map(() => ({
     screenId: -2,
@@ -291,6 +399,9 @@ function runLayeredWorkerLoop(
           frames.push(frame);
         }
         const readMs = performance.now() - tRead;
+        const layerMetaExtra = init.includeMetaJson
+          ? { layerMetaJsons: frames.map((f) => f.metaJson) }
+          : undefined;
 
         if (fastSingleCompositor) {
           const dev = layered.devices[0]!;
@@ -310,13 +421,16 @@ function runLayeredWorkerLoop(
               cached0.screenW,
               cached0.screenH,
             );
+            if (fastSingleScreenFxTracker) {
+              syncScreenFx(fastSingleCompositor, fastSingleScreenFxTracker, localSec);
+            }
             const fastRgb = fastSingleCompositor.composite_frame(
               frames[0]!.metaJson,
               frames[0]!.bodyRgba,
               frames[0]!.screenAlpha,
               frames[0]!.glassSpec,
             );
-            postFrameResult(port, msg.localFrame, fastRgb, readMs);
+            postFrameResult(port, msg.localFrame, fastRgb, readMs, layerMetaExtra);
             return;
           }
         }
@@ -341,6 +455,7 @@ function runLayeredWorkerLoop(
             cached.screenW,
             cached.screenH,
           );
+          syncScreenFx(comp, deviceScreenFxTrackers[i]!, localSec);
           const frame = frames[i]!;
           let devRgba = comp.composite_frame(
             frame.metaJson,
@@ -359,7 +474,7 @@ function runLayeredWorkerLoop(
           }
           blendRgbaWithOpacityOverRgb24(frameRgb, devRgba, opacity, init.width, blendBbox);
         }
-        postFrameResult(port, msg.localFrame, frameRgb, readMs);
+        postFrameResult(port, msg.localFrame, frameRgb, readMs, layerMetaExtra);
       } catch (err) {
         postFrameError(port, msg.localFrame, err);
       }

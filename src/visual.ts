@@ -1,14 +1,17 @@
 import { execFile, spawn } from "node:child_process";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { createRequire } from "node:module";
 import { inspectMedia, type MediaInfo } from "./media.js";
-import { measureOverlayRectsAtTime, type PixelRect } from "./overlay.js";
+import { measureOverlayRectsAtTime, parseInlineRichText, type PixelRect } from "./overlay.js";
+import { invertMat3RowMajor, projectUvToPx, type OverlayScreenContext } from "./popout.js";
 import { computeReferenceScale } from "./presets.js";
 import { projectSceneCheckpoints, renderPreview } from "./renderer.js";
 import {
   normalizeScene,
+  validateSceneAny,
+  type AnySceneConfig,
   type AnySceneConfigInput,
   type NormalizedTimeline,
   type ResolvedShot,
@@ -29,13 +32,17 @@ interface VisualCanvasContext2D {
   font: string;
   textAlign: string;
   textBaseline: string;
+  save(): void;
+  restore(): void;
   fillRect(x: number, y: number, w: number, h: number): void;
   strokeRect(x: number, y: number, w: number, h: number): void;
   beginPath(): void;
   moveTo(x: number, y: number): void;
   lineTo(x: number, y: number): void;
+  closePath(): void;
   stroke(): void;
   setLineDash(segments: number[]): void;
+  measureText(text: string): { width: number };
   fillText(text: string, x: number, y: number): void;
   drawImage(img: VisualCanvasImage, x: number, y: number, w: number, h: number): void;
   createImageData(w: number, h: number): { data: Uint8ClampedArray };
@@ -174,6 +181,8 @@ export interface ProbeSceneOptions {
   shotId?: string;
   grid?: boolean;
   boxes?: boolean;
+  uvGrid?: boolean;
+  screenContexts?: readonly OverlayScreenContext[];
   safeZone?: SafeZonePresetId;
   draft?: boolean;
 }
@@ -192,8 +201,52 @@ export interface ProbeSceneReport {
   frameIndex: number;
   timeSec: number;
   shotId: string;
+  uvGridApplied?: boolean;
   deviceScreenBoxes: Array<{ deviceId: string; rect: PixelRect }>;
   activeOverlays: ProbeOverlaySummary[];
+}
+
+export interface ProbeImageUvGridOptions {
+  imagePath: string;
+  outputPath: string;
+  uvGrid?: boolean;
+}
+
+export interface ProbeImageUvGridReport {
+  outputPath: string;
+  imagePath: string;
+  width: number;
+  height: number;
+  uvGrid: boolean;
+  gridSteps: number[];
+}
+
+export interface TranscriptWord {
+  word: string;
+  normalized: string;
+  startSec: number;
+  endSec: number;
+}
+
+export interface AlignVoiceOverlayResult {
+  overlayId: string;
+  matched: boolean;
+  matchedWords: number;
+  totalWords: number;
+  windowStartSec: number;
+  windowEndSec: number;
+  matchSource: "window" | "nearest" | "none";
+  wordTimingsSec?: number[];
+  enterAnimationSet?: string;
+}
+
+export interface AlignVoiceReport {
+  ok: boolean;
+  transcriptWordCount: number;
+  alignedCount: number;
+  unmatchedCount: number;
+  outputPath?: string;
+  overlays: AlignVoiceOverlayResult[];
 }
 
 export type InvalidationLevel = "none" | "step3_only" | "step2" | "step1";
@@ -900,9 +953,222 @@ function resolveProbeTarget(timeline: NormalizedTimeline, shotId?: string, timeS
   return { shot, frameIndex, timeSec: Number((frameIndex / timeline.fps).toFixed(3)) };
 }
 
+const UV_GRID_STEPS: readonly number[] = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9];
+
+function drawUvBadgeLabel(
+  ctx: VisualCanvasContext2D,
+  text: string,
+  x: number,
+  y: number,
+  fontPx: number,
+  fgColor: string,
+): void {
+  ctx.font = `700 ${fontPx}px Arial, sans-serif`;
+  const padX = Math.max(3, Math.round(fontPx * 0.28));
+  const padY = Math.max(2, Math.round(fontPx * 0.16));
+  const tw = Math.ceil(ctx.measureText(text).width);
+  const bw = tw + padX * 2;
+  const bh = fontPx + padY * 2;
+  ctx.fillStyle = "rgba(8, 15, 28, 0.78)";
+  ctx.fillRect(Math.round(x - bw * 0.5), Math.round(y - bh * 0.5), bw, bh);
+  ctx.fillStyle = fgColor;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(text, x, y);
+}
+
+function drawUvGridWithProjector(
+  ctx: VisualCanvasContext2D,
+  projectUv: (u: number, v: number) => [number, number] | null,
+  refW: number,
+  refH: number,
+  canvasW: number,
+  canvasH: number,
+): void {
+  const c00 = projectUv(0, 0);
+  const c10 = projectUv(1, 0);
+  const c11 = projectUv(1, 1);
+  const c01 = projectUv(0, 1);
+  if (!c00 || !c10 || !c11 || !c01) return;
+
+  const scale = Math.max(0.35, computeReferenceScale(refW, refH));
+  const fontPx = Math.max(10, Math.min(22, Math.round(16 * scale)));
+  const mainLineW = Math.max(1.2, Math.round(2 * scale));
+  const clampX = (px: number): number => Math.max(fontPx * 1.1, Math.min(canvasW - fontPx * 1.1, px));
+  const clampY = (py: number): number => Math.max(fontPx * 0.8, Math.min(canvasH - fontPx * 0.8, py));
+
+  ctx.save();
+  ctx.setLineDash([]);
+
+  // Outer quad boundary (dual-tone dark halo + cyan stroke)
+  const strokeQuad = (color: string, lw: number): void => {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = lw;
+    ctx.beginPath();
+    ctx.moveTo(c00[0], c00[1]);
+    ctx.lineTo(c10[0], c10[1]);
+    ctx.lineTo(c11[0], c11[1]);
+    ctx.lineTo(c01[0], c01[1]);
+    ctx.closePath();
+    ctx.stroke();
+  };
+  strokeQuad("rgba(0, 0, 0, 0.65)", mainLineW + 2);
+  strokeQuad("rgba(6, 182, 212, 0.96)", mainLineW);
+
+  // 0.1..0.9 UV lines for both U (vertical) and V (horizontal)
+  for (const step of UV_GRID_STEPS) {
+    const isCenter = Math.abs(step - 0.5) < 1e-6;
+    const label = step.toFixed(1);
+    const lineColor = isCenter ? "rgba(250, 204, 21, 0.95)" : "rgba(34, 211, 238, 0.86)";
+    const labelColor = isCenter ? "#FDE047" : "#67E8F9";
+    const lw = isCenter ? mainLineW + 0.8 : mainLineW;
+
+    const uTop = projectUv(step, 0);
+    const uBot = projectUv(step, 1);
+    if (uTop && uBot) {
+      ctx.setLineDash([]);
+      ctx.strokeStyle = "rgba(0, 0, 0, 0.55)";
+      ctx.lineWidth = lw + 1.6;
+      ctx.beginPath();
+      ctx.moveTo(uTop[0], uTop[1]);
+      ctx.lineTo(uBot[0], uBot[1]);
+      ctx.stroke();
+
+      ctx.setLineDash(isCenter ? [] : [Math.max(4, Math.round(8 * scale)), Math.max(3, Math.round(5 * scale))]);
+      ctx.strokeStyle = lineColor;
+      ctx.lineWidth = lw;
+      ctx.beginPath();
+      ctx.moveTo(uTop[0], uTop[1]);
+      ctx.lineTo(uBot[0], uBot[1]);
+      ctx.stroke();
+
+      const topLabelPt = projectUv(step, 0.03) ?? uTop;
+      drawUvBadgeLabel(ctx, label, clampX(topLabelPt[0]), clampY(topLabelPt[1]), fontPx, labelColor);
+    }
+
+    const vLeft = projectUv(0, step);
+    const vRight = projectUv(1, step);
+    if (vLeft && vRight) {
+      ctx.setLineDash([]);
+      ctx.strokeStyle = "rgba(0, 0, 0, 0.55)";
+      ctx.lineWidth = lw + 1.6;
+      ctx.beginPath();
+      ctx.moveTo(vLeft[0], vLeft[1]);
+      ctx.lineTo(vRight[0], vRight[1]);
+      ctx.stroke();
+
+      ctx.setLineDash(isCenter ? [] : [Math.max(4, Math.round(8 * scale)), Math.max(3, Math.round(5 * scale))]);
+      ctx.strokeStyle = lineColor;
+      ctx.lineWidth = lw;
+      ctx.beginPath();
+      ctx.moveTo(vLeft[0], vLeft[1]);
+      ctx.lineTo(vRight[0], vRight[1]);
+      ctx.stroke();
+
+      const leftLabelPt = projectUv(0.055, step) ?? vLeft;
+      drawUvBadgeLabel(ctx, label, clampX(leftLabelPt[0]), clampY(leftLabelPt[1]), fontPx, labelColor);
+    }
+  }
+
+  const originLabel = projectUv(0.06, 0.03) ?? c00;
+  drawUvBadgeLabel(ctx, "UV", clampX(originLabel[0]), clampY(originLabel[1]), Math.max(9, fontPx - 1), "#FFFFFF");
+  ctx.restore();
+}
+
+function drawSceneUvGrids(
+  ctx: VisualCanvasContext2D,
+  previewW: number,
+  previewH: number,
+  scaleX: number,
+  scaleY: number,
+  screenBoxes: Array<{ deviceId: string; rect: PixelRect }>,
+  screenContexts?: readonly OverlayScreenContext[],
+): boolean {
+  let drewAny = false;
+  if (screenContexts && screenContexts.length > 0) {
+    for (const sc of screenContexts) {
+      if (!sc.visible) continue;
+      const invH = invertMat3RowMajor(sc.homographyPxToUv);
+      if (!invH) continue;
+      drawUvGridWithProjector(
+        ctx,
+        (u, v) => {
+          const pt = projectUvToPx(invH, u, v);
+          return pt ? [pt[0] * scaleX, pt[1] * scaleY] : null;
+        },
+        previewW,
+        previewH,
+        previewW,
+        previewH,
+      );
+      drewAny = true;
+    }
+  }
+  if (!drewAny) {
+    for (const sb of screenBoxes) {
+      if (sb.rect.width <= 0 || sb.rect.height <= 0) continue;
+      drawUvGridWithProjector(
+        ctx,
+        (u, v) => [sb.rect.x + u * sb.rect.width, sb.rect.y + v * sb.rect.height],
+        sb.rect.width,
+        sb.rect.height,
+        previewW,
+        previewH,
+      );
+      drewAny = true;
+    }
+  }
+  return drewAny;
+}
+
+/**
+ * Draws a crisp `0.1..0.9` UV coordinate grid directly over a standalone app screenshot PNG
+ * so agents can read exact `sourceUvRect: [u, v, w, h]` values in one inspection call.
+ */
+export async function probeImageUvGrid(options: ProbeImageUvGridOptions): Promise<ProbeImageUvGridReport> {
+  let fileStat;
+  try {
+    fileStat = await stat(options.imagePath);
+  } catch {
+    throw new Error(`Probe image not found or unreadable: "${options.imagePath}"`);
+  }
+  if (!fileStat.isFile() || fileStat.size <= 0) {
+    throw new Error(`Probe image is empty or not a regular file: "${options.imagePath}"`);
+  }
+  const mod = await requireVisualCanvas();
+  const img = await mod.loadImage(options.imagePath);
+  if (img.width <= 0 || img.height <= 0) {
+    throw new Error(`Probe image has invalid dimensions (${img.width}x${img.height}): "${options.imagePath}"`);
+  }
+  const canvas = mod.createCanvas(img.width, img.height);
+  const ctx = canvas.getContext("2d");
+  ctx.drawImage(img, 0, 0, img.width, img.height);
+  const drawUv = options.uvGrid ?? true;
+  if (drawUv) {
+    drawUvGridWithProjector(
+      ctx,
+      (u, v) => [u * img.width, v * img.height],
+      img.width,
+      img.height,
+      img.width,
+      img.height,
+    );
+  }
+  await mkdir(path.dirname(path.resolve(options.outputPath)), { recursive: true });
+  await writeFile(options.outputPath, canvas.toBuffer("image/png"));
+  return {
+    outputPath: options.outputPath,
+    imagePath: options.imagePath,
+    width: img.width,
+    height: img.height,
+    uvGrid: drawUv,
+    gridSteps: [...UV_GRID_STEPS],
+  };
+}
+
 /**
  * Renders a single scene frame at `timeSec` or `shotId` and optionally overlays a normalized
- * `0.1-0.9` coordinate grid and exact overlay/screen bounding boxes for fast visual debugging.
+ * `0.1-0.9` coordinate grid, exact overlay/screen bounding boxes, and per-screen UV grid.
  */
 export async function probeSceneFrame(options: ProbeSceneOptions): Promise<ProbeSceneReport> {
   const timeline = normalizeScene(options.scene);
@@ -920,6 +1186,7 @@ export async function probeSceneFrame(options: ProbeSceneOptions): Promise<Probe
     height: preview.height,
     overlays: timeline.overlays,
     timeSec,
+    ...(options.screenContexts ? { screenContexts: options.screenContexts } : {}),
   });
   const activeOverlays: ProbeOverlaySummary[] = placements.map((p) => ({
     id: p.overlay.id,
@@ -951,13 +1218,20 @@ export async function probeSceneFrame(options: ProbeSceneOptions): Promise<Probe
   }
   const drawGrid = options.grid ?? true;
   const drawBoxes = options.boxes ?? true;
-  if (drawGrid || drawBoxes) {
+  const wantUvGrid = Boolean(options.uvGrid);
+  let uvGridApplied = false;
+  if (drawGrid || drawBoxes || wantUvGrid) {
     const mod = await requireVisualCanvas();
     const baseImg = await mod.loadImage(options.outputPath);
     const canvas = mod.createCanvas(preview.width, preview.height);
     const ctx = canvas.getContext("2d");
     ctx.drawImage(baseImg, 0, 0, preview.width, preview.height);
-    drawProbeDiagnostics(ctx, preview.width, preview.height, drawGrid, drawBoxes, deviceScreenBoxes, activeOverlays);
+    if (drawGrid || drawBoxes) {
+      drawProbeDiagnostics(ctx, preview.width, preview.height, drawGrid, drawBoxes, deviceScreenBoxes, activeOverlays);
+    }
+    if (wantUvGrid) {
+      uvGridApplied = drawSceneUvGrids(ctx, preview.width, preview.height, scaleX, scaleY, deviceScreenBoxes, options.screenContexts);
+    }
     await writeFile(options.outputPath, canvas.toBuffer("image/png"));
   }
   return {
@@ -967,6 +1241,7 @@ export async function probeSceneFrame(options: ProbeSceneOptions): Promise<Probe
     frameIndex,
     timeSec,
     shotId: shot.id,
+    ...(wantUvGrid ? { uvGridApplied } : {}),
     deviceScreenBoxes,
     activeOverlays,
   };
@@ -1103,5 +1378,359 @@ export function diffScenes(beforeInput: AnySceneConfigInput, afterInput: AnyScen
     shots,
     overlays,
     recommendedCompareTimesSec: dedupedTimes.slice(0, 12),
+  };
+}
+
+const ALIGNABLE_TEXT_OVERLAY_KINDS: ReadonlySet<string> = new Set([
+  "eyebrow",
+  "headline",
+  "subheadline",
+  "cta_pill",
+  "badge",
+  "callout",
+]);
+
+/**
+ * Normalizes a word for voice alignment: Unicode NFC, strip punctuation/highlight markers,
+ * lowercase while preserving Vietnamese diacritics.
+ */
+export function normalizeAlignmentWord(raw: string): string {
+  return raw
+    .normalize("NFC")
+    .replace(/[^\p{L}\p{N}]+/gu, "")
+    .toLocaleLowerCase("vi-VN");
+}
+
+function pushParsedWordEntry(out: TranscriptWord[], rawEntry: unknown, indexLabel: string): void {
+  if (typeof rawEntry !== "object" || rawEntry === null) {
+    throw new Error(`Invalid transcript word entry at ${indexLabel}: expected object`);
+  }
+  const rec = rawEntry as Record<string, unknown>;
+  const rawText = typeof rec.word === "string" ? rec.word : typeof rec.text === "string" ? rec.text : undefined;
+  if (rawText === undefined) {
+    throw new Error(`Transcript entry at ${indexLabel} is missing "word" (or "text") string`);
+  }
+  const rawStart = rec.startSec !== undefined ? rec.startSec : rec.start;
+  const rawEnd = rec.endSec !== undefined ? rec.endSec : rec.end;
+  if (typeof rawStart !== "number" || !Number.isFinite(rawStart) || rawStart < 0) {
+    throw new Error(`Transcript entry at ${indexLabel} ("${rawText}") has invalid startSec/start`);
+  }
+  const endSec = rawEnd === undefined ? rawStart : rawEnd;
+  if (typeof endSec !== "number" || !Number.isFinite(endSec) || endSec < rawStart - 1e-6) {
+    throw new Error(`Transcript entry at ${indexLabel} ("${rawText}") has invalid endSec/end`);
+  }
+  const safeEnd = Math.max(rawStart, endSec);
+  const parts = rawText.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return;
+  const span = Math.max(0, safeEnd - rawStart);
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i]!;
+    const norm = normalizeAlignmentWord(part);
+    if (!norm) continue;
+    const partStart = rawStart + (span * i) / parts.length;
+    const partEnd = rawStart + (span * (i + 1)) / parts.length;
+    out.push({
+      word: part,
+      normalized: norm,
+      startSec: Number(partStart.toFixed(4)),
+      endSec: Number(partEnd.toFixed(4)),
+    });
+  }
+}
+
+/**
+ * Parses word-level transcript JSON supporting both `{ words: [{ word, startSec|start, endSec|end }] }`
+ * and Whisper-style `{ segments: [{ words: [{ word, start, end }] }] }`.
+ */
+export function parseTranscriptWords(raw: unknown): TranscriptWord[] {
+  const words: TranscriptWord[] = [];
+  if (Array.isArray(raw)) {
+    for (let i = 0; i < raw.length; i++) pushParsedWordEntry(words, raw[i], `words[${i}]`);
+  } else if (typeof raw === "object" && raw !== null) {
+    const rec = raw as Record<string, unknown>;
+    if (Array.isArray(rec.words)) {
+      for (let i = 0; i < rec.words.length; i++) pushParsedWordEntry(words, rec.words[i], `words[${i}]`);
+    } else if (Array.isArray(rec.segments)) {
+      for (let s = 0; s < rec.segments.length; s++) {
+        const seg = rec.segments[s];
+        if (typeof seg !== "object" || seg === null) continue;
+        const segWords = (seg as Record<string, unknown>).words;
+        if (!Array.isArray(segWords)) continue;
+        for (let w = 0; w < segWords.length; w++) {
+          pushParsedWordEntry(words, segWords[w], `segments[${s}].words[${w}]`);
+        }
+      }
+    } else {
+      throw new Error('Transcript JSON must contain a "words" array or Whisper-style "segments[].words" array');
+    }
+  } else {
+    throw new Error("Transcript JSON must be an object or array");
+  }
+  if (words.length === 0) {
+    throw new Error("Transcript JSON contains no valid words with timestamps");
+  }
+  return words
+    .map((item, idx) => ({ item, idx }))
+    .sort((a, b) => (a.item.startSec !== b.item.startSec ? a.item.startSec - b.item.startSec : a.idx - b.idx))
+    .map((entry) => entry.item);
+}
+
+interface MonotonicAlignmentResult {
+  matchedIndices: Array<number | null>;
+  matchedCount: number;
+}
+
+function alignWordsMonotonic(
+  overlayNormWords: readonly string[],
+  candidates: readonly TranscriptWord[],
+  targetAnchorSec: number,
+): MonotonicAlignmentResult {
+  const m = overlayNormWords.length;
+  const k = candidates.length;
+  const matchedIndices = new Array<number | null>(m).fill(null);
+  if (m === 0 || k === 0) return { matchedIndices, matchedCount: 0 };
+
+  const scores: number[][] = Array.from({ length: m }, () => new Array<number>(k).fill(Number.NEGATIVE_INFINITY));
+  const prevI: number[][] = Array.from({ length: m }, () => new Array<number>(k).fill(-1));
+  const prevJ: number[][] = Array.from({ length: m }, () => new Array<number>(k).fill(-1));
+
+  const prefScore: number[][] = Array.from({ length: m }, () => new Array<number>(k).fill(Number.NEGATIVE_INFINITY));
+  const prefI: number[][] = Array.from({ length: m }, () => new Array<number>(k).fill(-1));
+  const prefJ: number[][] = Array.from({ length: m }, () => new Array<number>(k).fill(-1));
+
+  let globalBestScore = Number.NEGATIVE_INFINITY;
+  let globalBestI = -1;
+  let globalBestJ = -1;
+
+  for (let i = 0; i < m; i++) {
+    const ovWord = overlayNormWords[i]!;
+    for (let j = 0; j < k; j++) {
+      if (ovWord && ovWord === candidates[j]!.normalized) {
+        const proximityPenalty = Math.abs(candidates[j]!.startSec - targetAnchorSec) * 2;
+        let best = 1000 - proximityPenalty;
+        let bpi = -1;
+        let bpj = -1;
+
+        if (i > 0 && j > 0) {
+          const adjScore = scores[i - 1]![j - 1]!;
+          if (Number.isFinite(adjScore)) {
+            const candAdj = adjScore + 1000 + 120 - proximityPenalty * 0.25;
+            if (candAdj > best) {
+              best = candAdj;
+              bpi = i - 1;
+              bpj = j - 1;
+            }
+          }
+          const bestPrev = prefScore[i - 1]![j - 1]!;
+          if (Number.isFinite(bestPrev)) {
+            const pi = prefI[i - 1]![j - 1]!;
+            const pj = prefJ[i - 1]![j - 1]!;
+            const gapPenalty = ((i - pi - 1) + (j - pj - 1)) * 12;
+            const candPrev = bestPrev + 1000 - gapPenalty - proximityPenalty * 0.25;
+            if (candPrev > best) {
+              best = candPrev;
+              bpi = pi;
+              bpj = pj;
+            }
+          }
+        }
+        scores[i]![j] = best;
+        prevI[i]![j] = bpi;
+        prevJ[i]![j] = bpj;
+        if (best > globalBestScore) {
+          globalBestScore = best;
+          globalBestI = i;
+          globalBestJ = j;
+        }
+      }
+
+      let curBest = scores[i]![j]!;
+      let curI = Number.isFinite(curBest) ? i : -1;
+      let curJ = Number.isFinite(curBest) ? j : -1;
+      if (i > 0 && prefScore[i - 1]![j]! > curBest) {
+        curBest = prefScore[i - 1]![j]!;
+        curI = prefI[i - 1]![j]!;
+        curJ = prefJ[i - 1]![j]!;
+      }
+      if (j > 0 && prefScore[i]![j - 1]! > curBest) {
+        curBest = prefScore[i]![j - 1]!;
+        curI = prefI[i]![j - 1]!;
+        curJ = prefJ[i]![j - 1]!;
+      }
+      prefScore[i]![j] = curBest;
+      prefI[i]![j] = curI;
+      prefJ[i]![j] = curJ;
+    }
+  }
+
+  let matchedCount = 0;
+  let ci = globalBestI;
+  let cj = globalBestJ;
+  while (ci >= 0 && cj >= 0) {
+    matchedIndices[ci] = cj;
+    matchedCount += 1;
+    const ni = prevI[ci]![cj]!;
+    const nj = prevJ[ci]![cj]!;
+    ci = ni;
+    cj = nj;
+  }
+  return { matchedIndices, matchedCount };
+}
+
+function interpolateRelativeTimings(
+  matchedIndices: ReadonlyArray<number | null>,
+  candidates: readonly TranscriptWord[],
+  ovStartSec: number,
+  ovEndSec: number,
+): number[] {
+  const m = matchedIndices.length;
+  const raw = new Array<number | null>(m).fill(null);
+  const matchedPositions: number[] = [];
+  for (let i = 0; i < m; i++) {
+    const idx = matchedIndices[i];
+    if (idx !== null && idx !== undefined) {
+      raw[i] = Math.max(0, candidates[idx]!.startSec - ovStartSec);
+      matchedPositions.push(i);
+    }
+  }
+  const out = new Array<number>(m).fill(0);
+  const firstPos = matchedPositions[0]!;
+  const firstVal = raw[firstPos]!;
+  for (let i = 0; i < firstPos; i++) {
+    const frac = firstPos > 0 ? i / firstPos : 0;
+    out[i] = firstVal * frac;
+  }
+  for (let p = 0; p < matchedPositions.length; p++) {
+    const curPos = matchedPositions[p]!;
+    const curVal = raw[curPos]!;
+    out[curPos] = curVal;
+    const nextPos = matchedPositions[p + 1];
+    if (nextPos !== undefined && nextPos > curPos + 1) {
+      const nextVal = raw[nextPos]!;
+      for (let i = curPos + 1; i < nextPos; i++) {
+        const frac = (i - curPos) / (nextPos - curPos);
+        out[i] = curVal + (nextVal - curVal) * frac;
+      }
+    }
+  }
+  const lastPos = matchedPositions[matchedPositions.length - 1]!;
+  const lastVal = raw[lastPos]!;
+  const maxRel = Math.max(lastVal, Math.max(0, ovEndSec - ovStartSec - 0.05));
+  for (let i = lastPos + 1; i < m; i++) {
+    out[i] = Math.min(maxRel, lastVal + 0.18 * (i - lastPos));
+  }
+  for (let i = 0; i < m; i++) {
+    const rounded = Number(Math.max(0, out[i]!).toFixed(3));
+    out[i] = i > 0 ? Math.max(out[i - 1]!, rounded) : rounded;
+  }
+  return out;
+}
+
+function extractOverlayDisplayWords(text: string, isPill: boolean): string[] {
+  const plain = isPill
+    ? text
+    : parseInlineRichText(text)
+        .map((span) => span.text)
+        .join("");
+  return plain.trim().split(/\s+/).filter(Boolean);
+}
+
+/**
+ * Aligns word-level transcript timestamps onto text overlays of a v2.0 scene, writing
+ * relative `wordTimingsSec` onto matching overlays and defaulting `enterAnimation` to
+ * `"word_stagger"` only when unset or `"none"`.
+ */
+export function alignVoiceToScene(options: {
+  transcript: unknown;
+  scene: unknown;
+}): { scene: AnySceneConfig; updatedRawScene: Record<string, unknown>; report: AlignVoiceReport } {
+  const transcriptWords = parseTranscriptWords(options.transcript);
+  const validated = validateSceneAny(options.scene);
+  const timeline = normalizeScene(validated);
+  const updatedRaw = structuredClone(options.scene) as Record<string, unknown>;
+  const rawOverlays = Array.isArray(updatedRaw.overlays)
+    ? (updatedRaw.overlays as Array<Record<string, unknown>>)
+    : [];
+  const rawOverlayById = new Map<string, Record<string, unknown>>();
+  for (const rawOv of rawOverlays) {
+    if (typeof rawOv.id === "string") rawOverlayById.set(rawOv.id, rawOv);
+  }
+
+  const results: AlignVoiceOverlayResult[] = [];
+  let alignedCount = 0;
+  let unmatchedCount = 0;
+
+  for (const ov of timeline.overlays) {
+    if (!ALIGNABLE_TEXT_OVERLAY_KINDS.has(ov.kind) || !ov.text || ov.text.trim() === "") continue;
+    const isPill = ov.kind === "cta_pill" || ov.kind === "badge";
+    const displayWords = extractOverlayDisplayWords(ov.text, isPill);
+    const normWords = displayWords.map((w) => normalizeAlignmentWord(w));
+    const windowPadSec = 0.35;
+    const windowCands = transcriptWords.filter(
+      (tw) => tw.startSec >= ov.startSec - windowPadSec && tw.startSec <= ov.endSec + windowPadSec,
+    );
+    const windowMid = (ov.startSec + ov.endSec) * 0.5;
+    let activeCands = windowCands;
+    let matchSource: "window" | "nearest" | "none" = "window";
+    let alignment = alignWordsMonotonic(normWords, windowCands, ov.startSec);
+    if (alignment.matchedCount === 0) {
+      activeCands = transcriptWords;
+      matchSource = "nearest";
+      alignment = alignWordsMonotonic(normWords, transcriptWords, windowMid);
+    }
+    if (alignment.matchedCount === 0) {
+      unmatchedCount += 1;
+      results.push({
+        overlayId: ov.id,
+        matched: false,
+        matchedWords: 0,
+        totalWords: displayWords.length,
+        windowStartSec: Number(ov.startSec.toFixed(3)),
+        windowEndSec: Number(ov.endSec.toFixed(3)),
+        matchSource: "none",
+      });
+      continue;
+    }
+
+    const wordTimingsSec = interpolateRelativeTimings(
+      alignment.matchedIndices,
+      activeCands,
+      ov.startSec,
+      ov.endSec,
+    );
+    const rawTarget = rawOverlayById.get(ov.id);
+    let enterAnimationSet: string | undefined;
+    if (rawTarget) {
+      rawTarget.wordTimingsSec = wordTimingsSec;
+      if (rawTarget.enterAnimation === undefined || rawTarget.enterAnimation === "none") {
+        rawTarget.enterAnimation = "word_stagger";
+        enterAnimationSet = "word_stagger";
+      }
+    }
+    alignedCount += 1;
+    results.push({
+      overlayId: ov.id,
+      matched: true,
+      matchedWords: alignment.matchedCount,
+      totalWords: displayWords.length,
+      windowStartSec: Number(ov.startSec.toFixed(3)),
+      windowEndSec: Number(ov.endSec.toFixed(3)),
+      matchSource,
+      wordTimingsSec,
+      ...(enterAnimationSet ? { enterAnimationSet } : {}),
+    });
+  }
+
+  const revalidated = validateSceneAny(updatedRaw);
+  return {
+    scene: revalidated,
+    updatedRawScene: updatedRaw,
+    report: {
+      ok: true,
+      transcriptWordCount: transcriptWords.length,
+      alignedCount,
+      unmatchedCount,
+      overlays: results,
+    },
   };
 }

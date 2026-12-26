@@ -113,6 +113,20 @@ export interface ScreenDecodeSegmentOptions {
   playbackRate?: number;
 }
 
+export interface FootageDecodeOptions {
+  path: string;
+  startSec?: number;
+  endSec?: number;
+  playbackRate?: number;
+  targetFps: number;
+  targetWidth: number;
+  targetHeight: number;
+  fit?: "cover" | "contain";
+  holdEndFrame?: boolean;
+  dim?: number;
+  vignette?: number;
+}
+
 /**
  * Pure builder for FFmpeg decode filtergraph and arguments.
  * Applies `trim` in exact SOURCE time BEFORE `setpts=(PTS-STARTPTS)/playbackRate` and `fps=`.
@@ -142,6 +156,140 @@ export function buildScreenDecodeArgs(
   }
   filters.push(`fps=${targetFps}`, `scale=${targetWidth}:${targetHeight}:flags=lanczos`, "format=rgb24");
   return ["-v", "error", "-i", clipPath, "-vf", filters.join(","), "-fps_mode", "cfr", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"];
+}
+
+/**
+ * Pure builder for streaming full-frame `footage` decode arguments (`rawvideo rgb24`).
+ * Applies source-time `trim` -> `setpts` -> `fps` -> aspect-preserving `scale`+`crop` (`cover`)
+ * or `scale`+`pad` (`contain`) with zero temporary files on disk.
+ */
+export function buildFootageDecodeArgs(options: FootageDecodeOptions): string[] {
+  if (!options.path || options.path.trim() === "") {
+    throw new Error("Footage decode requires a non-empty file path");
+  }
+  if (!Number.isFinite(options.targetFps) || options.targetFps <= 0) {
+    throw new Error(`Invalid footage targetFps: ${String(options.targetFps)}`);
+  }
+  if (
+    !Number.isInteger(options.targetWidth) ||
+    options.targetWidth <= 0 ||
+    !Number.isInteger(options.targetHeight) ||
+    options.targetHeight <= 0
+  ) {
+    throw new Error(
+      `Invalid footage target dimensions (${String(options.targetWidth)}x${String(options.targetHeight)})`,
+    );
+  }
+  const startSec = options.startSec ?? 0;
+  const endSec = options.endSec;
+  if (!Number.isFinite(startSec) || startSec < 0) {
+    throw new Error(`Invalid footage startSec: ${String(startSec)}`);
+  }
+  if (endSec !== undefined && (!Number.isFinite(endSec) || endSec <= startSec)) {
+    throw new Error(`Invalid footage endSec (${String(endSec)}): must be > startSec (${String(startSec)})`);
+  }
+  const playbackRate = options.playbackRate ?? 1.0;
+  if (!Number.isFinite(playbackRate) || playbackRate <= 0) {
+    throw new Error(`Invalid footage playbackRate: ${String(playbackRate)}`);
+  }
+  const fit = options.fit ?? "cover";
+  if (fit !== "cover" && fit !== "contain") {
+    throw new Error(`Invalid footage fit mode: "${String(fit)}"`);
+  }
+  const dim = options.dim ?? 0;
+  const vignette = options.vignette ?? 0;
+  if (!Number.isFinite(dim) || dim < 0 || dim > 1) {
+    throw new Error(`Invalid footage dim (${String(dim)}): must be in [0, 1]`);
+  }
+  if (!Number.isFinite(vignette) || vignette < 0 || vignette > 1) {
+    throw new Error(`Invalid footage vignette (${String(vignette)}): must be in [0, 1]`);
+  }
+
+  const filters: string[] = [];
+  if (startSec > 0 || endSec !== undefined) {
+    const trimParts = [
+      ...(startSec > 0 ? [`start=${startSec.toFixed(6)}`] : []),
+      ...(endSec !== undefined ? [`end=${endSec.toFixed(6)}`] : []),
+    ];
+    filters.push(`trim=${trimParts.join(":")}`);
+  }
+  if (Math.abs(playbackRate - 1.0) > 1e-4) {
+    filters.push(`setpts=(PTS-STARTPTS)/${playbackRate.toFixed(6)}`);
+  } else if (startSec > 0 || endSec !== undefined) {
+    filters.push("setpts=PTS-STARTPTS");
+  }
+  filters.push(`fps=${options.targetFps}`);
+  if (fit === "contain") {
+    filters.push(
+      `scale=${options.targetWidth}:${options.targetHeight}:force_original_aspect_ratio=decrease:flags=lanczos`,
+      "format=rgb24",
+      `pad=${options.targetWidth}:${options.targetHeight}:(ow-iw)/2:(oh-ih)/2:color=black`,
+    );
+  } else {
+    filters.push(
+      `scale=${options.targetWidth}:${options.targetHeight}:force_original_aspect_ratio=increase:flags=lanczos`,
+      `crop=${options.targetWidth}:${options.targetHeight}`,
+      "format=rgb24",
+    );
+  }
+  return [
+    "-v",
+    "error",
+    "-i",
+    options.path,
+    "-vf",
+    filters.join(","),
+    "-fps_mode",
+    "cfr",
+    "-f",
+    "rawvideo",
+    "-pix_fmt",
+    "rgb24",
+    "pipe:1",
+  ];
+}
+
+function buildFootagePostProcessor(
+  width: number,
+  height: number,
+  dim: number,
+  vignette: number,
+): ((rgb24: Buffer) => void) | null {
+  if (dim <= 1e-5 && vignette <= 1e-5) return null;
+  const keep = Math.max(0, 1 - dim);
+  if (vignette <= 1e-5) {
+    const lut = new Uint8Array(256);
+    for (let v = 0; v < 256; v++) {
+      lut[v] = Math.max(0, Math.min(255, Math.round(v * keep)));
+    }
+    return (rgb24: Buffer): void => {
+      for (let i = 0; i < rgb24.length; i++) {
+        rgb24[i] = lut[rgb24[i]!]!;
+      }
+    };
+  }
+  const pixelCount = width * height;
+  const gainQ8 = new Uint16Array(pixelCount);
+  const invW = 1 / Math.max(1, width - 1);
+  const invH = 1 / Math.max(1, height - 1);
+  for (let y = 0; y < height; y++) {
+    const dy = y * invH - 0.5;
+    const rowOff = y * width;
+    for (let x = 0; x < width; x++) {
+      const dx = x * invW - 0.5;
+      const r2 = Math.min(1, (dx * dx + dy * dy) * 2);
+      const gain = Math.max(0, Math.min(1, keep * (1 - vignette * r2)));
+      gainQ8[rowOff + x] = Math.round(gain * 256);
+    }
+  }
+  return (rgb24: Buffer): void => {
+    for (let p = 0, i = 0; p < pixelCount; p++, i += 3) {
+      const g = gainQ8[p]!;
+      rgb24[i] = (rgb24[i]! * g + 128) >> 8;
+      rgb24[i + 1] = (rgb24[i + 1]! * g + 128) >> 8;
+      rgb24[i + 2] = (rgb24[i + 2]! * g + 128) >> 8;
+    }
+  };
 }
 
 class ChunkQueue {
@@ -279,6 +427,126 @@ export function openScreenDecodePipe(
   return {
     width: targetWidth,
     height: targetHeight,
+    nextFrame: () => pullNextDecodedFrame(proc, state, frameBytes),
+    async close(): Promise<void> {
+      state.closedByCaller = true;
+      proc.stdout.resume();
+      proc.stdout.destroy();
+      await terminateProcess(proc, () => state.procClosed);
+    },
+  };
+}
+
+/**
+ * Opens an FFmpeg decode pipe for full-frame `footage` shots outputting tightly packed RGB24
+ * (`targetWidth * targetHeight * 3` bytes/frame) with aspect-preserving `cover`/`contain`,
+ * optional `dim`/`vignette` post-pass, and clean `holdEndFrame` repetition — zero temp PNGs.
+ */
+export function openFootageDecodePipe(options: FootageDecodeOptions): DecodedFrameStream {
+  const args = buildFootageDecodeArgs(options);
+  const frameBytes = options.targetWidth * options.targetHeight * 3;
+  const postProcess = buildFootagePostProcessor(
+    options.targetWidth,
+    options.targetHeight,
+    options.dim ?? 0,
+    options.vignette ?? 0,
+  );
+  const holdEndFrame = options.holdEndFrame === true;
+  const proc = spawn("ffmpeg", args, {
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const state: DecodePipeState = {
+    queue: new ChunkQueue(),
+    stderrBuf: "",
+    stdoutEnded: false,
+    procClosed: false,
+    closedByCaller: false,
+    streamError: null,
+    pendingResolve: null,
+  };
+  wireDecodePipeEvents(proc, state, frameBytes);
+  let lastFrame: Buffer | null = null;
+  let eofReached = false;
+  return {
+    width: options.targetWidth,
+    height: options.targetHeight,
+    async nextFrame(): Promise<Buffer | null> {
+      if (eofReached) {
+        return holdEndFrame && lastFrame ? Buffer.from(lastFrame) : null;
+      }
+      const raw = await pullNextDecodedFrame(proc, state, frameBytes);
+      if (!raw) {
+        eofReached = true;
+        return holdEndFrame && lastFrame ? Buffer.from(lastFrame) : null;
+      }
+      if (postProcess) {
+        postProcess(raw);
+      }
+      if (holdEndFrame) {
+        lastFrame = Buffer.from(raw);
+      }
+      return raw;
+    },
+    async close(): Promise<void> {
+      state.closedByCaller = true;
+      proc.stdout.resume();
+      proc.stdout.destroy();
+      await terminateProcess(proc, () => state.procClosed);
+    },
+  };
+}
+
+/**
+ * Opens an FFmpeg decode pipe streaming raw RGB24 frames (`width * height * 3` bytes/frame)
+ * from an encoded video file (e.g. cached Step 2 MP4) into memory with zero temp PNGs.
+ */
+export function openRawVideoReadPipe(
+  videoPath: string,
+  width: number,
+  height: number,
+  fps: number,
+): DecodedFrameStream {
+  if (!videoPath || videoPath.trim() === "") {
+    throw new Error("openRawVideoReadPipe requires a non-empty videoPath");
+  }
+  if (!Number.isInteger(width) || width <= 0 || !Number.isInteger(height) || height <= 0) {
+    throw new Error(`Invalid raw video read dimensions (${String(width)}x${String(height)})`);
+  }
+  if (!Number.isFinite(fps) || fps <= 0) {
+    throw new Error(`Invalid raw video read fps: ${String(fps)}`);
+  }
+  const frameBytes = width * height * 3;
+  const args = [
+    "-v",
+    "error",
+    "-i",
+    videoPath,
+    "-vf",
+    `fps=${fps},scale=${width}:${height}:flags=lanczos,format=rgb24`,
+    "-fps_mode",
+    "cfr",
+    "-f",
+    "rawvideo",
+    "-pix_fmt",
+    "rgb24",
+    "pipe:1",
+  ];
+  const proc = spawn("ffmpeg", args, {
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const state: DecodePipeState = {
+    queue: new ChunkQueue(),
+    stderrBuf: "",
+    stdoutEnded: false,
+    procClosed: false,
+    closedByCaller: false,
+    streamError: null,
+    pendingResolve: null,
+  };
+  wireDecodePipeEvents(proc, state, frameBytes);
+  return {
+    width,
+    height,
     nextFrame: () => pullNextDecodedFrame(proc, state, frameBytes),
     async close(): Promise<void> {
       state.closedByCaller = true;
