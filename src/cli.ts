@@ -2,6 +2,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
+  analyzeAppDeep,
   analyzeAppRecording,
   analyzeReferenceVideo,
   compareVideos,
@@ -294,16 +295,47 @@ async function handleRender(rest: string[]): Promise<void> {
 }
 
 async function handleAnalyzeApp(rest: string[]): Promise<void> {
-  const valueFlags = new Set(["--out", "--threshold", "--min-shot", "--max-scenes", "--cell-width"]);
+  const valueFlags = new Set([
+    "--out",
+    "--heatmap",
+    "--threshold",
+    "--min-shot",
+    "--max-scenes",
+    "--cell-width",
+    "--interval",
+    "--grid-cols",
+    "--grid-rows",
+    "--max-tiles",
+  ]);
   const videoPath = findPositionalArg(rest, valueFlags);
   if (!videoPath) {
-    throw new Error("Usage: vita-mockup-3d analyze-app <clip.mp4> [--out <storyboard.png>] [--threshold 8] [--min-shot 0.6] [--max-scenes 12] [--cell-width 200]");
+    throw new Error(
+      "Usage: vita-mockup-3d analyze-app <clip.mp4> [--deep [--heatmap <out.png>] [--interval 0.25] [--grid-cols 16] [--grid-rows 28] [--max-tiles 24]] [--out <storyboard.png>] [--threshold 8] [--min-shot 0.6] [--max-scenes 12] [--cell-width 200]",
+    );
+  }
+  const cellWidth = parseFiniteNumberFlag(rest, "--cell-width");
+  if (rest.includes("--deep")) {
+    const outHeatmapPath = parseFlag(rest, "--heatmap") ?? parseFlag(rest, "--out");
+    const sampleIntervalSec = parseFiniteNumberFlag(rest, "--interval");
+    const gridCols = parseFiniteNumberFlag(rest, "--grid-cols");
+    const gridRows = parseFiniteNumberFlag(rest, "--grid-rows");
+    const maxHeatmapTiles = parseFiniteNumberFlag(rest, "--max-tiles");
+    const report = await analyzeAppDeep({
+      videoPath,
+      ...(outHeatmapPath ? { outHeatmapPath } : {}),
+      ...(sampleIntervalSec !== undefined ? { sampleIntervalSec } : {}),
+      ...(gridCols !== undefined ? { gridCols } : {}),
+      ...(gridRows !== undefined ? { gridRows } : {}),
+      ...(cellWidth !== undefined ? { heatmapCellWidth: cellWidth } : {}),
+      ...(maxHeatmapTiles !== undefined ? { maxHeatmapTiles } : {}),
+    });
+    console.log(JSON.stringify(report, null, 2));
+    return;
   }
   const outStoryboardPath = parseFlag(rest, "--out");
   const sceneThreshold = parseFiniteNumberFlag(rest, "--threshold");
   const minShotSec = parseFiniteNumberFlag(rest, "--min-shot");
   const maxScenes = parseFiniteNumberFlag(rest, "--max-scenes");
-  const cellWidth = parseFiniteNumberFlag(rest, "--cell-width");
   const report = await analyzeAppRecording({
     videoPath,
     ...(outStoryboardPath ? { outStoryboardPath } : {}),
@@ -554,7 +586,7 @@ async function main(): Promise<void> {
       return handleBench(rest);
     default:
       console.error(
-        "Commands: preflight | schema [scene|shot|overlay|audio] | devices | guide [topic] [--json] | analyze-app <clip.mp4> [--out <png>] | analyze-ref <ref.mp4> [--out <png>] | compose [--theme ...] [--blueprint ...] [--aspect ...] [--out <f>] | templates [--query words] | story --template ID (--demo | --screen path ...) [--eco] [--brand name] [--cta label] [--out file] | inspect <file> | compare <a.mp4> <b.mp4> --out <png> [--times ...] [--diff-mask] | probe (--scene <f> [--time N | --shot id] [--uv-grid] | --image <png> --uv-grid) --out <png> | align-voice <transcript.json> --scene <f> [--out <f>] | diff-scene <v1.json> <v2.json> | validate <scene.json> [--critique] | critique <scene.json> | preview --scene <f> --out <png> | contact-sheet --scene <f> --out <png> | render --scene <f> --out <mp4> [--draft] [--skip-critique] | bench [--v2]",
+        "Commands: preflight | schema [scene|shot|overlay|audio] | devices | guide [topic] [--json] | analyze-app <clip.mp4> [--deep [--heatmap <png>]] [--out <png>] | analyze-ref <ref.mp4> [--out <png>] | compose [--theme ...] [--blueprint ...] [--aspect ...] [--out <f>] | templates [--query words] | story --template ID (--demo | --screen path ...) [--eco] [--brand name] [--cta label] [--out file] | inspect <file> | compare <a.mp4> <b.mp4> --out <png> [--times ...] [--diff-mask] | probe (--scene <f> [--time N | --shot id] [--uv-grid] | --image <png> --uv-grid) --out <png> | align-voice <transcript.json> --scene <f> [--out <f>] | diff-scene <v1.json> <v2.json> | validate <scene.json> [--critique] | critique <scene.json> | preview --scene <f> --out <png> | contact-sheet --scene <f> --out <png> | render --scene <f> --out <mp4> [--draft] [--skip-critique] | bench [--v2]",
       );
       process.exitCode = 1;
   }

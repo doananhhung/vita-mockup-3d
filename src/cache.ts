@@ -139,8 +139,8 @@ export interface ComputeStep2CacheKeyParams {
 /**
  * Computes a SHA-256 cache key for the lightweight Step 2 intermediate MP4.
  * Includes Pass 2 screen FX (`screenDimKeyframes`, `screenBlurKeyframes`, `screenRedactRects`,
- * `screenScrimKeyframes`, `screenScrimRgb`) and `footage` shot metadata/fingerprints while keeping
- * Step 1 keys completely invariant.
+ * `screenPatchRects`, `screenScrimKeyframes`, `screenScrimRgb`) and `footage` shot
+ * metadata/fingerprints while keeping Step 1 keys completely invariant.
  */
 export function computeStep2CacheKey(params: ComputeStep2CacheKeyParams): string {
   const payload = {
@@ -163,6 +163,7 @@ export function computeStep2CacheKey(params: ComputeStep2CacheKeyParams): string
       screenDimKeyframes: shot.screenDimKeyframes,
       screenBlurKeyframes: shot.screenBlurKeyframes,
       screenRedactRects: shot.screenRedactRects,
+      screenPatchRects: shot.screenPatchRects,
       screenScrimKeyframes: shot.screenScrimKeyframes,
       screenScrimRgb: shot.screenScrimRgb,
       glassReflectionIntensity: shot.glassReflectionIntensity ?? params.runtime.glassReflectionIntensity,
@@ -175,6 +176,7 @@ export function computeStep2CacheKey(params: ComputeStep2CacheKeyParams): string
         screenDimKeyframes: dev.screenDimKeyframes,
         screenBlurKeyframes: dev.screenBlurKeyframes,
         screenRedactRects: dev.screenRedactRects,
+        screenPatchRects: dev.screenPatchRects,
         screenScrimKeyframes: dev.screenScrimKeyframes,
         screenScrimRgb: dev.screenScrimRgb,
         glassReflectionIntensity: dev.glassReflectionIntensity ?? shot.glassReflectionIntensity ?? params.runtime.glassReflectionIntensity,

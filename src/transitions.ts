@@ -1,5 +1,26 @@
 import { createRequire } from "node:module";
 import path from "node:path";
+import {
+  blendExtraTransitionRgb24,
+  EXTRA_TRANSITION_TYPES,
+  isExtraTransitionType,
+  renderExtraTransitionFrame,
+  type ExtraRgbTuple,
+  type ExtraTransitionConfig,
+  type ExtraTransitionDirection,
+  type ExtraTransitionType,
+} from "./transitions-extra.js";
+
+export {
+  blendExtraTransitionRgb24,
+  EXTRA_TRANSITION_TYPES,
+  isExtraTransitionType,
+  renderExtraTransitionFrame,
+  type ExtraRgbTuple,
+  type ExtraTransitionConfig,
+  type ExtraTransitionDirection,
+  type ExtraTransitionType,
+};
 
 export const CUSTOM_TRANSITION_TYPES = [
   "shape_portal",
@@ -1236,9 +1257,20 @@ export function renderCustomTransitionFrame(params: {
   width: number;
   height: number;
   progress: number;
-  config: CustomTransitionConfig;
+  config: CustomTransitionConfig | ExtraTransitionConfig;
 }): Uint8Array {
   const { fromRgb24, toRgb24, width, height, progress, config } = params;
+
+  if (isExtraTransitionType(config.type)) {
+    return blendExtraTransitionRgb24(
+      fromRgb24,
+      toRgb24,
+      width,
+      height,
+      progress,
+      config as ExtraTransitionConfig,
+    );
+  }
 
   if (!Number.isInteger(width) || width <= 0 || !Number.isInteger(height) || height <= 0) {
     throw new Error(
@@ -1250,7 +1282,7 @@ export function renderCustomTransitionFrame(params: {
   }
   if (!isCustomTransitionType(config.type)) {
     throw new Error(
-      `Invalid custom transition type "${String(config.type)}". Valid types: ${CUSTOM_TRANSITION_TYPES.join(", ")}`,
+      `Invalid custom transition type "${String(config.type)}". Valid types: ${[...CUSTOM_TRANSITION_TYPES, ...EXTRA_TRANSITION_TYPES].join(", ")}`,
     );
   }
 
@@ -1274,16 +1306,17 @@ export function renderCustomTransitionFrame(params: {
     return new Uint8Array(toRgb24);
   }
 
+  const customParams = { fromRgb24, toRgb24, width, height, progress, config: config as CustomTransitionConfig };
   switch (config.type) {
     case "shape_portal":
-      return renderShapePortal(params);
+      return renderShapePortal(customParams);
     case "circle_iris_out":
-      return renderCircleIris({ ...params, mode: "out" });
+      return renderCircleIris({ ...customParams, mode: "out" });
     case "circle_iris_in":
-      return renderCircleIris({ ...params, mode: "in" });
+      return renderCircleIris({ ...customParams, mode: "in" });
     case "whip_zoom":
-      return renderWhipZoom(params);
+      return renderWhipZoom(customParams);
     case "whip_pan":
-      return renderWhipPan(params);
+      return renderWhipPan(customParams);
   }
 }

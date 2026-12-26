@@ -7,9 +7,12 @@ import { blendRgbaOverRgb24, createOverlaySession, type OverlaySession } from ".
 import type { OverlayScreenContext } from "./popout.js";
 import type { NormalizedTimeline, ResolvedTransition, ShotTransitionType } from "./schema.js";
 import {
+  blendExtraTransitionRgb24,
   isCustomTransitionType,
+  isExtraTransitionType,
   renderCustomTransitionFrame,
   type CustomTransitionConfig,
+  type ExtraTransitionConfig,
 } from "./transitions.js";
 
 type ScreenAwareOverlayRenderFn = (
@@ -37,6 +40,34 @@ function toCustomTransitionConfig(transition: ResolvedTransition): CustomTransit
     ...(transition.iconStyle !== undefined ? { iconStyle: transition.iconStyle } : {}),
     ...(transition.portalStyle !== undefined ? { portalStyle: transition.portalStyle } : {}),
     ...(transition.ringWidthPx !== undefined ? { ringWidthPx: transition.ringWidthPx } : {}),
+  };
+}
+
+function toExtraTransitionConfig(transition: ResolvedTransition): ExtraTransitionConfig | null {
+  if (!isExtraTransitionType(transition.type)) return null;
+  const resolvedColorRgb =
+    transition.type === "split_curtain_h" || transition.type === "split_curtain_v"
+      ? (transition.seamRgb ?? transition.colorRgb)
+      : transition.type === "light_sweep"
+        ? (transition.lightColorRgb ?? transition.colorRgb)
+        : (transition.colorRgb ?? transition.seamRgb ?? transition.lightColorRgb);
+  const resolvedBloomIntensity = transition.intensity ?? transition.bloomIntensity;
+  const resolvedSweepWidth = transition.smearRatio ?? transition.sweepWidthRatio;
+  const resolvedRecedeDim = transition.dimStrength ?? transition.recedeDim;
+  const resolvedRecedeScaleDelta = transition.pushScale ?? transition.recedeScaleDelta;
+  return {
+    type: transition.type,
+    ...(transition.angleDeg !== undefined ? { angleDeg: transition.angleDeg } : {}),
+    ...(resolvedColorRgb !== undefined ? { colorRgb: resolvedColorRgb } : {}),
+    ...(transition.accentRgb !== undefined ? { accentRgb: transition.accentRgb } : {}),
+    ...(transition.bandWidthPx !== undefined ? { bandWidthPx: transition.bandWidthPx } : {}),
+    ...(transition.seamWidthPx !== undefined ? { seamWidthPx: transition.seamWidthPx } : {}),
+    ...(transition.featherPx !== undefined ? { featherPx: transition.featherPx } : {}),
+    ...(transition.direction !== undefined ? { direction: transition.direction } : {}),
+    ...(resolvedBloomIntensity !== undefined ? { bloomIntensity: resolvedBloomIntensity } : {}),
+    ...(resolvedSweepWidth !== undefined ? { sweepWidthRatio: resolvedSweepWidth } : {}),
+    ...(resolvedRecedeDim !== undefined ? { recedeDim: resolvedRecedeDim } : {}),
+    ...(resolvedRecedeScaleDelta !== undefined ? { recedeScaleDelta: resolvedRecedeScaleDelta } : {}),
   };
 }
 
@@ -340,7 +371,9 @@ export async function runStep3FromStep2File(params: Step3FromFileParams): Promis
     (shot) => shot.transitionIn.type !== "cut" && shot.transitionIn.overlapFrames > 0,
   );
   const hasCustomTransitions = params.timeline.shots.some(
-    (shot) => isCustomTransitionType(shot.transitionIn.type) && shot.transitionIn.overlapFrames > 0,
+    (shot) =>
+      (isCustomTransitionType(shot.transitionIn.type) || isExtraTransitionType(shot.transitionIn.type)) &&
+      shot.transitionIn.overlapFrames > 0,
   );
   const hasPreTransitionOverlays = params.timeline.overlays.some(
     (overlay) => overlay.clipToShotTransition === true && overlay.shotId !== undefined,
@@ -528,6 +561,17 @@ function renderInMemoryTransitionFrame(params: {
       progress: params.progress,
       config: customCfg,
     });
+  }
+  const extraCfg = toExtraTransitionConfig(params.transition);
+  if (extraCfg) {
+    return blendExtraTransitionRgb24(
+      params.fromRgb24,
+      params.toRgb24,
+      params.width,
+      params.height,
+      params.progress,
+      extraCfg,
+    );
   }
   return renderBuiltinInMemoryTransition(
     params.fromRgb24,

@@ -24,6 +24,7 @@ import {
   Step2Cache,
   type CachedPass1Frame,
 } from "./cache.js";
+import { evaluateExtraCameraMotion, isExtraMotionPreset } from "./camera-motions.js";
 import { resolveRuntimeConfig, type RuntimeConfig } from "./config.js";
 import {
   checkBinaryVersion,
@@ -71,6 +72,7 @@ import {
   type ResolvedShot,
   type SafeZonePresetId,
   type SceneConfig,
+  type ScreenPatchRectConfig,
   type ScreenSegmentConfig,
 } from "./schema.js";
 import {
@@ -422,8 +424,206 @@ function renderOverlayRgbaWithContext(
 
 function hasScreenAwareOverlays(timeline: NormalizedTimeline): boolean {
   return timeline.overlays.some(
-    (overlay) => overlay.kind === "ui_popout" || overlay.screenUv !== undefined,
+    (overlay) =>
+      overlay.kind === "ui_popout" ||
+      overlay.kind === "lens_magnifier" ||
+      overlay.kind === "route_trace" ||
+      (overlay.kind === "callout_pointer" && overlay.calloutPointer?.targetUv !== undefined) ||
+      overlay.screenUv !== undefined,
   );
+}
+
+/**
+ * Patches normalized UV regions directly onto a decoded Pass-2 RGB24 screen buffer
+ * before WASM compositing (supporting `"solid"` fills and `"edge_sample"` ring
+ * reconstruction with optional outer feathering). Zero Step-1 or Rust impact.
+ */
+export function applyScreenPatchRectsRgb24(
+  rgb: Uint8Array,
+  width: number,
+  height: number,
+  rects: readonly ScreenPatchRectConfig[],
+): Buffer {
+  const asBuf = Buffer.isBuffer(rgb) ? rgb : Buffer.from(rgb.buffer, rgb.byteOffset, rgb.byteLength);
+  if (!rects || rects.length === 0 || width <= 0 || height <= 0) return asBuf;
+  const expected = width * height * 3;
+  if (rgb.byteLength < expected) return asBuf;
+  const out = Buffer.from(rgb);
+  const ringDepth = 3;
+
+  for (const rect of rects) {
+    const x0 = Math.max(0, Math.min(width - 1, Math.floor(rect.u * width)));
+    const y0 = Math.max(0, Math.min(height - 1, Math.floor(rect.v * height)));
+    const x1 = Math.max(x0 + 1, Math.min(width, Math.ceil((rect.u + rect.w) * width)));
+    const y1 = Math.max(y0 + 1, Math.min(height, Math.ceil((rect.v + rect.h) * height)));
+    const featherPx = Math.max(0, Math.round(rect.featherPx ?? 2));
+    const fx0 = Math.max(0, x0 - featherPx);
+    const fy0 = Math.max(0, y0 - featherPx);
+    const fx1 = Math.min(width, x1 + featherPx);
+    const fy1 = Math.min(height, y1 + featherPx);
+
+    if (rect.mode === "solid") {
+      const solidRgb = rect.rgb;
+      if (!solidRgb) continue;
+      for (let y = fy0; y < fy1; y++) {
+        const dyOut = y < y0 ? y0 - y : y >= y1 ? y - (y1 - 1) : 0;
+        const rowBase = y * width;
+        for (let x = fx0; x < fx1; x++) {
+          const dxOut = x < x0 ? x0 - x : x >= x1 ? x - (x1 - 1) : 0;
+          const distOut = dxOut === 0 && dyOut === 0 ? 0 : Math.hypot(dxOut, dyOut);
+          if (featherPx > 0 && distOut > featherPx) continue;
+          const alpha = distOut <= 0 ? 1 : Math.max(0, 1 - distOut / (featherPx + 1));
+          const off = (rowBase + x) * 3;
+          if (alpha >= 0.999) {
+            out[off] = solidRgb[0];
+            out[off + 1] = solidRgb[1];
+            out[off + 2] = solidRgb[2];
+          } else {
+            const inv = 1 - alpha;
+            out[off] = Math.round(out[off]! * inv + solidRgb[0] * alpha);
+            out[off + 1] = Math.round(out[off + 1]! * inv + solidRgb[1] * alpha);
+            out[off + 2] = Math.round(out[off + 2]! * inv + solidRgb[2] * alpha);
+          }
+        }
+      }
+      continue;
+    }
+
+    const src = Buffer.from(out);
+    const hasLeft = fx0 > 0;
+    const hasRight = fx1 < width;
+    const hasTop = fy0 > 0;
+    const hasBottom = fy1 < height;
+    const patchH = fy1 - fy0;
+    const patchW = fx1 - fx0;
+
+    const leftRing = hasLeft ? new Float32Array(patchH * 3) : null;
+    const rightRing = hasRight ? new Float32Array(patchH * 3) : null;
+    const topRing = hasTop ? new Float32Array(patchW * 3) : null;
+    const bottomRing = hasBottom ? new Float32Array(patchW * 3) : null;
+
+    if (leftRing) {
+      const lx0 = Math.max(0, fx0 - ringDepth);
+      const count = fx0 - lx0;
+      for (let ry = 0; ry < patchH; ry++) {
+        const y = fy0 + ry;
+        let rs = 0; let gs = 0; let bs = 0;
+        for (let sx = lx0; sx < fx0; sx++) {
+          const off = (y * width + sx) * 3;
+          rs += src[off]!; gs += src[off + 1]!; bs += src[off + 2]!;
+        }
+        leftRing[ry * 3] = rs / count;
+        leftRing[ry * 3 + 1] = gs / count;
+        leftRing[ry * 3 + 2] = bs / count;
+      }
+    }
+    if (rightRing) {
+      const rx1 = Math.min(width, fx1 + ringDepth);
+      const count = rx1 - fx1;
+      for (let ry = 0; ry < patchH; ry++) {
+        const y = fy0 + ry;
+        let rs = 0; let gs = 0; let bs = 0;
+        for (let sx = fx1; sx < rx1; sx++) {
+          const off = (y * width + sx) * 3;
+          rs += src[off]!; gs += src[off + 1]!; bs += src[off + 2]!;
+        }
+        rightRing[ry * 3] = rs / count;
+        rightRing[ry * 3 + 1] = gs / count;
+        rightRing[ry * 3 + 2] = bs / count;
+      }
+    }
+    if (topRing) {
+      const ty0 = Math.max(0, fy0 - ringDepth);
+      const count = fy0 - ty0;
+      for (let rx = 0; rx < patchW; rx++) {
+        const x = fx0 + rx;
+        let rs = 0; let gs = 0; let bs = 0;
+        for (let sy = ty0; sy < fy0; sy++) {
+          const off = (sy * width + x) * 3;
+          rs += src[off]!; gs += src[off + 1]!; bs += src[off + 2]!;
+        }
+        topRing[rx * 3] = rs / count;
+        topRing[rx * 3 + 1] = gs / count;
+        topRing[rx * 3 + 2] = bs / count;
+      }
+    }
+    if (bottomRing) {
+      const by1 = Math.min(height, fy1 + ringDepth);
+      const count = by1 - fy1;
+      for (let rx = 0; rx < patchW; rx++) {
+        const x = fx0 + rx;
+        let rs = 0; let gs = 0; let bs = 0;
+        for (let sy = fy1; sy < by1; sy++) {
+          const off = (sy * width + x) * 3;
+          rs += src[off]!; gs += src[off + 1]!; bs += src[off + 2]!;
+        }
+        bottomRing[rx * 3] = rs / count;
+        bottomRing[rx * 3 + 1] = gs / count;
+        bottomRing[rx * 3 + 2] = bs / count;
+      }
+    }
+
+    const fallbackRgb: readonly [number, number, number] = rect.rgb ?? [0, 0, 0];
+    for (let y = fy0; y < fy1; y++) {
+      const ry = y - fy0;
+      const dyOut = y < y0 ? y0 - y : y >= y1 ? y - (y1 - 1) : 0;
+      const rowBase = y * width;
+      for (let x = fx0; x < fx1; x++) {
+        const dxOut = x < x0 ? x0 - x : x >= x1 ? x - (x1 - 1) : 0;
+        const distOut = dxOut === 0 && dyOut === 0 ? 0 : Math.hypot(dxOut, dyOut);
+        if (featherPx > 0 && distOut > featherPx) continue;
+        const rx = x - fx0;
+        let wSum = 0;
+        let rSum = 0;
+        let gSum = 0;
+        let bSum = 0;
+        if (leftRing) {
+          const w = 1 / Math.max(1, rx + 1);
+          wSum += w;
+          rSum += leftRing[ry * 3]! * w;
+          gSum += leftRing[ry * 3 + 1]! * w;
+          bSum += leftRing[ry * 3 + 2]! * w;
+        }
+        if (rightRing) {
+          const w = 1 / Math.max(1, patchW - rx);
+          wSum += w;
+          rSum += rightRing[ry * 3]! * w;
+          gSum += rightRing[ry * 3 + 1]! * w;
+          bSum += rightRing[ry * 3 + 2]! * w;
+        }
+        if (topRing) {
+          const w = 1 / Math.max(1, ry + 1);
+          wSum += w;
+          rSum += topRing[rx * 3]! * w;
+          gSum += topRing[rx * 3 + 1]! * w;
+          bSum += topRing[rx * 3 + 2]! * w;
+        }
+        if (bottomRing) {
+          const w = 1 / Math.max(1, patchH - ry);
+          wSum += w;
+          rSum += bottomRing[rx * 3]! * w;
+          gSum += bottomRing[rx * 3 + 1]! * w;
+          bSum += bottomRing[rx * 3 + 2]! * w;
+        }
+        const pr = wSum > 0 ? rSum / wSum : fallbackRgb[0];
+        const pg = wSum > 0 ? gSum / wSum : fallbackRgb[1];
+        const pb = wSum > 0 ? bSum / wSum : fallbackRgb[2];
+        const alpha = distOut <= 0 ? 1 : Math.max(0, 1 - distOut / (featherPx + 1));
+        const off = (rowBase + x) * 3;
+        if (alpha >= 0.999) {
+          out[off] = Math.max(0, Math.min(255, Math.round(pr)));
+          out[off + 1] = Math.max(0, Math.min(255, Math.round(pg)));
+          out[off + 2] = Math.max(0, Math.min(255, Math.round(pb)));
+        } else {
+          const inv = 1 - alpha;
+          out[off] = Math.max(0, Math.min(255, Math.round(out[off]! * inv + pr * alpha)));
+          out[off + 1] = Math.max(0, Math.min(255, Math.round(out[off + 1]! * inv + pg * alpha)));
+          out[off + 2] = Math.max(0, Math.min(255, Math.round(out[off + 2]! * inv + pb * alpha)));
+        }
+      }
+    }
+  }
+  return out;
 }
 
 interface ParsedPass1ScreenMeta {
@@ -820,6 +1020,8 @@ export function computeDeviceFramePose(
   aspectRatio: number,
   deviceHeightMeters = 0.1599,
   screenSizeMeters?: { widthMeters: number; heightMeters: number },
+  deviceIndex?: number,
+  deviceCount?: number,
 ): FramePosePayload {
   const { deviceOffset, targetOffset, camZ, useViewport } = resolveDevicePlacement(device, aspectRatio, deviceHeightMeters);
   if (device.motion.keyframes && device.motion.keyframes.length >= 2) {
@@ -827,6 +1029,39 @@ export function computeDeviceFramePose(
     return applyPlacementToKeyframePose(base, device, deviceOffset, targetOffset, deviceHeightMeters, aspectRatio);
   }
   const tLinear = shotFrameCount <= 1 ? 0 : localFrameIndex / (shotFrameCount - 1);
+  if (isExtraMotionPreset(device.motionPreset)) {
+    const m = device.motion;
+    const extra = evaluateExtraCameraMotion(device.motionPreset, {
+      t: tLinear,
+      deviceOffset,
+      targetOffset,
+      baseCameraDistance: camZ,
+      baseFovDeg: m.cameraFovDeg,
+      ...(m.pitchDeg !== 6 ? { pitchDeg: m.pitchDeg } : {}),
+      ...(m.yawStartDeg !== -22 ? { yawStartDeg: m.yawStartDeg } : {}),
+      ...(m.yawEndDeg !== 18 ? { yawEndDeg: m.yawEndDeg } : {}),
+      ...(m.rollDeg !== 0 ? { rollDeg: m.rollDeg } : {}),
+      floatAmplitude: m.floatAmplitude,
+      deviceHeightMeters,
+      ...(screenSizeMeters ? { screenSizeMeters } : {}),
+      ...(device.focusRect ? { focusRect: device.focusRect } : {}),
+      deviceZIndex: device.zIndex,
+      ...(deviceIndex !== undefined ? { deviceIndex } : {}),
+      ...(deviceCount !== undefined ? { deviceCount } : {}),
+      aspectRatio,
+      useViewport,
+    });
+    return {
+      devicePosition: extra.pos,
+      deviceRotationDeg: extra.rot,
+      deviceScale: extra.scale,
+      cameraPosition: extra.camPos,
+      cameraTarget: extra.camTarget,
+      cameraFovDeg: extra.fovDeg,
+      shadowScale: Math.max(0.45, 1.0 - (extra.pos[1] - deviceOffset[1]) * 6.0),
+      ...(device.shadow.offsetY !== undefined ? { shadowOffsetY: device.shadow.offsetY } : {}),
+    };
+  }
   const te = applyEasing(tLinear, device.motion.easing);
   const pose: PoseAccumulator = {
     pos: [...deviceOffset],
@@ -1194,9 +1429,10 @@ function renderSingleDeviceFramePass1(
   const t0 = performance.now();
   const aspect = timeline.resolution.width / timeline.resolution.height;
   const screenDim = meta.screens[0] ? { widthMeters: meta.screens[0].widthMeters, heightMeters: meta.screens[0].heightMeters } : undefined;
+  const devIdx = Math.max(0, shot.devices.indexOf(device));
   const handle = session.render_pass1_frame(
     buildDevicePass1SetupJson(timeline, device, runtime),
-    JSON.stringify(computeDeviceFramePose(device, shot.frameCount, localFrameIndex, timeline.fps, aspect, meta.dimensionsMeters.height, screenDim)),
+    JSON.stringify(computeDeviceFramePose(device, shot.frameCount, localFrameIndex, timeline.fps, aspect, meta.dimensionsMeters.height, screenDim, devIdx, shot.devices.length)),
   );
   const pass1Ms = performance.now() - t0;
   let cachedFrame: CachedPass1Frame;
@@ -1259,7 +1495,8 @@ function projectSingleCheckpoint(
 ): ProjectedCheckpoint {
   const aspect = probeTimeline.resolution.width / probeTimeline.resolution.height;
   const screenDim = meta.screens[0] ? { widthMeters: meta.screens[0].widthMeters, heightMeters: meta.screens[0].heightMeters } : undefined;
-  const pose = computeDeviceFramePose(device, shot.frameCount, localFrame, probeTimeline.fps, aspect, meta.dimensionsMeters.height, screenDim);
+  const devIdx = Math.max(0, shot.devices.indexOf(device));
+  const pose = computeDeviceFramePose(device, shot.frameCount, localFrame, probeTimeline.fps, aspect, meta.dimensionsMeters.height, screenDim, devIdx, shot.devices.length);
   const handle = session.render_pass1_frame(buildDevicePass1SetupJson(probeTimeline, device, probeRuntime), JSON.stringify(pose));
   let parsed: ParsedPass1Meta;
   try {
@@ -1441,7 +1678,14 @@ async function renderPreviewDeviceLayer(params: {
   const session = params.sessionsByKey.get(sKey) ?? new params.wasm.MockupSession(modelAssets.glbBytes, hdrAsset.hdrBytes);
   params.sessionsByKey.set(sKey, session);
   const { cachedFrame, pass1Ms, screenWidthPx } = renderSingleDeviceFramePass1(session, params.timeline, params.shot, params.dev, params.localFrameIndex, params.runtime, modelAssets.meta);
-  const screen = params.dev.screenSegment ? await decodeSingleScreenFrame(params.dev.screenSegment, params.timeline.fps, modelAssets.meta, params.localFrameIndex) : { screenRgb: undefined, screenW: 0, screenH: 0 };
+  const rawScreen = params.dev.screenSegment ? await decodeSingleScreenFrame(params.dev.screenSegment, params.timeline.fps, modelAssets.meta, params.localFrameIndex) : { screenRgb: undefined, screenW: 0, screenH: 0 };
+  const screen =
+    rawScreen.screenRgb && params.dev.screenPatchRects.length > 0
+      ? {
+          ...rawScreen,
+          screenRgb: applyScreenPatchRectsRgb24(rawScreen.screenRgb, rawScreen.screenW, rawScreen.screenH, params.dev.screenPatchRects),
+        }
+      : rawScreen;
   const paramsJson = buildPass2ParamsJsonWithScreenFx({
     anisoMaxTaps: params.runtime.anisoMaxTaps,
     glassReflectionIntensity: params.dev.glassReflectionIntensity ?? params.shot.glassReflectionIntensity ?? params.runtime.glassReflectionIntensity,
@@ -1599,14 +1843,26 @@ function assignSampledFrame(
   }
 }
 
+interface ScreenPatchContext {
+  width: number;
+  height: number;
+  rects: readonly ScreenPatchRectConfig[];
+}
+
 async function advanceScreenFrame(
   decoder: DecodedFrameStream | null,
   previousFrame: Buffer | undefined,
   holdEndFrame: boolean,
+  patch?: ScreenPatchContext,
 ): Promise<Buffer | undefined> {
   if (!decoder) return previousFrame;
   const nextFrame = await decoder.nextFrame();
-  if (nextFrame) return nextFrame;
+  if (nextFrame) {
+    if (patch && patch.rects.length > 0 && patch.width > 0 && patch.height > 0) {
+      return applyScreenPatchRectsRgb24(nextFrame, patch.width, patch.height, patch.rects);
+    }
+    return nextFrame;
+  }
   return holdEndFrame ? previousFrame : undefined;
 }
 
@@ -1633,10 +1889,11 @@ async function decodeDeviceSampledFrames(
     playbackRate: dev.screenSegment.playbackRate,
   });
   const holdEndFrame = dev.screenSegment.holdEndFrame !== false;
+  const patchCtx = dev.screenPatchRects.length > 0 ? { width: screenW, height: screenH, rects: dev.screenPatchRects } : undefined;
   try {
     let currentFrame: Buffer | undefined;
     for (let lf = 0; lf <= maxLocal; lf++) {
-      currentFrame = await advanceScreenFrame(decoder, currentFrame, holdEndFrame);
+      currentFrame = await advanceScreenFrame(decoder, currentFrame, holdEndFrame, patchCtx);
       assignSampledFrame(wantedLocal, lf, currentFrame ?? null, dev.id, screenW, screenH, screenFrames);
     }
   } finally {
@@ -2143,10 +2400,11 @@ async function collectDeviceMissingTasks(
   let ramHits = 0;
   let diskHits = 0;
   const screenDim = meta.screens[0] ? { widthMeters: meta.screens[0].widthMeters, heightMeters: meta.screens[0].heightMeters } : undefined;
+  const devIdx = Math.max(0, shot.devices.indexOf(device));
   for (let lf = 0; lf < shot.frameCount; lf++) {
     const existing = await cache.probe(key, lf);
     if (!existing) {
-      const poseJson = JSON.stringify(computeDeviceFramePose(device, shot.frameCount, lf, fps, aspect, meta.dimensionsMeters.height, screenDim));
+      const poseJson = JSON.stringify(computeDeviceFramePose(device, shot.frameCount, lf, fps, aspect, meta.dimensionsMeters.height, screenDim, devIdx, shot.devices.length));
       const dup = byPose.get(poseJson);
       if (dup) {
         if (!dup.aliasFrames) dup.aliasFrames = [];
@@ -2527,7 +2785,14 @@ async function compositeLayeredShotFrame(params: {
     const loaded = await params.cache.get(st.step1Key, params.localFrame);
     if (!loaded) throw new Error(`Missing Step 1 cache entry for key=${st.step1Key} frame=${params.localFrame}`);
     readMs += performance.now() - tRead;
-    st.lastScreenFrame = await advanceScreenFrame(st.decoder, st.lastScreenFrame, st.holdEndFrame);
+    st.lastScreenFrame = await advanceScreenFrame(
+      st.decoder,
+      st.lastScreenFrame,
+      st.holdEndFrame,
+      st.device.screenPatchRects.length > 0
+        ? { width: st.screenDecodeW, height: st.screenDecodeH, rects: st.device.screenPatchRects }
+        : undefined,
+    );
     if (screenContexts) {
       screenContexts.push(
         extractOverlayScreenContextFromMeta(
@@ -2567,7 +2832,14 @@ async function compositeSingleFastShotFrame(
   const loaded = await cache.get(state.step1Key, localFrame);
   if (!loaded) throw new Error(`Missing Step 1 cache entry for key=${state.step1Key} frame=${localFrame}`);
   const readMs = performance.now() - tRead;
-  state.lastScreenFrame = await advanceScreenFrame(state.decoder, state.lastScreenFrame, state.holdEndFrame);
+  state.lastScreenFrame = await advanceScreenFrame(
+    state.decoder,
+    state.lastScreenFrame,
+    state.holdEndFrame,
+    state.device.screenPatchRects.length > 0
+      ? { width: state.screenDecodeW, height: state.screenDecodeH, rects: state.device.screenPatchRects }
+      : undefined,
+  );
   const frameRgb = compositeDeviceViaState(wasm, state, loaded.frame, localFrame, fps, bgRgb);
   if (!captureScreenContexts) {
     return { frameRgb, readMs };
@@ -2663,7 +2935,14 @@ async function encodeSingleFastShotParallel(
     while (nextWrite < totalFrames) {
       if (workerErr) throw workerErr;
       while (nextDispatch < totalFrames && inFlight < maxInFlight) {
-        const nextFrame = await advanceScreenFrame(state.decoder, lastScreenRef, state.holdEndFrame);
+        const nextFrame = await advanceScreenFrame(
+          state.decoder,
+          lastScreenRef,
+          state.holdEndFrame,
+          state.device.screenPatchRects.length > 0
+            ? { width: state.screenDecodeW, height: state.screenDecodeH, rects: state.device.screenPatchRects }
+            : undefined,
+        );
         if (nextFrame !== lastScreenRef) {
           lastScreenRef = nextFrame;
           currentScreenId += 1;
@@ -2843,7 +3122,14 @@ async function encodeLayeredShotParallel(
         const layers: Pass2LayerFrameRef[] = [];
         for (let dIdx = 0; dIdx < states.length; dIdx++) {
           const st = states[dIdx]!;
-          const nextFrame = await advanceScreenFrame(st.decoder, lastScreenRefs[dIdx], st.holdEndFrame);
+          const nextFrame = await advanceScreenFrame(
+            st.decoder,
+            lastScreenRefs[dIdx],
+            st.holdEndFrame,
+            st.device.screenPatchRects.length > 0
+              ? { width: st.screenDecodeW, height: st.screenDecodeH, rects: st.device.screenPatchRects }
+              : undefined,
+          );
           if (nextFrame !== lastScreenRefs[dIdx]) {
             lastScreenRefs[dIdx] = nextFrame;
             currentScreenIds[dIdx] = currentScreenIds[dIdx]! + 1;
@@ -2993,7 +3279,14 @@ async function encodeShotStep2Frames(params: EncodeShotStep2Params): Promise<{ r
       for (let lf = 0; lf < params.shot.frameCount; lf++) {
         // Animated images can change even when the camera is locked.
         const prev = state.lastScreenFrame;
-        const next = await advanceScreenFrame(state.decoder, prev, state.holdEndFrame);
+        const next = await advanceScreenFrame(
+          state.decoder,
+          prev,
+          state.holdEndFrame,
+          state.device.screenPatchRects.length > 0
+            ? { width: state.screenDecodeW, height: state.screenDecodeH, rects: state.device.screenPatchRects }
+            : undefined,
+        );
         state.lastScreenFrame = next;
         if (!rgb || (prev !== next && !(prev && next && prev.equals(next)))) {
           rgb = compositeDeviceViaState(wasm, state, loaded.frame, lf, params.timeline.fps, effectiveBgRgb);

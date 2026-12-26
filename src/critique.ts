@@ -55,6 +55,7 @@ export interface CritiqueSceneOptions {
   scene: AnySceneConfigInput;
   safeZone?: SafeZonePresetId;
   runtime?: Partial<RuntimeConfig>;
+  strict?: boolean;
 }
 
 export interface CritiqueReport {
@@ -231,20 +232,27 @@ function effectiveBackgroundForOverlay(
   if (overlay.kind === "cta_pill") return [...overlay.accentRgb];
   if (overlay.kind === "donut_chart" && overlay.donut) return [...overlay.donut.centerFillRgb];
   const isTextCallout = overlay.kind === "callout" && Boolean(overlay.text);
-  const calloutFill: [number, number, number] = overlay.callout ? [...overlay.callout.cardFillRgb] : [255, 255, 255];
-  const calloutOp = overlay.callout?.cardOpacity ?? 0.96;
+  const isCalloutPointer = overlay.kind === "callout_pointer" && Boolean(overlay.calloutPointer);
+  const calloutFill: [number, number, number] = isCalloutPointer
+    ? [...overlay.calloutPointer!.cardFillRgb]
+    : overlay.callout
+      ? [...overlay.callout.cardFillRgb]
+      : [255, 255, 255];
+  const calloutOp = isCalloutPointer
+    ? overlay.calloutPointer!.cardOpacity
+    : (overlay.callout?.cardOpacity ?? 0.96);
   const sampled = sampleBackgroundLuminanceAndRgb(shotBg, normX, normY, shotOrbs, aspectRatio, localTimeSec);
   if (!sampled) {
-    if (isTextCallout && calloutOp >= 0.85) return calloutFill;
+    if ((isTextCallout || isCalloutPointer) && calloutOp >= 0.85) return calloutFill;
     if (overlay.backdrop && overlay.backdrop.opacity >= 0.35) return [...overlay.backdrop.colorRgb];
     const covering = findCoveringEdgeScrim(scrims, normY);
     if (covering && covering.effectiveAlpha >= 0.25) {
-      return isTextCallout ? lerpRgb(covering.colorRgb, calloutFill, calloutOp) : covering.colorRgb;
+      return isTextCallout || isCalloutPointer ? lerpRgb(covering.colorRgb, calloutFill, calloutOp) : covering.colorRgb;
     }
     return null;
   }
   let bgRgb = applyEdgeScrimsToBg(sampled.rgb, scrims, normY);
-  if (isTextCallout) return lerpRgb(bgRgb, calloutFill, calloutOp);
+  if (isTextCallout || isCalloutPointer) return lerpRgb(bgRgb, calloutFill, calloutOp);
   if (overlay.kind === "badge") {
     bgRgb = lerpRgb(bgRgb, overlay.accentRgb, 0.14);
   } else if (overlay.backdrop) {
@@ -268,20 +276,24 @@ const NON_TEXT_FX_OVERLAY_KINDS: ReadonlySet<ResolvedOverlay["kind"]> = new Set(
   "tap_ripple",
   "shockwave_ring",
   "motion_asset",
+  "lens_magnifier",
+  "route_trace",
+  "pulse_beacon",
 ]);
 
 function checkStaticOverlayCopy(overlays: ResolvedOverlay[], issues: CritiqueIssue[], seen: Set<string>): void {
   for (const item of overlays) {
+    const rawCopy = item.kind === "callout_pointer" ? (item.calloutPointer?.title ?? item.text) : item.text;
     if (
       item.kind === "logo" ||
       item.kind === "counter" ||
       item.kind === "donut_chart" ||
       NON_TEXT_FX_OVERLAY_KINDS.has(item.kind) ||
-      !item.text
+      !rawCopy
     ) {
       continue;
     }
-    const plain = item.text.replace(/\*/g, "").trim();
+    const plain = rawCopy.replace(/\*/g, "").trim();
     const words = plain.split(/\s+/).filter(Boolean);
     if (item.kind === "headline" && words.length > 8) {
       pushUniqueIssue(issues, seen, {
@@ -387,6 +399,8 @@ function checkShotProjectionRules(
     device.motionPreset === "low_angle_pitch_reveal" ||
     device.motionPreset === "diagonal_macro_glide" ||
     device.motionPreset === "focus_zoom" ||
+    device.motionPreset === "dolly_hotspot_zoom" ||
+    device.motionPreset === "flat_lay_glide" ||
     device.motionPreset === "keyframes";
   const bottomRatio = (checkpoint.screenBbox.y + checkpoint.screenBbox.height) / Math.max(1, frameHeight);
   const topRatio = checkpoint.screenBbox.y / Math.max(1, frameHeight);
@@ -436,6 +450,7 @@ function isIntentionalMacroCaption(
   if (
     overlay.allowScreenOverlap ||
     overlay.kind === "callout" ||
+    overlay.kind === "callout_pointer" ||
     overlay.kind === "donut_chart" ||
     NON_TEXT_FX_OVERLAY_KINDS.has(overlay.kind)
   ) {
@@ -467,7 +482,11 @@ function checkPlacementOverlapAndSafeZone(
     const minBlurPx = 4 * computeReferenceScale(timeline.resolution.width, timeline.resolution.height);
     if (isTextOverlay && overlay.backdrop && overlay.backdrop.opacity >= 0.20 && checkpoint.effectiveBlurPx < minBlurPx) {
       const device = shot.devices.find((d) => d.id === checkpoint.deviceLayerId) ?? shot.devices[0];
-      const isCinemaMacro = device?.motionPreset === "diagonal_macro_glide" || device?.motionPreset === "low_angle_pitch_reveal";
+      const isCinemaMacro =
+        device?.motionPreset === "diagonal_macro_glide" ||
+        device?.motionPreset === "low_angle_pitch_reveal" ||
+        device?.motionPreset === "dolly_hotspot_zoom" ||
+        device?.motionPreset === "flat_lay_glide";
       pushUniqueIssue(issues, seen, {
         code: "MACRO_BACKDROP_OVER_SCREEN",
         severity: isCinemaMacro ? "error" : "warning",
@@ -531,6 +550,8 @@ function checkPlacementContrast(
       bgRgb = [...overlay.donut.centerFillRgb];
     } else if (overlay.kind === "callout" && overlay.text) {
       bgRgb = overlay.callout ? [...overlay.callout.cardFillRgb] : [255, 255, 255];
+    } else if (overlay.kind === "callout_pointer" && overlay.calloutPointer) {
+      bgRgb = [...overlay.calloutPointer.cardFillRgb];
     } else if (overlay.backdrop && overlay.backdrop.opacity >= 0.35) {
       bgRgb = [...overlay.backdrop.colorRgb];
     } else {
@@ -552,23 +573,54 @@ function checkPlacementContrast(
     }
     return;
   }
+  const rawFgRgb: [number, number, number] =
+    overlay.kind === "callout_pointer" && overlay.calloutPointer?.titleColorRgb
+      ? [...overlay.calloutPointer.titleColorRgb]
+      : overlay.colorRgb;
+  const effectiveOpacity =
+    overlay.kind === "callout_pointer" && overlay.calloutPointer?.opacity !== undefined
+      ? overlay.opacity * overlay.calloutPointer.opacity
+      : overlay.opacity;
   const effectiveFg: [number, number, number] =
-    overlay.opacity < 1 ? lerpRgb(bgRgb, overlay.colorRgb, overlay.opacity) : overlay.colorRgb;
+    effectiveOpacity < 1 ? lerpRgb(bgRgb, rawFgRgb, effectiveOpacity) : rawFgRgb;
   const ratio = computeWcagContrastRatio(effectiveFg, bgRgb);
   const minRatio = (overlay.kind === "headline" || overlay.kind === "counter") && overlay.fontSizePx >= 48 ? 3.0 : 4.5;
-  if (ratio >= minRatio) return;
-  pushUniqueIssue(issues, seen, {
-    code: "LOW_TEXT_CONTRAST", severity: "error", shotId: shot.id, overlayId: overlay.id, timeSec: Number(timeSec.toFixed(2)),
-    measuredValue: `${ratio.toFixed(2)}:1`, threshold: `>= ${minRatio.toFixed(1)}:1 (WCAG AA)`,
-    message: `Overlay "${overlay.id}" has insufficient text contrast (${ratio.toFixed(2)}:1) against background.`,
-    suggestedFix: `Increase luminance contrast or opacity on "${overlay.id}" (adjust colorRgb/opacity, darken background, or add covering edgeScrims).`,
-  });
+  if (ratio < minRatio) {
+    pushUniqueIssue(issues, seen, {
+      code: "LOW_TEXT_CONTRAST", severity: "error", shotId: shot.id, overlayId: overlay.id, timeSec: Number(timeSec.toFixed(2)),
+      measuredValue: `${ratio.toFixed(2)}:1`, threshold: `>= ${minRatio.toFixed(1)}:1 (WCAG AA)`,
+      message: `Overlay "${overlay.id}" has insufficient text contrast (${ratio.toFixed(2)}:1) against background.`,
+      suggestedFix: `Increase luminance contrast or opacity on "${overlay.id}" (adjust colorRgb/opacity, darken background, or add covering edgeScrims).`,
+    });
+  }
+  if (
+    overlay.enterAnimation === "highlight_sweep" &&
+    overlay.highlightSweep?.highlightRgb &&
+    overlay.highlightSweep?.highlightTextRgb
+  ) {
+    const hiRatio = computeWcagContrastRatio(
+      overlay.highlightSweep.highlightTextRgb,
+      overlay.highlightSweep.highlightRgb,
+    );
+    if (hiRatio < minRatio) {
+      pushUniqueIssue(issues, seen, {
+        code: "LOW_TEXT_CONTRAST", severity: "error", shotId: shot.id, overlayId: overlay.id, timeSec: Number(timeSec.toFixed(2)),
+        measuredValue: `highlightSweep ${hiRatio.toFixed(2)}:1`, threshold: `>= ${minRatio.toFixed(1)}:1 (WCAG AA)`,
+        message: `Overlay "${overlay.id}" highlightSweep text/ribbon contrast (${hiRatio.toFixed(2)}:1) is below WCAG AA.`,
+        suggestedFix: `Adjust highlightSweep.highlightTextRgb or omit it to auto-pick WCAG AA contrasting ink.`,
+      });
+    }
+  }
 }
 
 const CINEMA_CLOSEUP_PRESETS: ReadonlySet<string> = new Set([
   "low_angle_pitch_reveal",
   "diagonal_macro_glide",
   "focus_zoom",
+  "whip_orbit_reveal",
+  "dolly_hotspot_zoom",
+  "flat_lay_glide",
+  "parallax_duo_stack",
   "keyframes",
 ]);
 
@@ -736,7 +788,7 @@ function checkSceneChoreographyAndPacing(
         measuredValue: `All ${headlines.length} headlines use "${onlyAnim}"`,
         threshold: ">= 2 distinct enterAnimation styles across >= 4 headlines",
         message: `Every headline uses the exact same "${onlyAnim}" enter animation, flattening typographic rhythm.`,
-        suggestedFix: `Vary headline entrances by role (e.g. word_stagger for hooks, blur_in for hero reveals, fade_up for calm benefits, char_blur_in for brand endcards).`,
+        suggestedFix: `Vary headline entrances by role (e.g. highlight_sweep or word_stagger for hooks, split_curtain or blur_in for hero reveals, fade_up for calm benefits, char_blur_in for brand endcards).`,
       });
     }
   }
@@ -779,7 +831,7 @@ export async function critiqueScene(options: CritiqueSceneOptions): Promise<Crit
   const errorCount = issues.filter((item) => item.severity === "error").length;
   const warningCount = issues.length - errorCount;
   return {
-    ok: errorCount === 0,
+    ok: options.strict ? errorCount === 0 && warningCount === 0 : errorCount === 0,
     schemaVersion: timeline.schemaVersion,
     safeZoneChecked: safeZone,
     sampledCheckpoints: checkpoints.length,

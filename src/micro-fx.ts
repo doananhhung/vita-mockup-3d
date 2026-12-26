@@ -1,3 +1,20 @@
+export {
+  renderLensMagnifier,
+  renderPulseBeacon,
+  renderRouteTrace,
+  type LensMagnifierParams,
+  type LensMagnifierShape,
+  type MicroFxExtraCanvasContext2DLike,
+  type MicroFxExtraCanvasGradientLike,
+  type MicroFxExtraDrawableLike,
+  type MicroFxExtraRgbTuple,
+  type PulseBeaconParams,
+  type RouteTraceCurveMode,
+  type RouteTraceParams,
+  type RouteTraceResult,
+  type RouteTraceStyle,
+} from "./micro-fx-extra.js";
+
 /**
  * Brand-agnostic Canvas 2D interactive micro-FX and procedural/external motion assets.
  *

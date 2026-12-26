@@ -1,3 +1,5 @@
+import type { ExtraMotionPresetId } from "./camera-motions.js";
+
 /**
  * Calibrated v2 Stage 2A creative presets:
  * - 6 studio lighting rigs mapped to spherical lights + HDRI environment
@@ -147,6 +149,7 @@ export type ShotMotionPresetId =
   | "hero_three_quarter"
   | "low_angle_pitch_reveal"
   | "diagonal_macro_glide"
+  | ExtraMotionPresetId
   | "hero_reveal"
   | "gentle_float"
   | "turntable_360"
@@ -401,6 +404,13 @@ export const LIGHTING_PRESETS: Readonly<Record<LightingPresetId, LightingPresetD
   },
 };
 
+const EXTRA_SHOT_MOTION_PRESETS: readonly ExtraMotionPresetId[] = [
+  "whip_orbit_reveal",
+  "dolly_hotspot_zoom",
+  "flat_lay_glide",
+  "parallax_duo_stack",
+] as const;
+
 export const SHOT_MOTION_PRESETS: readonly ShotMotionPresetId[] = [
   "rise_in",
   "orbit_showcase",
@@ -411,6 +421,7 @@ export const SHOT_MOTION_PRESETS: readonly ShotMotionPresetId[] = [
   "hero_three_quarter",
   "low_angle_pitch_reveal",
   "diagonal_macro_glide",
+  ...EXTRA_SHOT_MOTION_PRESETS,
   "hero_reveal",
   "gentle_float",
   "turntable_360",
