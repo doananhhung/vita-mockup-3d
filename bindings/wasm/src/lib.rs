@@ -6,7 +6,8 @@ use std::sync::Arc;
 use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use vita_mockup_core::pass2::{
-    build_background_buffer, composite_pass2_from_bg_cache, composite_pass2_with_bg,
+    ScreenRedactRect, apply_screen_fx_rgb24, build_background_buffer,
+    composite_pass2_from_bg_cache, composite_pass2_with_bg,
 };
 use vita_mockup_core::{
     BackgroundSpec, Camera, Environment, EnvironmentMap, Geometry, Light, Material, MaterialMode,
@@ -89,6 +90,12 @@ struct Pass2ParamsDto {
     glass_reflection_intensity: f32,
     background: BackgroundSpec,
     rgba_output: bool,
+    #[serde(default)]
+    screen_dim: f32,
+    #[serde(default)]
+    screen_blur_px: f32,
+    #[serde(default)]
+    screen_redact_rects: Vec<ScreenRedactRect>,
 }
 
 #[derive(Deserialize)]
@@ -376,6 +383,20 @@ fn build_pass1_frame(meta: Pass1MetaIn, body_rgba: &[u8], screen_alpha: &[u8], g
     }
 }
 
+fn validate_screen_dim(raw: f32) -> Result<f32, JsValue> {
+    if !raw.is_finite() {
+        return Err(JsValue::from_str("Invalid screenDim: must be a finite number"));
+    }
+    Ok(raw.clamp(0.0, 1.0))
+}
+
+fn validate_screen_blur_px(raw: f32) -> Result<f32, JsValue> {
+    if !raw.is_finite() {
+        return Err(JsValue::from_str("Invalid screenBlurPx: must be a finite number"));
+    }
+    Ok(raw.max(0.0))
+}
+
 fn composite_pass2_common(
     meta_json: &str,
     body_rgba: &[u8],
@@ -391,14 +412,44 @@ fn composite_pass2_common(
         .map_err(|e| JsValue::from_str(&format!("Invalid Pass 1 meta JSON: {e}")))?;
     let params: Pass2ParamsDto = serde_json::from_str(params_json)
         .map_err(|e| JsValue::from_str(&format!("Invalid Pass 2 params JSON: {e}")))?;
+    let screen_dim = validate_screen_dim(params.screen_dim)?;
+    let screen_blur_px = validate_screen_blur_px(params.screen_blur_px)?;
     let pass1 = build_pass1_frame(meta, body_rgba, screen_alpha, glass_spec);
     let screen_tex = match screen_rgb {
         Some(rgb) if !rgb.is_empty() && screen_width > 0 && screen_height > 0 => {
-            Some(Texture::from_rgb8_with_max_levels(screen_width, screen_height, &rgb, true, 5))
+            if screen_blur_px > 0.0 || !params.screen_redact_rects.is_empty() {
+                let processed = apply_screen_fx_rgb24(
+                    &rgb,
+                    screen_width,
+                    screen_height,
+                    screen_blur_px,
+                    &params.screen_redact_rects,
+                );
+                Some(Texture::from_rgb8_with_max_levels(
+                    screen_width,
+                    screen_height,
+                    &processed,
+                    true,
+                    5,
+                ))
+            } else {
+                Some(Texture::from_rgb8_with_max_levels(
+                    screen_width,
+                    screen_height,
+                    &rgb,
+                    true,
+                    5,
+                ))
+            }
         }
         _ => None,
     };
-    let cfg = Pass2Config { aniso_max_taps: params.aniso_max_taps, glass_reflection_intensity: params.glass_reflection_intensity };
+    let cfg = Pass2Config {
+        aniso_max_taps: params.aniso_max_taps,
+        glass_reflection_intensity: params.glass_reflection_intensity,
+        screen_dim,
+        screen_blur_px,
+    };
     composite_pass2_with_bg(&pass1, screen_tex.as_ref(), &params.background, bg_rgb.as_deref(), &cfg, params.rgba_output)
         .map_err(|e| JsValue::from_str(&e))
 }
@@ -438,6 +489,56 @@ pub struct VideoCompositor {
     bg_cache: Vec<u8>,
     out_buf: Vec<u8>,
     screen_tex: Option<Texture>,
+    raw_screen_rgb: Option<Vec<u8>>,
+    raw_screen_w: u32,
+    raw_screen_h: u32,
+    screen_blur_px: f32,
+    redact_rects: Vec<ScreenRedactRect>,
+    screen_fx_dirty: bool,
+}
+
+impl VideoCompositor {
+    fn has_screen_tex_fx(&self) -> bool {
+        self.screen_blur_px > 0.0 || !self.redact_rects.is_empty()
+    }
+
+    fn upload_screen_bytes(&mut self, rgb: &[u8], width: u32, height: u32) {
+        if let Some(tex) = &mut self.screen_tex
+            && tex.width == width
+            && tex.height == height
+        {
+            tex.update_rgb_rows(0, rgb);
+            return;
+        }
+        self.screen_tex = Some(Texture::from_rgb8_with_max_levels(width, height, rgb, true, 5));
+    }
+
+    fn refresh_screen_tex_if_dirty(&mut self) {
+        if !self.screen_fx_dirty {
+            return;
+        }
+        self.screen_fx_dirty = false;
+        let (w, h) = (self.raw_screen_w, self.raw_screen_h);
+        let Some(raw) = self.raw_screen_rgb.as_deref() else {
+            self.screen_tex = None;
+            return;
+        };
+        if raw.is_empty() || w == 0 || h == 0 {
+            self.screen_tex = None;
+            return;
+        }
+        if self.has_screen_tex_fx() {
+            let processed = apply_screen_fx_rgb24(raw, w, h, self.screen_blur_px, &self.redact_rects);
+            self.upload_screen_bytes(&processed, w, h);
+        } else if let Some(tex) = &mut self.screen_tex
+            && tex.width == w
+            && tex.height == h
+        {
+            tex.update_rgb_rows(0, raw);
+        } else {
+            self.screen_tex = Some(Texture::from_rgb8_with_max_levels(w, h, raw, true, 5));
+        }
+    }
 }
 
 #[wasm_bindgen]
@@ -451,6 +552,8 @@ impl VideoCompositor {
     ) -> Result<VideoCompositor, JsValue> {
         let params: Pass2ParamsDto = serde_json::from_str(params_json)
             .map_err(|e| JsValue::from_str(&format!("Invalid Pass 2 params JSON: {e}")))?;
+        let screen_dim = validate_screen_dim(params.screen_dim)?;
+        let screen_blur_px = validate_screen_blur_px(params.screen_blur_px)?;
         let bg_cache = build_background_buffer(
             width as usize,
             height as usize,
@@ -464,29 +567,83 @@ impl VideoCompositor {
             cfg: Pass2Config {
                 aniso_max_taps: params.aniso_max_taps,
                 glass_reflection_intensity: params.glass_reflection_intensity,
+                screen_dim,
+                screen_blur_px,
             },
             rgba_output: params.rgba_output,
             is_transparent_bg,
             out_buf: vec![0u8; bg_cache.len()],
             bg_cache,
             screen_tex: None,
+            raw_screen_rgb: None,
+            raw_screen_w: 0,
+            raw_screen_h: 0,
+            screen_blur_px,
+            redact_rects: params.screen_redact_rects,
+            screen_fx_dirty: false,
         })
+    }
+
+    /// Updates per-screen Pass 2 FX parameters without requiring screen byte re-upload.
+    ///
+    /// Changing only `screen_dim` avoids rebuilding the screen texture; changing `screen_blur_px`
+    /// or `redact_rects_json` marks the screen texture dirty for lazy recomputation in
+    /// [`composite_frame`]. Turning blur/redaction back off restores the exact original pixels.
+    pub fn set_screen_fx(
+        &mut self,
+        screen_dim: f32,
+        screen_blur_px: f32,
+        redact_rects_json: Option<String>,
+    ) -> Result<(), JsValue> {
+        let next_dim = validate_screen_dim(screen_dim)?;
+        let next_blur = validate_screen_blur_px(screen_blur_px)?;
+        let next_rects: Vec<ScreenRedactRect> = match redact_rects_json {
+            Some(ref json) if !json.trim().is_empty() => {
+                serde_json::from_str::<Option<Vec<ScreenRedactRect>>>(json)
+                    .map_err(|e| JsValue::from_str(&format!("Invalid redact rects JSON: {e}")))?
+                    .unwrap_or_default()
+            }
+            _ => Vec::new(),
+        };
+        let tex_fx_changed = (self.screen_blur_px - next_blur).abs() > 1e-6
+            || self.redact_rects != next_rects;
+        self.cfg.screen_dim = next_dim;
+        self.cfg.screen_blur_px = next_blur;
+        self.screen_blur_px = next_blur;
+        self.redact_rects = next_rects;
+        if tex_fx_changed {
+            self.screen_fx_dirty = true;
+        }
+        Ok(())
     }
 
     /// Updates the screen texture in place (reusing mipmap allocations when dimensions match).
     pub fn update_screen(&mut self, rgb: &[u8], width: u32, height: u32) -> Result<(), JsValue> {
         if rgb.is_empty() || width == 0 || height == 0 {
             self.screen_tex = None;
+            self.raw_screen_rgb = None;
+            self.raw_screen_w = 0;
+            self.raw_screen_h = 0;
+            self.screen_fx_dirty = false;
             return Ok(());
         }
-        if let Some(tex) = &mut self.screen_tex
-            && tex.width == width
-            && tex.height == height
-        {
-            tex.update_rgb_rows(0, rgb);
-            return Ok(());
+        match &mut self.raw_screen_rgb {
+            Some(buf) => {
+                buf.clear();
+                buf.extend_from_slice(rgb);
+            }
+            None => {
+                self.raw_screen_rgb = Some(rgb.to_vec());
+            }
         }
-        self.screen_tex = Some(Texture::from_rgb8_with_max_levels(width, height, rgb, true, 5));
+        self.raw_screen_w = width;
+        self.raw_screen_h = height;
+        if self.has_screen_tex_fx() {
+            self.screen_fx_dirty = true;
+        } else {
+            self.screen_fx_dirty = false;
+            self.upload_screen_bytes(rgb, width, height);
+        }
         Ok(())
     }
 
@@ -498,6 +655,7 @@ impl VideoCompositor {
         screen_alpha: &[u8],
         glass_spec: &[u8],
     ) -> Result<Vec<u8>, JsValue> {
+        self.refresh_screen_tex_if_dirty();
         let meta: Pass1MetaIn = serde_json::from_str(meta_json)
             .map_err(|e| JsValue::from_str(&format!("Invalid Pass 1 meta JSON: {e}")))?;
         let pass1 = build_pass1_frame(meta, body_rgba, screen_alpha, glass_spec);
