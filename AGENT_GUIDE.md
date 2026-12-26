@@ -133,7 +133,7 @@ Times and places taken from a recording are right for that file only. Name them 
 }
 ```
 
-- An `action` must play and be in the picture from start to end. A `result` must be in the picture for a second in all (`minVisibleSec`), held last frame included. Without `rect` only the time is checked.
+- An `action` must play and be in the picture from start to end. A `result` must be in the picture for a second in all, held last frame included. `minVisibleSec` can ask for more, not for less. Give a result an `endSec` only when it leaves the picture. Without `rect` only the time is checked.
 - Look at the moments, then confirm them. A final render needs that; a draft does not:
   ```bash
   npx vita-mockup-3d moments scene.v1.json --out moments.png

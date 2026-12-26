@@ -11,7 +11,7 @@ import { TIME_TOLERANCE_SEC } from "../media/clip.js";
 import type { LayerClip } from "../media/screen.js";
 import type { MeasuredOverlayPlacement } from "../render/overlay.js";
 import { analyzeRecording, type RecordingRect } from "./recording.js";
-import type { MomentConfig, NormalizedTimeline, RecordingConfig, ResolvedOverlay, ResolvedShot } from "../scene/schema.js";
+import { MIN_RESULT_SEC, type MomentConfig, type NormalizedTimeline, type RecordingConfig, type ResolvedOverlay, type ResolvedShot } from "../scene/schema.js";
 
 export type MomentIssueCode = "PLACEHOLDER_TEXT" | "RECORDING_CHANGED" | "RECORDING_NOT_CONFIRMED" | "MOMENT_NOT_SHOWN" | "MOMENT_HIDDEN" | "REPEATED_PART" | "TEXT_CROSSES_PHONE";
 
@@ -62,8 +62,6 @@ export interface MomentScene {
   overlaysAt(timeSec: number): MeasuredOverlayPlacement[];
 }
 
-/** A result needs this long on screen to be understood, unless the moment says otherwise. */
-const DEFAULT_RESULT_SEC = 1;
 /** Share of an action that has to be played. The rest may fall to rounding and to cuts between keystrokes. */
 const MIN_ACTION_SHARE = 0.9;
 /** Share of the area of a moment that has to be in view, and share of its time during which it is. */
@@ -270,6 +268,9 @@ function adviseTiming(showings: Showing[], moment: MomentConfig, needSec: number
   const { sourceStartSec, sourceEndSec, playbackRate, playAtSec } = clip.range;
   if (sourceStartSec > moment.startSec + TIME_TOLERANCE_SEC) return `Shot "${shot.id}" starts the recording at ${seconds(sourceStartSec)}; set its startSec to ${seconds(moment.startSec)} or earlier.`;
   if (sourceEndSec <= moment.startSec + TIME_TOLERANCE_SEC) return `Shot "${shot.id}" ends the recording at ${seconds(sourceEndSec)}; set its endSec to more than ${seconds(moment.startSec)}, or leave it out.`;
+  if (moment.kind === "result" && moment.endSec !== undefined && (moment.endSec - moment.startSec) / playbackRate < needSec - TIME_TOLERANCE_SEC) {
+    return `Its endSec ends it after ${seconds(moment.endSec - moment.startSec)} of the recording. If the result stays in the picture, leave out endSec; the held last frame counts. If it really passes that soon, end the screenSegment of shot "${shot.id}" (endSec) while it shows, which holds the picture.`;
+  }
   const needed = playAtSec + (moment.startSec - sourceStartSec) / playbackRate + needSec;
   return `Shot "${shot.id}" plays the recording from ${seconds(sourceStartSec)} to ${seconds(Math.min(sourceEndSec, reach(nearest)))}. ` +
     `Make it at least ${seconds(Math.ceil(needed * fps - 1e-6) / fps)} long, or start the recording later. If the length of the video is fixed, take the time from another shot.`;
@@ -456,7 +457,7 @@ export async function checkSceneMoments(scene: MomentScene): Promise<MomentRepor
       let enough: boolean;
       let measured: string;
       if (moment.kind === "result") {
-        needSec = moment.minVisibleSec ?? DEFAULT_RESULT_SEC;
+        needSec = moment.minVisibleSec ?? MIN_RESULT_SEC;
         enough = shownSec >= needSec - 0.5 / fps;
         measured = `${seconds(shownSec)} on screen`;
       } else {

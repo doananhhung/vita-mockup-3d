@@ -765,6 +765,9 @@ export const shotSchema = strictV2({
 export type ShotConfig = z.infer<typeof shotSchema>;
 
 /** Something in a recording that the video must show. */
+/** A viewer needs this long to take in a result. A scene can ask for more, not for less. */
+export const MIN_RESULT_SEC = 1;
+
 export const momentSchema = strictV2({
   id: z.string().min(1),
   /** `action`: something is done from start to end. `result`: what it led to, visible from its start on. */
@@ -776,8 +779,10 @@ export const momentSchema = strictV2({
   rect: z.tuple([z.number().min(0), z.number().min(0), z.number().positive(), z.number().positive()]).optional(),
   /** What a viewer should see, in words, for whoever looks at the pictures. */
   expect: z.string().max(200).optional(),
-  /** How long a result must stay on screen (default 1). */
-  minVisibleSec: z.number().positive().max(30).optional(),
+  /** How long a result must stay on screen (default and least: 1). */
+  minVisibleSec: z.number().max(30).min(MIN_RESULT_SEC, {
+    message: `A viewer needs at least ${MIN_RESULT_SEC} s to take in a result; leave minVisibleSec out. If the result stays in the picture, leave out its endSec too; the held last frame counts. If it passes sooner, end the screenSegment of a shot while it shows, which holds the picture`,
+  }).optional(),
 })
   .refine((moment) => moment.kind === "result" || moment.endSec !== undefined, { path: ["endSec"], message: "An action needs endSec" })
   .refine((moment) => moment.endSec === undefined || moment.endSec > moment.startSec, { path: ["endSec"], message: "endSec must be greater than startSec" })

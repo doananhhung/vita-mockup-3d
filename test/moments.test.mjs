@@ -125,6 +125,21 @@ test("each display of a foldable phone counts when it faces the camera", async (
   }
 });
 
+test("a scene cannot ask for less than a second of a result, and is told how to show it longer", async () => {
+  const withResult = (result) => withMoments([whole(4)], [{ ...SAVED, ...result }]);
+  assert.throws(() => normalizeScene(withResult({ minVisibleSec: 0.2 })), /at least 1 s.*leave minVisibleSec out.*leave out its endSec/s);
+  // The recording ends at 4 s. An endSec just before that leaves out the last frame, which is held.
+  const cut = await check(await confirmRecordings(withMoments([whole(5)], [{ ...SAVED, startSec: 3.7, endSec: 3.9 }])));
+  assert.deepEqual(codes(cut.issues), ["MOMENT_NOT_SHOWN"]);
+  assert.match(cut.issues[0].suggestedFix, /leave out endSec/);
+  assert.deepEqual((await check(await confirmRecordings(withMoments([whole(5)], [{ ...SAVED, startSec: 3.7 }])))).issues, []);
+  // Or the shot stops there and holds the picture.
+  const holding = whole(5, { screenSegment: { path: original, endSec: 3.8 } });
+  assert.deepEqual((await check(await confirmRecordings(withMoments([holding], [{ ...SAVED, startSec: 3.7, endSec: 3.9 }])))).issues, []);
+  const longer = await check(await confirmRecordings(withResult({ minVisibleSec: 3 })));
+  assert.deepEqual(codes(longer.issues), ["MOMENT_NOT_SHOWN"]);
+});
+
 test("a tap of one frame that no shot plays is reported", async () => {
   const tap = { ...TYPING, id: "tap", startSec: 2, endSec: 2.1 };
   const { issues } = await check(await confirmRecordings(withMoments([whole(1)], [tap])));

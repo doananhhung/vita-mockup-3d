@@ -17,6 +17,7 @@
 - `--overwrite`. Without it, an existing output file is an error.
 - `npm test` runs every test, also on Linux ARM64 with FFmpeg 7.1 for each push.
 - `critique` warns with `FLAT_CAMERA` when most phone shots show an upright phone from the front, and with `LATE_PHONE` when the ad opens with text only for more than two seconds.
+- A result has to be in the picture for at least a second. `minVisibleSec` can ask for more, not for less.
 - `screenSegment.playAtSec` holds the recording until a time in the shot. `compose --clip` uses it to wait while the phone shows its back.
 - `critique` warns with `TEXT_CROSSES_PHONE` when a moving phone passes under a text, and says when to start the text. The titles of `whole` and, in wide pictures, `trio` in `kinetic_launch` wait for the phone.
 - `critique` warns with `REPEATED_PART` when a change of the recording, such as a page that opens, plays in two shots.
