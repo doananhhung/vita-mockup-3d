@@ -70,6 +70,23 @@ pub enum BackgroundSpec {
     },
 }
 
+/// Anti-aliased rounded rectangle redaction/skeleton block painted in screen UV space (`[0, 1]`).
+///
+/// `u`, `v`, `w`, `h` are normalized to `[0, 1]` with origin at top-left (`(0, 0)`).
+/// `radius_uv` is measured relative to `min(width, height)` in pixels so rounded corners remain
+/// circular across portrait and landscape screens, clamped to half the smaller rect side.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenRedactRect {
+    pub u: f32,
+    pub v: f32,
+    pub w: f32,
+    pub h: f32,
+    #[serde(default)]
+    pub radius_uv: f32,
+    pub rgb: [u8; 3],
+}
+
 /// Configurable Pass 2 compositing parameters.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Pass2Config {
@@ -77,6 +94,14 @@ pub struct Pass2Config {
     pub aniso_max_taps: f32,
     /// Fresnel studio reflection strength added over linear screen pixels (default `0.04`).
     pub glass_reflection_intensity: f32,
+    /// Linear-light screen dim factor in `[0.0, 1.0]` (`0.0` = untouched, `1.0` = black screen).
+    /// Applied to sampled linear screen RGB before adding `glass_spec` so body & glass stay crisp.
+    #[serde(default)]
+    pub screen_dim: f32,
+    /// Optical screen blur radius in screen-texture pixels (`0.0` = sharp), applied via
+    /// [`apply_screen_fx_rgb24`] prior to texture upload so 3D body & glass remain sharp.
+    #[serde(default)]
+    pub screen_blur_px: f32,
 }
 
 impl Default for Pass2Config {
@@ -84,8 +109,228 @@ impl Default for Pass2Config {
         Self {
             aniso_max_taps: 8.0,
             glass_reflection_intensity: 0.04,
+            screen_dim: 0.0,
+            screen_blur_px: 0.0,
         }
     }
+}
+
+const MAX_SCREEN_BLUR_RADIUS: usize = 256;
+
+fn paint_rounded_redact_rect(
+    buf: &mut [u8],
+    width: usize,
+    height: usize,
+    rect: &ScreenRedactRect,
+) {
+    if !rect.u.is_finite()
+        || !rect.v.is_finite()
+        || !rect.w.is_finite()
+        || !rect.h.is_finite()
+        || rect.w <= 0.0
+        || rect.h <= 0.0
+    {
+        return;
+    }
+    let wf = width as f32;
+    let hf = height as f32;
+    let x0 = rect.u * wf;
+    let y0 = rect.v * hf;
+    let rw = rect.w * wf;
+    let rh = rect.h * hf;
+    let x1 = x0 + rw;
+    let y1 = y0 + rh;
+    let min_x = (x0 - 1.0).floor().max(0.0).min(wf) as usize;
+    let max_x = (x1 + 1.0).ceil().max(0.0).min(wf) as usize;
+    let min_y = (y0 - 1.0).floor().max(0.0).min(hf) as usize;
+    let max_y = (y1 + 1.0).ceil().max(0.0).min(hf) as usize;
+    if min_x >= max_x || min_y >= max_y {
+        return;
+    }
+
+    let cx = x0 + rw * 0.5;
+    let cy = y0 + rh * 0.5;
+    let hx = rw * 0.5;
+    let hy = rh * 0.5;
+    let raw_r = if rect.radius_uv.is_finite() {
+        rect.radius_uv.max(0.0) * wf.min(hf)
+    } else {
+        0.0
+    };
+    let r = raw_r.clamp(0.0, hx.min(hy));
+    let inner_x = hx - r;
+    let inner_y = hy - r;
+
+    for py in min_y..max_y {
+        let qy = (py as f32 + 0.5 - cy).abs() - inner_y;
+        let qy_pos = qy.max(0.0);
+        let row_off = py * width * 3;
+        for px in min_x..max_x {
+            let qx = (px as f32 + 0.5 - cx).abs() - inner_x;
+            let outside = qx.max(0.0).hypot(qy_pos);
+            let inside = qx.max(qy).min(0.0);
+            let dist = outside + inside - r;
+            let alpha = (0.5 - dist).clamp(0.0, 1.0);
+            if alpha <= 0.0 {
+                continue;
+            }
+            let idx = row_off + px * 3;
+            if alpha >= 1.0 {
+                buf[idx] = rect.rgb[0];
+                buf[idx + 1] = rect.rgb[1];
+                buf[idx + 2] = rect.rgb[2];
+            } else {
+                let inv = 1.0 - alpha;
+                buf[idx] = (f32::from(buf[idx]) * inv + f32::from(rect.rgb[0]) * alpha + 0.5)
+                    .clamp(0.0, 255.0) as u8;
+                buf[idx + 1] = (f32::from(buf[idx + 1]) * inv
+                    + f32::from(rect.rgb[1]) * alpha
+                    + 0.5)
+                    .clamp(0.0, 255.0) as u8;
+                buf[idx + 2] = (f32::from(buf[idx + 2]) * inv
+                    + f32::from(rect.rgb[2]) * alpha
+                    + 0.5)
+                    .clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+}
+
+fn box_blur_horizontal_rgb24(
+    src: &[u8],
+    dst: &mut [u8],
+    width: usize,
+    height: usize,
+    radius: usize,
+) {
+    let stride = width * 3;
+    let win = radius * 2 + 1;
+    let inv = 1.0 / win as f32;
+    let r_plus_1 = (radius + 1) as i32;
+    let last_x = width - 1;
+
+    for y in 0..height {
+        let row_off = y * stride;
+        let src_row = &src[row_off..row_off + stride];
+        let dst_row = &mut dst[row_off..row_off + stride];
+
+        let mut sum_r = i32::from(src_row[0]) * r_plus_1;
+        let mut sum_g = i32::from(src_row[1]) * r_plus_1;
+        let mut sum_b = i32::from(src_row[2]) * r_plus_1;
+        for dx in 1..=radius {
+            let cx = dx.min(last_x) * 3;
+            sum_r += i32::from(src_row[cx]);
+            sum_g += i32::from(src_row[cx + 1]);
+            sum_b += i32::from(src_row[cx + 2]);
+        }
+
+        for x in 0..width {
+            let o = x * 3;
+            dst_row[o] = (sum_r as f32 * inv + 0.5).clamp(0.0, 255.0) as u8;
+            dst_row[o + 1] = (sum_g as f32 * inv + 0.5).clamp(0.0, 255.0) as u8;
+            dst_row[o + 2] = (sum_b as f32 * inv + 0.5).clamp(0.0, 255.0) as u8;
+            if x + 1 < width {
+                let lx = x.saturating_sub(radius) * 3;
+                let rx = (x + radius + 1).min(last_x) * 3;
+                sum_r += i32::from(src_row[rx]) - i32::from(src_row[lx]);
+                sum_g += i32::from(src_row[rx + 1]) - i32::from(src_row[lx + 1]);
+                sum_b += i32::from(src_row[rx + 2]) - i32::from(src_row[lx + 2]);
+            }
+        }
+    }
+}
+
+fn box_blur_vertical_rgb24(
+    src: &[u8],
+    dst: &mut [u8],
+    width: usize,
+    height: usize,
+    radius: usize,
+    col_sum: &mut [i32],
+) {
+    let stride = width * 3;
+    let win = radius * 2 + 1;
+    let inv = 1.0 / win as f32;
+    let r_plus_1 = (radius + 1) as i32;
+    let last_y = height - 1;
+
+    let first_row = &src[0..stride];
+    for i in 0..stride {
+        col_sum[i] = i32::from(first_row[i]) * r_plus_1;
+    }
+    for dy in 1..=radius {
+        let cy = dy.min(last_y);
+        let row = &src[cy * stride..(cy + 1) * stride];
+        for i in 0..stride {
+            col_sum[i] += i32::from(row[i]);
+        }
+    }
+
+    for y in 0..height {
+        let dst_row = &mut dst[y * stride..(y + 1) * stride];
+        for i in 0..stride {
+            dst_row[i] = (col_sum[i] as f32 * inv + 0.5).clamp(0.0, 255.0) as u8;
+        }
+        if y + 1 < height {
+            let top_y = y.saturating_sub(radius);
+            let bot_y = (y + radius + 1).min(last_y);
+            let top_row = &src[top_y * stride..(top_y + 1) * stride];
+            let bot_row = &src[bot_y * stride..(bot_y + 1) * stride];
+            for i in 0..stride {
+                col_sum[i] += i32::from(bot_row[i]) - i32::from(top_row[i]);
+            }
+        }
+    }
+}
+
+/// Applies per-screen Pass 2 FX to an RGB24 screen texture buffer in UV space:
+/// 1. Anti-aliased rounded-rect skeleton redaction fills (`redact_rects`), where `u, v, w, h` are
+///    in `[0, 1]` (origin top-left) and `radius_uv` is scaled by `min(width, height)` pixels.
+/// 2. Fast 2-iteration separable box blur (approximating Gaussian optical blur) when `blur_px > 0`.
+///
+/// Running these effects in screen-texture space prior to Pass 2 homography compositing keeps the
+/// 3D device body, bezel, cutout pill, and glass Fresnel specular 100% razor-sharp.
+pub fn apply_screen_fx_rgb24(
+    src_rgb: &[u8],
+    width: u32,
+    height: u32,
+    blur_px: f32,
+    redact_rects: &[ScreenRedactRect],
+) -> Vec<u8> {
+    let w = width as usize;
+    let h = height as usize;
+    let expected = w.saturating_mul(h).saturating_mul(3);
+    if w == 0 || h == 0 || expected == 0 {
+        return Vec::new();
+    }
+    let mut buf = if src_rgb.len() >= expected {
+        src_rgb[..expected].to_vec()
+    } else {
+        let mut padded = vec![0u8; expected];
+        padded[..src_rgb.len()].copy_from_slice(src_rgb);
+        padded
+    };
+
+    for rect in redact_rects {
+        paint_rounded_redact_rect(&mut buf, w, h, rect);
+    }
+
+    let r1 = if blur_px.is_finite() && blur_px > 0.0 {
+        (blur_px.round() as usize).min(MAX_SCREEN_BLUR_RADIUS)
+    } else {
+        0
+    };
+    if r1 > 0 {
+        let r2 = ((r1 as f32) * 0.7).round().max(1.0) as usize;
+        let mut scratch = vec![0u8; expected];
+        let mut col_sum = vec![0i32; w * 3];
+        box_blur_horizontal_rgb24(&buf, &mut scratch, w, h, r1);
+        box_blur_vertical_rgb24(&scratch, &mut buf, w, h, r1, &mut col_sum);
+        box_blur_horizontal_rgb24(&buf, &mut scratch, w, h, r2);
+        box_blur_vertical_rgb24(&scratch, &mut buf, w, h, r2, &mut col_sum);
+    }
+
+    buf
 }
 
 fn validate_pass1_buffers(pass1: &Pass1Frame) -> Result<(), String> {
@@ -390,6 +635,7 @@ fn add_screen_pixel_contribution(
     fy: f32,
     aniso_taps: f32,
     spec_scale: f32,
+    screen_gain: f32,
     lut: &[u8],
     dec_lut: &[f32; 256],
 ) {
@@ -400,7 +646,8 @@ fn add_screen_pixel_contribution(
         f32::from(pass1.glass_spec[s3 + 1]),
         f32::from(pass1.glass_spec[s3 + 2]),
     ) * spec_scale;
-    let total_lin = sample_screen_linear(screen_tex, homography, fx, fy, aniso_taps, dec_lut) + spec_lin;
+    let screen_lin = sample_screen_linear(screen_tex, homography, fx, fy, aniso_taps, dec_lut) * screen_gain;
+    let total_lin = screen_lin + spec_lin;
     fg[0] += f32::from(encode_srgb_u8(total_lin.x, lut)) / 255.0 * a_s;
     fg[1] += f32::from(encode_srgb_u8(total_lin.y, lut)) / 255.0 * a_s;
     fg[2] += f32::from(encode_srgb_u8(total_lin.z, lut)) / 255.0 * a_s;
@@ -421,6 +668,7 @@ fn composite_bbox_pixels(
     let dec_lut = crate::texture::srgb_lut();
     let homography = pass1.screens.first().filter(|s| s.visible).map(|s| s.homography_px_to_uv);
     let spec_scale = (GLASS_SPEC_MAX / 255.0) * config.glass_reflection_intensity.max(0.0);
+    let screen_gain = 1.0 - if config.screen_dim.is_finite() { config.screen_dim.clamp(0.0, 1.0) } else { 0.0 };
     let aniso_taps = config.aniso_max_taps.max(1.0);
     let (bx0, by0, bw, bh) = (pass1.bbox.x as usize, pass1.bbox.y as usize, pass1.bbox.w as usize, pass1.bbox.h as usize);
 
@@ -446,7 +694,8 @@ fn composite_bbox_pixels(
                     f32::from(pass1.glass_spec[s3 + 1]),
                     f32::from(pass1.glass_spec[s3 + 2]),
                 ) * spec_scale;
-                let total_lin = sample_screen_linear(screen_tex, homography, (bx0 + lx) as f32 + 0.5, fy, aniso_taps, dec_lut) + spec_lin;
+                let screen_lin = sample_screen_linear(screen_tex, homography, (bx0 + lx) as f32 + 0.5, fy, aniso_taps, dec_lut) * screen_gain;
+                let total_lin = screen_lin + spec_lin;
                 out[dst] = encode_srgb_u8(total_lin.x, lut);
                 out[dst + 1] = encode_srgb_u8(total_lin.y, lut);
                 out[dst + 2] = encode_srgb_u8(total_lin.z, lut);
@@ -472,7 +721,7 @@ fn composite_bbox_pixels(
                 f32::from(body_a) / 255.0,
             ];
             if sa_u8 > 0 {
-                add_screen_pixel_contribution(&mut fg, pass1, local_idx, sa_u8, screen_tex, homography, (bx0 + lx) as f32 + 0.5, fy, aniso_taps, spec_scale, lut, dec_lut);
+                add_screen_pixel_contribution(&mut fg, pass1, local_idx, sa_u8, screen_tex, homography, (bx0 + lx) as f32 + 0.5, fy, aniso_taps, spec_scale, screen_gain, lut, dec_lut);
             }
             blend_foreground_pixel(out, dst, fg, rgba_output, is_transparent_bg);
         }
@@ -580,7 +829,7 @@ mod tests {
             &pass1,
             Some(&tex),
             &BackgroundSpec::Solid { rgb: [10, 10, 10] },
-            &Pass2Config { aniso_max_taps: 8.0, glass_reflection_intensity: 0.0 },
+            &Pass2Config { aniso_max_taps: 8.0, glass_reflection_intensity: 0.0, ..Pass2Config::default() },
             false,
         );
         let p = (1 * 4 + 1) * 3;
@@ -630,5 +879,157 @@ mod tests {
         assert!(composite_pass2_with_bg(&empty, None, &BackgroundSpec::Image { dim: 0.0, vignette: 0.0 }, None, &Pass2Config::default(), false).is_err());
         let bad_bbox = Pass1Frame { bbox: Bbox { x: 3, y: 3, w: 2, h: 2 }, ..empty };
         assert!(composite_pass2_with_bg(&bad_bbox, None, &BackgroundSpec::Transparent, None, &Pass2Config::default(), true).is_err());
+    }
+
+    #[test]
+    fn pass2_screen_dim_preserves_body_and_glass_spec() {
+        let tex = Texture::from_rgba8(2, 2, &[200, 160, 120, 255].repeat(4), true);
+        // 3x1 bbox: pixel 0 = opaque body, pixel 1 = opaque screen + glass_spec, pixel 2 = blended bezel/screen + glass_spec.
+        let pass1 = Pass1Frame {
+            frame_width: 3,
+            frame_height: 1,
+            bbox: Bbox { x: 0, y: 0, w: 3, h: 1 },
+            body_rgba: vec![
+                90, 120, 150, 255, // opaque body
+                0, 0, 0, 0,        // pure screen
+                45, 60, 75, 128,   // premultiplied 50% body edge
+            ],
+            screen_alpha: vec![0, 255, 127],
+            glass_spec: vec![
+                0, 0, 0,
+                64, 64, 64,
+                64, 64, 64,
+            ],
+            screens: vec![ScreenProjection {
+                screen_id: 0,
+                visible: true,
+                homography_px_to_uv: [1.0 / 3.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+                screen_bbox: Bbox { x: 1, y: 0, w: 2, h: 1 },
+                projected_width_px: 2.0,
+                projected_height_px: 1.0,
+            }],
+        };
+        let bg = BackgroundSpec::Solid { rgb: [10, 10, 10] };
+
+        let sharp = composite_pass2(
+            &pass1,
+            Some(&tex),
+            &bg,
+            &Pass2Config { aniso_max_taps: 8.0, glass_reflection_intensity: 0.0, screen_dim: 0.0, screen_blur_px: 0.0 },
+            false,
+        );
+        let dimmed = composite_pass2(
+            &pass1,
+            Some(&tex),
+            &bg,
+            &Pass2Config { aniso_max_taps: 8.0, glass_reflection_intensity: 0.0, screen_dim: 0.5, screen_blur_px: 0.0 },
+            false,
+        );
+        let black_with_spec = composite_pass2(
+            &pass1,
+            Some(&tex),
+            &bg,
+            &Pass2Config { aniso_max_taps: 8.0, glass_reflection_intensity: 0.5, screen_dim: 1.0, screen_blur_px: 0.0 },
+            false,
+        );
+
+        // Opaque body pixel must stay bit-for-bit identical under all screen_dim values.
+        assert_eq!(&sharp[0..3], &[90, 120, 150]);
+        assert_eq!(&dimmed[0..3], &[90, 120, 150]);
+        assert_eq!(&black_with_spec[0..3], &[90, 120, 150]);
+
+        // Pure screen pixel dims strictly in linear light (~0.5x linear => ~0.73x sRGB).
+        assert!(dimmed[3] < sharp[3] && dimmed[3] > 100);
+        assert!(dimmed[4] < sharp[4] && dimmed[4] > 80);
+        assert!(dimmed[5] < sharp[5] && dimmed[5] > 60);
+
+        // Blended edge pixel dims strictly compared to sharp while retaining body contribution.
+        assert!(dimmed[6] < sharp[6] && dimmed[6] >= 45);
+        assert!(dimmed[7] < sharp[7] && dimmed[7] >= 60);
+
+        // With screen_dim = 1.0 and glass_reflection_intensity = 0.5, glass_spec remains visible!
+        // spec_lin = 64 * (GLASS_SPEC_MAX / 255.0) * 0.5 ≈ 0.251 => sRGB ≈ 137.
+        assert!(black_with_spec[3] > 125 && black_with_spec[3] < 150);
+        assert_eq!(black_with_spec[3], black_with_spec[4]);
+        assert_eq!(black_with_spec[4], black_with_spec[5]);
+        // Blended pixel also retains body + glass specular contribution.
+        assert!(black_with_spec[6] > 90);
+    }
+
+    #[test]
+    fn apply_screen_fx_blurs_checkerboard_and_preserves_uniform_color() {
+        let (w, h) = (64u32, 64u32);
+        let mut checker = vec![0u8; (w * h * 3) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let v = if ((x / 4) + (y / 4)) % 2 == 0 { 255u8 } else { 0u8 };
+                let idx = ((y * w + x) * 3) as usize;
+                checker[idx] = v;
+                checker[idx + 1] = v;
+                checker[idx + 2] = v;
+            }
+        }
+        let noop = apply_screen_fx_rgb24(&checker, w, h, 0.0, &[]);
+        assert_eq!(noop, checker);
+
+        let blurred = apply_screen_fx_rgb24(&checker, w, h, 8.0, &[]);
+        assert_eq!(blurred.len(), checker.len());
+
+        let variance = |buf: &[u8]| -> f64 {
+            let n = (w * h) as f64;
+            let mean: f64 = buf.chunks_exact(3).map(|c| f64::from(c[0])).sum::<f64>() / n;
+            buf.chunks_exact(3).map(|c| {
+                let d = f64::from(c[0]) - mean;
+                d * d
+            }).sum::<f64>() / n
+        };
+        let sharp_var = variance(&checker);
+        let blur_var = variance(&blurred);
+        assert!(blur_var < sharp_var * 0.05, "Expected >95% variance drop on 4px checkerboard, sharp={sharp_var:.1}, blur={blur_var:.1}");
+
+        // Uniform solid color must survive blur with zero energy drift.
+        let mut solid = Vec::with_capacity((w * h * 3) as usize);
+        for _ in 0..(w * h) {
+            solid.extend_from_slice(&[42, 137, 211]);
+        }
+        let blurred_solid = apply_screen_fx_rgb24(&solid, w, h, 10.0, &[]);
+        assert_eq!(blurred_solid, solid);
+    }
+
+    #[test]
+    fn apply_screen_fx_paints_rounded_redact_rects_in_uv_space() {
+        let (w, h) = (100u32, 200u32);
+        let bg = [20u8, 40, 60];
+        let mut src = Vec::with_capacity((w * h * 3) as usize);
+        for _ in 0..(w * h) {
+            src.extend_from_slice(&bg);
+        }
+        let rect = ScreenRedactRect {
+            u: 0.2,
+            v: 0.25,
+            w: 0.6,
+            h: 0.2,
+            radius_uv: 0.08, // 8px circular corner radius relative to min(100, 200)
+            rgb: [210, 215, 225],
+        };
+        let out = apply_screen_fx_rgb24(&src, w, h, 0.0, &[rect]);
+        let px = |x: u32, y: u32| -> [u8; 3] {
+            let i = ((y * w + x) * 3) as usize;
+            [out[i], out[i + 1], out[i + 2]]
+        };
+        // Center of rect: u=0.5 (x=50), v=0.35 (y=70) -> exact solid fill.
+        assert_eq!(px(50, 70), [210, 215, 225]);
+        // Well outside rect -> untouched background.
+        assert_eq!(px(5, 5), bg);
+        assert_eq!(px(50, 120), bg);
+        // Bounding-box corner (x=20, y=50) is carved out by circular radius=8px -> untouched bg.
+        assert_eq!(px(20, 50), bg);
+        assert_eq!(px(79, 50), bg);
+        assert_eq!(px(20, 89), bg);
+        assert_eq!(px(79, 89), bg);
+        // Just inside straight top edge past the corner radius (x=30, y=51) -> solid fill.
+        assert_eq!(px(30, 51), [210, 215, 225]);
+        // Just inside straight left edge past the corner radius (x=21, y=60) -> solid fill.
+        assert_eq!(px(21, 60), [210, 215, 225]);
     }
 }
