@@ -2,11 +2,24 @@ import { stat } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { evaluateScalarKeyframes } from "./blur.js";
+import {
+  renderMotionAsset,
+  renderShockwaveRing,
+  renderTapRipple,
+} from "./micro-fx.js";
+import {
+  invertMat3RowMajor,
+  measurePopoutBounds,
+  projectUvToPx,
+  renderUiPopout,
+  type OverlayScreenContext,
+} from "./popout.js";
 import { computeReferenceScale } from "./presets.js";
 import type {
   CounterConfig,
   EdgeScrimConfig,
   OverlayKeyframe2D,
+  OverlayKind,
   OverlaySlotId,
   ResolvedOverlay,
   SafeZonePresetId,
@@ -30,12 +43,14 @@ interface CanvasImageLike {
 interface CanvasContext2DLike {
   font: string;
   letterSpacing: string;
-  fillStyle: string | CanvasGradientLike;
-  strokeStyle: string;
+  fillStyle: string | CanvasGradientLike | object;
+  strokeStyle: string | CanvasGradientLike | object;
   lineWidth: number;
+  lineCap?: "butt" | "round" | "square";
+  lineJoin?: "bevel" | "miter" | "round";
   globalAlpha: number;
-  textAlign: "left" | "center" | "right";
-  textBaseline: "top" | "middle" | "alphabetic";
+  textAlign: "left" | "center" | "right" | "start" | "end";
+  textBaseline: "top" | "middle" | "alphabetic" | "bottom" | "hanging" | "ideographic";
   shadowColor: string;
   shadowBlur: number;
   shadowOffsetX: number;
@@ -54,6 +69,7 @@ interface CanvasContext2DLike {
   moveTo(x: number, y: number): void;
   lineTo(x: number, y: number): void;
   quadraticCurveTo(cpx: number, cpy: number, x: number, y: number): void;
+  bezierCurveTo(cp1x: number, cp1y: number, cp2x: number, cp2y: number, x: number, y: number): void;
   closePath(): void;
   fill(): void;
   fillRect(x: number, y: number, w: number, h: number): void;
@@ -64,10 +80,14 @@ interface CanvasContext2DLike {
   measureText(text: string): CanvasTextMetricsLike;
   fillText(text: string, x: number, y: number): void;
   drawImage(image: CanvasImageLike, x: number, y: number, w: number, h: number): void;
-  getImageData(sx: number, sy: number, sw: number, sh: number): { data: Uint8ClampedArray };
+  createImageData(w: number, h: number): { readonly data: Uint8ClampedArray };
+  putImageData(imgData: { readonly data: ArrayBufferView }, dx: number, dy: number): void;
+  getImageData(sx: number, sy: number, sw: number, sh: number): { readonly data: Uint8ClampedArray };
 }
 
 interface CanvasInstanceLike {
+  readonly width: number;
+  readonly height: number;
   getContext(kind: "2d"): CanvasContext2DLike;
 }
 
@@ -117,6 +137,7 @@ export interface OverlayAnimState {
   revealRatio: number;
   blurPx: number;
   enterProgress: number;
+  lifeProgress: number;
   counterProgress: number;
   donutProgress: number;
   elapsedSec: number;
@@ -126,7 +147,7 @@ export interface OverlayAnimState {
 export interface OverlaySession {
   readonly width: number;
   readonly height: number;
-  renderFrameRgba(timeSec: number): Uint8Array | null;
+  renderFrameRgba(timeSec: number, screenContexts?: readonly OverlayScreenContext[]): Uint8Array | null;
 }
 
 export interface MeasuredOverlayPlacement {
@@ -136,7 +157,7 @@ export interface MeasuredOverlayPlacement {
 }
 
 export interface OverlayMeasurer {
-  measureAtTime(timeSec: number): MeasuredOverlayPlacement[];
+  measureAtTime(timeSec: number, screenContexts?: readonly OverlayScreenContext[]): MeasuredOverlayPlacement[];
 }
 
 let cachedCanvasMod: CanvasModuleLike | null | undefined;
@@ -236,6 +257,20 @@ export async function validateOverlayAssets(overlays: ResolvedOverlay[]): Promis
     if (item.kind === "callout" && item.callout?.iconPath) {
       await assertReadableNonEmptyFile(item.callout.iconPath, `Overlay callout icon (${item.id})`);
       await mod.loadImage(item.callout.iconPath);
+    }
+    if (item.kind === "motion_asset" && item.motionAsset?.kind === "external") {
+      if (item.motionAsset.framePaths && item.motionAsset.framePaths.length > 0) {
+        for (let i = 0; i < item.motionAsset.framePaths.length; i++) {
+          const framePath = item.motionAsset.framePaths[i]!;
+          await assertReadableNonEmptyFile(framePath, `Overlay motion_asset frame #${i} (${item.id})`);
+          await mod.loadImage(framePath);
+        }
+      }
+      const singlePath = item.motionAsset.imagePath ?? (!item.motionAsset.framePaths?.length ? item.imagePath : undefined);
+      if (singlePath) {
+        await assertReadableNonEmptyFile(singlePath, `Overlay motion_asset image (${item.id})`);
+        await mod.loadImage(singlePath);
+      }
     }
   }
 }
@@ -369,6 +404,10 @@ export function formatCounterValue(counter: CounterConfig, progress: number): st
   return `${counter.prefix ?? ""}${formatted}${counter.suffix ?? ""}`;
 }
 
+function isSpatialFxOverlayKind(kind: OverlayKind): boolean {
+  return kind === "ui_popout" || kind === "tap_ripple" || kind === "shockwave_ring" || kind === "motion_asset";
+}
+
 function resolveAnimMotion(
   anim: ResolvedOverlay["enterAnimation"],
   rawProgress: number,
@@ -377,7 +416,8 @@ function resolveAnimMotion(
   width: number,
   height: number,
 ): { opacity: number; translateXPx: number; translateYPx: number; scale: number; revealRatio: number; blurPx: number } {
-  const eased = easeOutCubic(rawProgress);
+  const clampedP = Math.max(0, Math.min(1, rawProgress));
+  const eased = easeOutCubic(clampedP);
   const factor = isExit ? 1 - eased : eased;
   const inv = 1 - factor;
   if (anim === "none") return { opacity: 1, translateXPx: 0, translateYPx: 0, scale: 1, revealRatio: 1, blurPx: 0 };
@@ -391,15 +431,26 @@ function resolveAnimMotion(
   if (anim === "scale_pop") {
     return { opacity: factor, translateXPx: 0, translateYPx: 0, scale: 0.86 + 0.14 * factor, revealRatio: 1, blurPx: 0 };
   }
+  if (anim === "scale_implode") {
+    if (isExit) {
+      const accel = clampedP * clampedP;
+      const scale = Math.max(0.001, 1 - accel);
+      const fadeStart = 0.45;
+      const fadeP = clampedP <= fadeStart ? 0 : (clampedP - fadeStart) / (1 - fadeStart);
+      const opacity = Math.max(0, 1 - fadeP * fadeP);
+      return { opacity, translateXPx: 0, translateYPx: 0, scale, revealRatio: 1, blurPx: 0 };
+    }
+    return { opacity: Math.min(1, eased * 1.4), translateXPx: 0, translateYPx: 0, scale: Math.max(0.001, eased), revealRatio: 1, blurPx: 0 };
+  }
   if (anim === "spring_pop") {
-    const spring = isExit ? factor : easeOutBack(rawProgress);
+    const spring = isExit ? factor : easeOutBack(clampedP);
     return { opacity: Math.min(1, factor * 1.4), translateXPx: 0, translateYPx: 0, scale: 0.78 + 0.22 * spring, revealRatio: 1, blurPx: 0 };
   }
   if (anim === "blur_in") {
     const maxBlur = Math.max(2, Math.round(14 * computeReferenceScale(width, height)));
     return { opacity: factor, translateXPx: 0, translateYPx: inv * Math.round(height * 0.012), scale: 1 + 0.05 * inv, revealRatio: 1, blurPx: Number((inv * maxBlur).toFixed(2)) };
   }
-  if (anim === "word_stagger" || anim === "char_blur_in") {
+  if (anim === "word_stagger" || anim === "char_blur_in" || anim === "line_stagger") {
     return { opacity: isExit ? factor : 1, translateXPx: 0, translateYPx: isExit ? inv * Math.round(height * 0.018) : 0, scale: 1, revealRatio: 1, blurPx: 0 };
   }
   return { opacity: Math.min(1, factor * 1.25), translateXPx: 0, translateYPx: 0, scale: 1, revealRatio: factor, blurPx: 0 };
@@ -448,6 +499,8 @@ export function evaluateOverlayKeyframes2D(
   };
 }
 
+const NEUTRAL_ANIM_MOTION = { opacity: 1, translateXPx: 0, translateYPx: 0, scale: 1, revealRatio: 1, blurPx: 0 };
+
 function resolveBaseEnterExit(
   overlay: ResolvedOverlay,
   elapsed: number,
@@ -458,15 +511,46 @@ function resolveBaseEnterExit(
 ): { motion: ReturnType<typeof resolveAnimMotion>; enterProgress: number; phaseKey: string } {
   const enterDur = Math.min(overlay.enterDurationSec, span * 0.45);
   const exitDur = Math.min(overlay.exitDurationSec, span * 0.45);
+  const isLifetimeFx =
+    overlay.kind === "tap_ripple" || overlay.kind === "shockwave_ring" || overlay.kind === "motion_asset";
+  if (isLifetimeFx) {
+    if (exitDur > 1e-4 && remaining < exitDur && overlay.exitAnimation === "scale_implode") {
+      const rawP = Math.max(0, Math.min(1, 1 - remaining / exitDur));
+      return { motion: resolveAnimMotion(overlay.exitAnimation, rawP, true, overlay.slot, width, height), enterProgress: 1, phaseKey: `out:${Math.round(rawP * 1000)}` };
+    }
+    return { motion: NEUTRAL_ANIM_MOTION, enterProgress: 1, phaseKey: "hold" };
+  }
+  if (overlay.kind === "ui_popout") {
+    if (enterDur > 1e-4 && elapsed < enterDur && overlay.enterAnimation !== "none") {
+      const rawP = Math.max(0, Math.min(1, elapsed / enterDur));
+      return { motion: NEUTRAL_ANIM_MOTION, enterProgress: rawP, phaseKey: `in:${Math.round(rawP * 1000)}` };
+    }
+    if (exitDur > 1e-4 && remaining < exitDur && overlay.exitAnimation !== "none") {
+      const rawP = Math.max(0, Math.min(1, 1 - remaining / exitDur));
+      if (overlay.exitAnimation === "scale_implode") {
+        return { motion: resolveAnimMotion(overlay.exitAnimation, rawP, true, overlay.slot, width, height), enterProgress: 1, phaseKey: `out:${Math.round(rawP * 1000)}` };
+      }
+      return {
+        motion: { opacity: 1 - easeOutCubic(rawP), translateXPx: 0, translateYPx: 0, scale: 1, revealRatio: 1, blurPx: 0 },
+        enterProgress: 1 - easeOutCubic(rawP),
+        phaseKey: `out:${Math.round(rawP * 1000)}`,
+      };
+    }
+    return { motion: NEUTRAL_ANIM_MOTION, enterProgress: 1, phaseKey: "hold" };
+  }
+  const hasWordTimings = Boolean(overlay.wordTimingsSec && overlay.wordTimingsSec.length > 0);
   if (enterDur > 1e-4 && elapsed < enterDur && overlay.enterAnimation !== "none") {
     const rawP = Math.max(0, Math.min(1, elapsed / enterDur));
+    if (hasWordTimings && (overlay.enterAnimation === "fade_up" || overlay.enterAnimation === "word_stagger" || overlay.enterAnimation === "line_stagger")) {
+      return { motion: NEUTRAL_ANIM_MOTION, enterProgress: rawP, phaseKey: `in:${Math.round(rawP * 1000)}` };
+    }
     return { motion: resolveAnimMotion(overlay.enterAnimation, rawP, false, overlay.slot, width, height), enterProgress: rawP, phaseKey: `in:${Math.round(rawP * 1000)}` };
   }
   if (exitDur > 1e-4 && remaining < exitDur && overlay.exitAnimation !== "none") {
     const rawP = Math.max(0, Math.min(1, 1 - remaining / exitDur));
     return { motion: resolveAnimMotion(overlay.exitAnimation, rawP, true, overlay.slot, width, height), enterProgress: 1, phaseKey: `out:${Math.round(rawP * 1000)}` };
   }
-  return { motion: { opacity: 1, translateXPx: 0, translateYPx: 0, scale: 1, revealRatio: 1, blurPx: 0 }, enterProgress: 1, phaseKey: "hold" };
+  return { motion: NEUTRAL_ANIM_MOTION, enterProgress: 1, phaseKey: "hold" };
 }
 
 export function computeOverlayAnimState(
@@ -476,11 +560,12 @@ export function computeOverlayAnimState(
   height: number,
 ): OverlayAnimState {
   if (timeSec < overlay.startSec - 1e-6 || timeSec >= overlay.endSec - 1e-6) {
-    return { visible: false, opacity: 0, translateXPx: 0, translateYPx: 0, scale: 1, rotationDeg: 0, revealRatio: 0, blurPx: 0, enterProgress: 0, counterProgress: 0, donutProgress: 0, elapsedSec: 0, stateKey: "off" };
+    return { visible: false, opacity: 0, translateXPx: 0, translateYPx: 0, scale: 1, rotationDeg: 0, revealRatio: 0, blurPx: 0, enterProgress: 0, lifeProgress: 0, counterProgress: 0, donutProgress: 0, elapsedSec: 0, stateKey: "off" };
   }
   const span = Math.max(1e-4, overlay.endSec - overlay.startSec);
   const elapsed = Math.max(0, timeSec - overlay.startSec);
   const remaining = Math.max(0, overlay.endSec - timeSec);
+  const lifeProgress = Math.max(0, Math.min(1, elapsed / span));
   const activeCounter = overlay.counter ?? overlay.donut?.centerCounter;
   const countDur = activeCounter?.countDurationSec ?? Math.min(1.0, span * 0.65);
   const counterProgress = activeCounter ? Math.min(1, elapsed / Math.max(0.05, countDur)) : 1;
@@ -498,11 +583,27 @@ export function computeOverlayAnimState(
   const staggerKey = activeCounter && activeCounter.staggerSec > 0 && elapsed < activeCounter.staggerSec * 2 + 0.35 ? `:st${Math.round(elapsed * 100)}` : "";
   const countKey = activeCounter && counterProgress < 0.999 ? `:c${Math.round(counterProgress * 1000)}` : "";
   const donutKey = overlay.kind === "donut_chart" && donutProgress < 0.999 ? `:d${Math.round(donutProgress * 1000)}` : "";
+  const fxKey =
+    overlay.kind === "tap_ripple" || overlay.kind === "shockwave_ring" || overlay.kind === "motion_asset"
+      ? `:fx${Math.round(lifeProgress * 1000)}`
+      : overlay.kind === "ui_popout"
+        ? `:pop${Math.round(enterProgress * 1000)}`
+        : "";
+  let wordTimingKey = "";
+  if (overlay.wordTimingsSec && overlay.wordTimingsSec.length > 0) {
+    let maxWt = 0;
+    for (const wt of overlay.wordTimingsSec) {
+      if (wt > maxWt) maxWt = wt;
+    }
+    if (elapsed <= maxWt + 0.09) {
+      wordTimingKey = `:wt${Math.round(elapsed * 1000)}`;
+    }
+  }
   const kfKey = kf ? `:k${Math.round(translateXPx)}_${Math.round(translateYPx)}_${Math.round(scale * 100)}_${Math.round(rotationDeg * 10)}_${Math.round(opacity * 100)}_${Math.round(blurPx * 10)}` : "";
   return {
     visible: true, opacity, translateXPx, translateYPx, scale, rotationDeg,
-    revealRatio: motion.revealRatio, blurPx, enterProgress, counterProgress, donutProgress, elapsedSec: elapsed,
-    stateKey: `${phaseKey}${countKey}${staggerKey}${donutKey}${kfKey}`,
+    revealRatio: motion.revealRatio, blurPx, enterProgress, lifeProgress, counterProgress, donutProgress, elapsedSec: elapsed,
+    stateKey: `${phaseKey}${countKey}${staggerKey}${donutKey}${fxKey}${wordTimingKey}${kfKey}`,
   };
 }
 
@@ -602,6 +703,11 @@ function buildFontCss(
   };
 }
 
+interface LoadedOverlayAssets {
+  images: Map<string, CanvasImageLike>;
+  imageSequences: Map<string, CanvasImageLike[]>;
+}
+
 interface MeasuredOverlayBlock {
   overlay: ResolvedOverlay;
   anim: OverlayAnimState;
@@ -623,6 +729,9 @@ interface MeasuredOverlayBlock {
   iconImage?: CanvasImageLike;
   counterValue?: string;
   subtitleLines?: string[];
+  spatialCenter?: { x: number; y: number };
+  spatialRect?: PixelRect;
+  screenContext?: OverlayScreenContext;
 }
 
 function consumeRichChar(
@@ -814,6 +923,150 @@ function measureCalloutBlock(
   };
 }
 
+function resolveScreenContextForOverlay(
+  overlay: ResolvedOverlay,
+  screenContexts?: readonly OverlayScreenContext[],
+): OverlayScreenContext | undefined {
+  if (!screenContexts || screenContexts.length === 0) return undefined;
+  if (overlay.deviceId) {
+    const matched = screenContexts.find((sc) => sc.deviceId === overlay.deviceId);
+    if (matched) return matched;
+  }
+  return screenContexts.find((sc) => sc.visible);
+}
+
+function resolveSpatialPoint(
+  overlay: ResolvedOverlay,
+  anim: OverlayAnimState,
+  width: number,
+  height: number,
+  layoutSafeZone: SafeZonePresetId,
+  screenContexts?: readonly OverlayScreenContext[],
+): { x: number; y: number } {
+  const scale = computeReferenceScale(width, height);
+  const dx = overlay.offsetXPx * scale + anim.translateXPx;
+  const dy = overlay.offsetYPx * scale + anim.translateYPx;
+  if (overlay.screenUv) {
+    const sc = resolveScreenContextForOverlay(overlay, screenContexts);
+    if (sc && sc.visible) {
+      const invH = invertMat3RowMajor(sc.homographyPxToUv);
+      if (invH) {
+        const pt = projectUvToPx(invH, overlay.screenUv[0], overlay.screenUv[1]);
+        if (pt) return { x: pt[0] + dx, y: pt[1] + dy };
+      }
+    }
+  }
+  if (overlay.anchor) {
+    return {
+      x: overlay.anchor.xRatio * width + dx,
+      y: overlay.anchor.yRatio * height + dy,
+    };
+  }
+  const slotBox = getOverlaySlotBounds(overlay.slot, width, height, layoutSafeZone);
+  return {
+    x: slotBox.x + slotBox.width * 0.5 + dx,
+    y: slotBox.y + slotBox.height * 0.5 + dy,
+  };
+}
+
+function measureSpatialFxBlock(
+  overlay: ResolvedOverlay,
+  anim: OverlayAnimState,
+  width: number,
+  height: number,
+  assets: LoadedOverlayAssets,
+  layoutSafeZone: SafeZonePresetId,
+  screenContexts?: readonly OverlayScreenContext[],
+): MeasuredOverlayBlock {
+  const scale = computeReferenceScale(width, height);
+  const sc = resolveScreenContextForOverlay(overlay, screenContexts);
+  if (overlay.kind === "ui_popout" && overlay.uiPopout) {
+    const cfg = overlay.uiPopout;
+    const anchorPx: [number, number] | undefined = cfg.anchorPx
+      ? [cfg.anchorPx[0], cfg.anchorPx[1]]
+      : overlay.anchor
+        ? [overlay.anchor.xRatio * width, overlay.anchor.yRatio * height]
+        : undefined;
+    const liftXPx = cfg.liftXPx * scale + overlay.offsetXPx * scale + anim.translateXPx;
+    const liftYPx = cfg.liftYPx * scale + overlay.offsetYPx * scale + anim.translateYPx;
+    const measured = sc && sc.visible
+      ? measurePopoutBounds({
+          screenContext: sc,
+          frameWidth: width,
+          frameHeight: height,
+          sourceUvRect: cfg.sourceUvRect,
+          mode: cfg.mode,
+          popScale: cfg.popScale,
+          liftXPx,
+          liftYPx,
+          ...(cfg.widthRatio !== undefined ? { widthRatio: cfg.widthRatio } : {}),
+          radiusPx: cfg.radiusPx * scale,
+          progress: anim.enterProgress,
+          ...(anchorPx ? { anchorPx } : {}),
+        })
+      : null;
+    let rect: PixelRect;
+    if (measured) {
+      rect = makeRect(measured.x, measured.y, measured.width, measured.height);
+    } else {
+      const [u0, v0, uw, vh] = cfg.sourceUvRect;
+      const fallbackW = Math.max(24, Math.round((cfg.widthRatio ?? Math.max(0.2, uw * 0.6)) * width * cfg.popScale));
+      const fallbackH = Math.max(24, Math.round(fallbackW * (vh / Math.max(0.05, uw))));
+      const cx = anchorPx ? anchorPx[0] + liftXPx : (0.2 + (u0 + uw * 0.5) * 0.6) * width + liftXPx;
+      const cy = anchorPx ? anchorPx[1] + liftYPx : (0.18 + (v0 + vh * 0.5) * 0.64) * height + liftYPx;
+      rect = makeRect(cx - fallbackW * 0.5, cy - fallbackH * 0.5, fallbackW, fallbackH);
+    }
+    return {
+      overlay, anim, lines: [], fontCss: "", letterSpacingCss: "0px", fontSizePx: 0, lineHeightPx: 0,
+      opticalAscent: 0, opticalDescent: 0, contentW: rect.width, contentH: rect.height, padX: 0, padY: 0,
+      boxW: rect.width, boxH: rect.height, spatialCenter: { x: rect.x + rect.width * 0.5, y: rect.y + rect.height * 0.5 },
+      spatialRect: rect, ...(sc ? { screenContext: sc } : {}),
+    };
+  }
+  const pt = resolveSpatialPoint(overlay, anim, width, height, layoutSafeZone, screenContexts);
+  let w = 64;
+  let h = 64;
+  if (overlay.kind === "tap_ripple") {
+    const r = Math.max(8, Math.round((overlay.tapRipple?.radiusPx ?? 64) * scale));
+    w = r * 2;
+    h = r * 2;
+  } else if (overlay.kind === "shockwave_ring") {
+    const r = Math.max(8, Math.round((overlay.shockwave?.endRadiusPx ?? 180) * scale));
+    w = r * 2;
+    h = r * 2;
+  } else if (overlay.kind === "motion_asset") {
+    const cfg = overlay.motionAsset;
+    const itemScale = cfg?.scale ?? 1;
+    if (cfg?.kind === "external") {
+      const seq = assets.imageSequences.get(overlay.id);
+      const img = (seq && seq.length > 0 ? seq[0] : undefined) ?? assets.images.get(overlay.id);
+      if (cfg.sizePx !== undefined) {
+        const s = Math.max(12, cfg.sizePx * scale * itemScale);
+        const aspect = img && img.height > 0 ? img.width / img.height : 1;
+        w = aspect >= 1 ? Math.round(s) : Math.round(s * aspect);
+        h = aspect >= 1 ? Math.round(s / aspect) : Math.round(s);
+      } else if (img && img.width > 0 && img.height > 0) {
+        w = Math.max(12, Math.round(img.width * itemScale));
+        h = Math.max(12, Math.round(img.height * itemScale));
+      } else {
+        const s = Math.max(12, Math.round(140 * scale * itemScale));
+        w = s;
+        h = s;
+      }
+    } else {
+      const s = Math.max(12, Math.round((cfg?.sizePx ?? 140) * scale * itemScale));
+      w = s;
+      h = s;
+    }
+  }
+  const rect = makeRect(pt.x - w * 0.5, pt.y - h * 0.5, w, h);
+  return {
+    overlay, anim, lines: [], fontCss: "", letterSpacingCss: "0px", fontSizePx: 0, lineHeightPx: 0,
+    opticalAscent: 0, opticalDescent: 0, contentW: w, contentH: h, padX: 0, padY: 0, boxW: w, boxH: h,
+    spatialCenter: pt, spatialRect: rect, ...(sc ? { screenContext: sc } : {}),
+  };
+}
+
 function measureOverlayBlock(
   ctx: CanvasContext2DLike,
   overlay: ResolvedOverlay,
@@ -821,13 +1074,18 @@ function measureOverlayBlock(
   slotWidth: number,
   width: number,
   height: number,
-  logoImages: Map<string, CanvasImageLike>,
+  assets: LoadedOverlayAssets,
+  layoutSafeZone: SafeZonePresetId = "none",
+  screenContexts?: readonly OverlayScreenContext[],
 ): MeasuredOverlayBlock {
   const scale = computeReferenceScale(width, height);
   const maxBoxW = Math.max(48, overlay.maxWidthRatio ? width * overlay.maxWidthRatio : slotWidth);
-  if (overlay.kind === "logo") return measureLogoBlock(overlay, anim, maxBoxW, scale, logoImages);
+  if (isSpatialFxOverlayKind(overlay.kind)) {
+    return measureSpatialFxBlock(overlay, anim, width, height, assets, layoutSafeZone, screenContexts);
+  }
+  if (overlay.kind === "logo") return measureLogoBlock(overlay, anim, maxBoxW, scale, assets.images);
   if (overlay.kind === "counter") return measureCounterBlock(ctx, overlay, anim, maxBoxW, scale);
-  if (overlay.kind === "callout") return measureCalloutBlock(ctx, overlay, anim, maxBoxW, width, scale, logoImages);
+  if (overlay.kind === "callout") return measureCalloutBlock(ctx, overlay, anim, maxBoxW, width, scale, assets.images);
   if (overlay.kind === "donut_chart") return measureDonutChartBlock(overlay, anim, maxBoxW, scale);
   const { fontCss, fontSizePx, letterSpacingCss } = buildFontCss(overlay, scale);
   ctx.font = fontCss;
@@ -893,6 +1151,7 @@ function drawBlockBackground(
   scale: number,
 ): void {
   const { overlay, boxW, boxH } = block;
+  if (isSpatialFxOverlayKind(overlay.kind)) return;
   ctx.save();
   applyElevationShadow(ctx, scale, overlay.elevationShadow || (overlay.kind === "callout" && !overlay.imagePath));
   if (overlay.kind === "cta_pill") {
@@ -1051,6 +1310,67 @@ function drawRichLineWithCharBlur(
   return chars.length;
 }
 
+function computeLineStaggerProgress(enterProgress: number, lineIdx: number, totalLines: number): number {
+  if (totalLines <= 1) return Math.max(0, Math.min(1, enterProgress));
+  const lineDur = Math.max(0.28, Math.min(0.55, 1.35 / totalLines));
+  const startP = (lineIdx / (totalLines - 1)) * (1 - lineDur);
+  return Math.max(0, Math.min(1, (enterProgress - startP) / lineDur));
+}
+
+function drawRichLinePlain(
+  ctx: CanvasContext2DLike,
+  block: MeasuredOverlayBlock,
+  spans: RichTextSpan[],
+  lineStartX: number,
+  lineY: number,
+): void {
+  let prefix = "";
+  ctx.textAlign = "left";
+  for (const span of spans) {
+    const tokenX = measureKerningSafeTokenX(ctx, lineStartX, prefix, span.text);
+    ctx.fillStyle = rgbaCss(span.highlighted ? block.overlay.accentRgb : block.overlay.colorRgb, 1);
+    ctx.fillText(span.text, tokenX, lineY);
+    prefix += span.text;
+  }
+}
+
+function drawRichLineWithWordTimings(
+  ctx: CanvasContext2DLike,
+  block: MeasuredOverlayBlock,
+  spans: RichTextSpan[],
+  lineStartX: number,
+  lineY: number,
+  wordOffset: number,
+  wordTimingsSec: readonly number[],
+  scale: number,
+): number {
+  const words = tokenizeRichWords(spans);
+  let prefix = "";
+  let consumed = 0;
+  ctx.textAlign = "left";
+  const lastTiming = wordTimingsSec[wordTimingsSec.length - 1] ?? 0;
+  for (let w = 0; w < words.length; w++) {
+    const tok = words[w]!;
+    const isWordToken = /\S/.test(tok.word);
+    const timingIdx = isWordToken ? wordOffset + consumed : Math.max(0, wordOffset + consumed - 1);
+    if (isWordToken) consumed += 1;
+    const revealAtSec = timingIdx < wordTimingsSec.length ? wordTimingsSec[timingIdx]! : lastTiming;
+    if (block.anim.elapsedSec >= revealAtSec - 1e-6) {
+      const dt = Math.max(0, block.anim.elapsedSec - revealAtSec);
+      const eased = easeOutCubic(Math.min(1, dt / 0.07));
+      const tokenX = measureKerningSafeTokenX(ctx, lineStartX, prefix, tok.word);
+      ctx.save();
+      ctx.globalAlpha = block.anim.opacity * (0.65 + 0.35 * eased);
+      const yShift = (1 - eased) * Math.round(8 * scale);
+      ctx.fillStyle = rgbaCss(tok.highlighted ? block.overlay.accentRgb : block.overlay.colorRgb, 1);
+      ctx.fillText(tok.word, tokenX, lineY + yShift);
+      ctx.restore();
+    }
+    prefix += tok.word;
+  }
+  return consumed;
+}
+
 function drawBlockTextLines(
   ctx: CanvasContext2DLike,
   block: MeasuredOverlayBlock,
@@ -1069,14 +1389,40 @@ function drawBlockTextLines(
   ctx.shadowOffsetX = 0;
   ctx.shadowOffsetY = block.overlay.textShadow && !isPill ? Math.max(1, Math.round(2 * scale)) : 0;
   const textX = align === "left" ? boxX + block.padX : align === "right" ? boxX + block.boxW - block.padX : boxX + block.boxW / 2;
-  const isCharBlur = !isPill && block.overlay.enterAnimation === "char_blur_in" && block.anim.enterProgress < 0.999;
-  const isWordStagger = !isPill && block.overlay.enterAnimation === "word_stagger" && block.anim.enterProgress < 0.999;
-  if (!isCharBlur && !isWordStagger && (isPill || !block.richLines)) {
+  const wordTimings = block.overlay.wordTimingsSec;
+  const hasWordTimings = !isPill && Boolean(wordTimings && wordTimings.length > 0);
+  const isCharBlur = !isPill && !hasWordTimings && block.overlay.enterAnimation === "char_blur_in" && block.anim.enterProgress < 0.999;
+  const isWordStagger = !isPill && !hasWordTimings && block.overlay.enterAnimation === "word_stagger" && block.anim.enterProgress < 0.999;
+  const isLineStagger = !isPill && !hasWordTimings && block.overlay.enterAnimation === "line_stagger" && block.anim.enterProgress < 0.999;
+  if (!hasWordTimings && !isCharBlur && !isWordStagger && !isLineStagger && (isPill || !block.richLines)) {
     drawPlainTextLines(ctx, block, boxX, boxY, textX, isPill);
     return;
   }
   ctx.textBaseline = "top";
   const lineSpansList = block.richLines ?? block.lines.map((line) => [{ text: line, highlighted: false }]);
+  if (isLineStagger) {
+    const totalLines = lineSpansList.length;
+    for (let i = 0; i < totalLines; i++) {
+      const localP = computeLineStaggerProgress(block.anim.enterProgress, i, totalLines);
+      if (localP <= 0.005) continue;
+      const eased = easeOutCubic(localP);
+      const yShift = (1 - eased) * Math.round(22 * scale);
+      const lineY = boxY + block.padY + i * block.lineHeightPx + yShift;
+      ctx.save();
+      ctx.globalAlpha = block.anim.opacity * eased;
+      if (block.richLines) {
+        const lineW = ctx.measureText(block.lines[i]!).width;
+        const startX = align === "left" ? boxX + block.padX : align === "right" ? boxX + block.boxW - block.padX - lineW : boxX + (block.boxW - lineW) / 2;
+        drawRichLinePlain(ctx, block, lineSpansList[i]!, startX, lineY);
+      } else {
+        ctx.textAlign = align;
+        ctx.fillStyle = rgbaCss(block.overlay.colorRgb, 1);
+        ctx.fillText(block.lines[i]!, textX, lineY);
+      }
+      ctx.restore();
+    }
+    return;
+  }
   const totalCount = isCharBlur
     ? lineSpansList.reduce((acc, spans) => acc + spans.reduce((c, s) => c + splitGraphemes(s.text).length, 0), 0)
     : lineSpansList.reduce((acc, spans) => acc + tokenizeRichWords(spans).length, 0);
@@ -1084,9 +1430,14 @@ function drawBlockTextLines(
   for (let i = 0; i < lineSpansList.length; i++) {
     const lineW = ctx.measureText(block.lines[i]!).width;
     const startX = align === "left" ? boxX + block.padX : align === "right" ? boxX + block.boxW - block.padX - lineW : boxX + (block.boxW - lineW) / 2;
-    offset += isCharBlur
-      ? drawRichLineWithCharBlur(ctx, block, lineSpansList[i]!, startX, boxY + block.padY + i * block.lineHeightPx, offset, totalCount, scale)
-      : drawRichLineWithStagger(ctx, block, lineSpansList[i]!, startX, boxY + block.padY + i * block.lineHeightPx, offset, totalCount, scale);
+    const lineY = boxY + block.padY + i * block.lineHeightPx;
+    if (hasWordTimings && wordTimings) {
+      offset += drawRichLineWithWordTimings(ctx, block, lineSpansList[i]!, startX, lineY, offset, wordTimings, scale);
+    } else if (isCharBlur) {
+      offset += drawRichLineWithCharBlur(ctx, block, lineSpansList[i]!, startX, lineY, offset, totalCount, scale);
+    } else {
+      offset += drawRichLineWithStagger(ctx, block, lineSpansList[i]!, startX, lineY, offset, totalCount, scale);
+    }
   }
 }
 
@@ -1332,12 +1683,152 @@ function drawOverlayGlow(
   ctx.restore();
 }
 
+function drawSpatialFxContent(
+  ctx: CanvasContext2DLike,
+  block: MeasuredOverlayBlock,
+  width: number,
+  height: number,
+  scale: number,
+  assets: LoadedOverlayAssets,
+  mod: CanvasModuleLike,
+): void {
+  const { overlay, anim } = block;
+  if (overlay.kind === "ui_popout") {
+    const cfg = overlay.uiPopout;
+    const sc = block.screenContext;
+    if (!cfg || !sc || !sc.visible || !sc.screenRgb) return;
+    const anchorPx: [number, number] | undefined = cfg.anchorPx
+      ? [cfg.anchorPx[0], cfg.anchorPx[1]]
+      : overlay.anchor
+        ? [overlay.anchor.xRatio * width, overlay.anchor.yRatio * height]
+        : undefined;
+    renderUiPopout(ctx, {
+      screenContext: sc,
+      frameWidth: width,
+      frameHeight: height,
+      sourceUvRect: cfg.sourceUvRect,
+      mode: cfg.mode,
+      popScale: cfg.popScale,
+      liftXPx: cfg.liftXPx * scale + overlay.offsetXPx * scale + anim.translateXPx,
+      liftYPx: cfg.liftYPx * scale + overlay.offsetYPx * scale + anim.translateYPx,
+      ...(cfg.widthRatio !== undefined ? { widthRatio: cfg.widthRatio } : {}),
+      radiusPx: cfg.radiusPx * scale,
+      ...(cfg.borderRgb !== undefined ? { borderRgb: cfg.borderRgb } : {}),
+      borderWidthPx: cfg.borderWidthPx * scale,
+      borderOpacity: cfg.borderOpacity,
+      ...(cfg.glowRgb !== undefined ? { glowRgb: cfg.glowRgb } : {}),
+      glowOpacity: cfg.glowOpacity,
+      glowBlurPx: cfg.glowBlurPx * scale,
+      elevationShadow: cfg.elevationShadow || overlay.elevationShadow,
+      opacity: cfg.opacity ?? 1,
+      progress: anim.enterProgress,
+      ...(anchorPx ? { anchorPx } : {}),
+      createOffscreenCanvas: (w, h) => mod.createCanvas(w, h),
+    });
+    return;
+  }
+  const pt = block.spatialCenter ?? { x: width * 0.5, y: height * 0.5 };
+  if (overlay.kind === "tap_ripple") {
+    const cfg = overlay.tapRipple;
+    renderTapRipple(ctx, {
+      x: pt.x,
+      y: pt.y,
+      progress: anim.lifeProgress,
+      radiusPx: (cfg?.radiusPx ?? 64) * scale,
+      colorRgb: cfg?.colorRgb ?? overlay.colorRgb,
+      ...(cfg?.ringCount !== undefined ? { ringCount: cfg.ringCount } : {}),
+      ...(cfg?.lineWidthPx !== undefined ? { lineWidthPx: cfg.lineWidthPx * scale } : {}),
+      ...(cfg?.opacity !== undefined ? { opacity: cfg.opacity } : {}),
+    });
+    return;
+  }
+  if (overlay.kind === "shockwave_ring") {
+    const cfg = overlay.shockwave;
+    renderShockwaveRing(ctx, {
+      x: pt.x,
+      y: pt.y,
+      progress: anim.lifeProgress,
+      startRadiusPx: (cfg?.startRadiusPx ?? 16) * scale,
+      endRadiusPx: (cfg?.endRadiusPx ?? 180) * scale,
+      colorRgb: cfg?.colorRgb ?? overlay.colorRgb,
+      ...(cfg?.ringCount !== undefined ? { ringCount: cfg.ringCount } : {}),
+      ...(cfg?.lineWidthPx !== undefined ? { lineWidthPx: cfg.lineWidthPx * scale } : {}),
+      ...(cfg?.glowBlurPx !== undefined ? { glowBlurPx: cfg.glowBlurPx * scale } : {}),
+      ...(cfg?.opacity !== undefined ? { opacity: cfg.opacity } : {}),
+    });
+    return;
+  }
+  if (overlay.kind === "motion_asset" && overlay.motionAsset) {
+    const cfg = overlay.motionAsset;
+    const baseParams = {
+      x: pt.x,
+      y: pt.y,
+      progress: anim.lifeProgress,
+      ...(cfg.sizePx !== undefined ? { sizePx: cfg.sizePx * scale } : {}),
+      scale: cfg.scale,
+      rotationDeg: cfg.rotationDeg,
+      opacity: cfg.opacity,
+      ...(cfg.glowRgb !== undefined ? { glowRgb: cfg.glowRgb } : {}),
+      ...(cfg.glowOpacity !== undefined ? { glowOpacity: cfg.glowOpacity } : {}),
+      ...(cfg.glowBlurPx !== undefined ? { glowBlurPx: cfg.glowBlurPx * scale } : {}),
+    };
+    if (cfg.kind === "padlock") {
+      renderMotionAsset(ctx, {
+        ...baseParams,
+        kind: "padlock",
+        ...(cfg.colorRgb !== undefined ? { colorRgb: cfg.colorRgb } : {}),
+        ...(cfg.bodyColorRgb !== undefined ? { bodyColorRgb: cfg.bodyColorRgb } : {}),
+        ...(cfg.shackleColorRgb !== undefined ? { shackleColorRgb: cfg.shackleColorRgb } : {}),
+        ...(cfg.accentRgb !== undefined ? { accentRgb: cfg.accentRgb } : {}),
+        ...(cfg.bodyOpacity !== undefined ? { bodyOpacity: cfg.bodyOpacity } : {}),
+        ...(cfg.triggerProgress !== undefined ? { triggerProgress: cfg.triggerProgress } : {}),
+        ...(cfg.openAngleDeg !== undefined ? { openAngleDeg: cfg.openAngleDeg } : {}),
+        ...(cfg.openLiftRatio !== undefined ? { openLiftRatio: cfg.openLiftRatio } : {}),
+        ...(cfg.iconGlyph !== undefined ? { iconGlyph: cfg.iconGlyph } : {}),
+        ...(cfg.emitShockwave !== undefined ? { emitShockwave: cfg.emitShockwave } : {}),
+        ...(cfg.shockwaveColorRgb !== undefined ? { shockwaveColorRgb: cfg.shockwaveColorRgb } : {}),
+        ...(cfg.shockwaveRadiusPx !== undefined ? { shockwaveRadiusPx: cfg.shockwaveRadiusPx * scale } : {}),
+      });
+    } else if (cfg.kind === "shield_check") {
+      renderMotionAsset(ctx, {
+        ...baseParams,
+        kind: "shield_check",
+        ...(cfg.colorRgb !== undefined ? { colorRgb: cfg.colorRgb } : {}),
+        ...(cfg.accentRgb !== undefined ? { accentRgb: cfg.accentRgb } : {}),
+        ...(cfg.checkRgb !== undefined ? { checkRgb: cfg.checkRgb } : {}),
+        ...(cfg.sparkle !== undefined ? { sparkle: cfg.sparkle } : {}),
+      });
+    } else {
+      const images = assets.imageSequences.get(overlay.id);
+      const image = assets.images.get(overlay.id);
+      const externalProgress =
+        images && images.length > 1
+          ? Math.min(1, anim.lifeProgress * (images.length / (images.length - 1)))
+          : anim.lifeProgress;
+      renderMotionAsset(ctx, {
+        ...baseParams,
+        progress: externalProgress,
+        kind: "external",
+        ...(images && images.length > 0 ? { images } : image ? { image } : {}),
+      });
+    }
+  }
+}
+
 function drawMeasuredBlockContent(
   ctx: CanvasContext2DLike,
   block: MeasuredOverlayBlock,
   rect: PixelRect,
+  width: number,
+  height: number,
   scale: number,
+  assets: LoadedOverlayAssets,
+  mod: CanvasModuleLike,
 ): void {
+  if (isSpatialFxOverlayKind(block.overlay.kind)) {
+    drawSpatialFxContent(ctx, block, width, height, scale, assets, mod);
+    return;
+  }
   if (block.overlay.kind === "logo" && block.logoImage) {
     ctx.drawImage(block.logoImage, rect.x + block.padX, rect.y + block.padY, block.contentW, block.contentH);
     return;
@@ -1363,6 +1854,8 @@ function drawMeasuredBlock(
   rect: PixelRect,
   width: number,
   height: number,
+  assets: LoadedOverlayAssets,
+  mod: CanvasModuleLike,
 ): void {
   const scale = computeReferenceScale(width, height);
   ctx.save();
@@ -1386,7 +1879,7 @@ function drawMeasuredBlock(
   }
   drawOverlayGlow(ctx, block, rect, scale);
   drawBlockBackground(ctx, block, rect.x, rect.y, scale);
-  drawMeasuredBlockContent(ctx, block, rect, scale);
+  drawMeasuredBlockContent(ctx, block, rect, width, height, scale, assets, mod);
   ctx.filter = "none";
   ctx.restore();
 }
@@ -1431,12 +1924,12 @@ function layoutSlotStack(
   items: Array<{ overlay: ResolvedOverlay; anim: OverlayAnimState }>,
   width: number,
   height: number,
-  logoImages: Map<string, CanvasImageLike>,
+  assets: LoadedOverlayAssets,
   layoutSafeZone: SafeZonePresetId = "none",
 ): Array<{ block: MeasuredOverlayBlock; rect: PixelRect }> {
   const scale = computeReferenceScale(width, height);
   const slotBox = getOverlaySlotBounds(slot, width, height, layoutSafeZone);
-  const measured = items.map((entry) => measureOverlayBlock(ctx, entry.overlay, entry.anim, slotBox.width, width, height, logoImages));
+  const measured = items.map((entry) => measureOverlayBlock(ctx, entry.overlay, entry.anim, slotBox.width, width, height, assets, layoutSafeZone));
   const gapPx = Math.max(8, Math.round(22 * scale));
   const totalH = measured.reduce((acc, block) => acc + block.boxH, 0) + Math.max(0, measured.length - 1) * gapPx;
   const topLift = layoutSafeZone === "none" ? 0.04 : 0.14;
@@ -1463,16 +1956,31 @@ function layoutAnchoredOverlays(
   items: Array<{ overlay: ResolvedOverlay; anim: OverlayAnimState }>,
   width: number,
   height: number,
-  logoImages: Map<string, CanvasImageLike>,
+  assets: LoadedOverlayAssets,
 ): Array<{ block: MeasuredOverlayBlock; rect: PixelRect }> {
   const scale = computeReferenceScale(width, height);
   const maxSlotW = Math.round(width * 0.86);
   return items.map((entry) => {
-    const block = measureOverlayBlock(ctx, entry.overlay, entry.anim, maxSlotW, width, height, logoImages);
+    const block = measureOverlayBlock(ctx, entry.overlay, entry.anim, maxSlotW, width, height, assets);
     const anchor = entry.overlay.anchor!;
     const cx = anchor.xRatio * width + entry.overlay.offsetXPx * scale + entry.anim.translateXPx;
     const cy = anchor.yRatio * height + entry.overlay.offsetYPx * scale + entry.anim.translateYPx;
     return { block, rect: makeRect(cx - block.boxW / 2, cy - block.boxH / 2, block.boxW, block.boxH) };
+  });
+}
+
+function layoutSpatialFxOverlays(
+  items: Array<{ overlay: ResolvedOverlay; anim: OverlayAnimState }>,
+  width: number,
+  height: number,
+  assets: LoadedOverlayAssets,
+  layoutSafeZone: SafeZonePresetId,
+  screenContexts?: readonly OverlayScreenContext[],
+): Array<{ block: MeasuredOverlayBlock; rect: PixelRect }> {
+  return items.map((entry) => {
+    const block = measureSpatialFxBlock(entry.overlay, entry.anim, width, height, assets, layoutSafeZone, screenContexts);
+    const rect = block.spatialRect ?? makeRect(0, 0, block.boxW, block.boxH);
+    return { block, rect };
   });
 }
 
@@ -1499,8 +2007,9 @@ async function loadOverlayImages(
   mod: CanvasModuleLike,
   overlays: ResolvedOverlay[],
   strict: boolean,
-): Promise<Map<string, CanvasImageLike>> {
+): Promise<LoadedOverlayAssets> {
   const images = new Map<string, CanvasImageLike>();
+  const imageSequences = new Map<string, CanvasImageLike[]>();
   for (const item of overlays) {
     if (item.fontPath) registerOverlayFont(mod, item.fontPath, item.fontFamily, item.id);
     if ((item.kind === "logo" || item.kind === "callout") && item.imagePath) {
@@ -1511,13 +2020,28 @@ async function loadOverlayImages(
       const iconLoaded = await tryLoadImage(mod, item.callout.iconPath, strict);
       if (iconLoaded) images.set(`${item.id}:icon`, iconLoaded);
     }
+    if (item.kind === "motion_asset" && item.motionAsset?.kind === "external") {
+      if (item.motionAsset.framePaths && item.motionAsset.framePaths.length > 0) {
+        const frames: CanvasImageLike[] = [];
+        for (const framePath of item.motionAsset.framePaths) {
+          const loaded = await tryLoadImage(mod, framePath, strict);
+          if (loaded) frames.push(loaded);
+        }
+        if (frames.length > 0) imageSequences.set(item.id, frames);
+      }
+      const singlePath = item.motionAsset.imagePath ?? (!item.motionAsset.framePaths?.length ? item.imagePath : undefined);
+      if (singlePath) {
+        const loaded = await tryLoadImage(mod, singlePath, strict);
+        if (loaded) images.set(item.id, loaded);
+      }
+    }
   }
-  return images;
+  return { images, imageSequences };
 }
 
 /**
- * Loads Canvas, fonts, and optional logo/callout dimensions once and returns a pure synchronous
- * `measureAtTime` helper sharing `layoutSlotStack` with Step 3 rendering.
+ * Loads Canvas, fonts, and optional logo/callout/motion_asset dimensions once and returns a pure
+ * synchronous `measureAtTime` helper sharing `layoutSlotStack` with Step 3 rendering.
  */
 export async function createOverlayMeasurer(options: {
   width: number;
@@ -1529,20 +2053,23 @@ export async function createOverlayMeasurer(options: {
     return { measureAtTime: () => [] };
   }
   const mod = await requireCanvasModule();
-  const logoImages = await loadOverlayImages(mod, options.overlays, false);
+  const assets = await loadOverlayImages(mod, options.overlays, false);
   const ctx = mod.createCanvas(1, 1).getContext("2d");
   const layoutSafeZone: SafeZonePresetId = options.layoutSafeZone ?? "none";
   return {
-    measureAtTime(timeSec: number): MeasuredOverlayPlacement[] {
-      const { activeBySlot, anchored } = collectActiveOverlaysBySlot(options.overlays, timeSec, options.width, options.height, "none");
-      if (activeBySlot.size === 0 && anchored.length === 0) return [];
+    measureAtTime(timeSec: number, screenContexts?: readonly OverlayScreenContext[]): MeasuredOverlayPlacement[] {
+      const { activeBySlot, anchored, spatialFx } = collectActiveOverlaysBySlot(options.overlays, timeSec, options.width, options.height, "none", screenContexts);
+      if (activeBySlot.size === 0 && anchored.length === 0 && spatialFx.length === 0) return [];
       const placements: MeasuredOverlayPlacement[] = [];
       for (const [slot, items] of activeBySlot.entries()) {
-        for (const entry of layoutSlotStack(ctx, slot, items, options.width, options.height, logoImages, layoutSafeZone)) {
+        for (const entry of layoutSlotStack(ctx, slot, items, options.width, options.height, assets, layoutSafeZone)) {
           placements.push({ overlay: entry.block.overlay, rect: entry.rect, lines: entry.block.lines });
         }
       }
-      for (const entry of layoutAnchoredOverlays(ctx, anchored, options.width, options.height, logoImages)) {
+      for (const entry of layoutAnchoredOverlays(ctx, anchored, options.width, options.height, assets)) {
+        placements.push({ overlay: entry.block.overlay, rect: entry.rect, lines: entry.block.lines });
+      }
+      for (const entry of layoutSpatialFxOverlays(spatialFx, options.width, options.height, assets, layoutSafeZone, screenContexts)) {
         placements.push({ overlay: entry.block.overlay, rect: entry.rect, lines: entry.block.lines });
       }
       return placements;
@@ -1559,9 +2086,63 @@ export async function measureOverlayRectsAtTime(options: {
   height: number;
   overlays: ResolvedOverlay[];
   timeSec: number;
+  screenContexts?: readonly OverlayScreenContext[];
 }): Promise<MeasuredOverlayPlacement[]> {
   const measurer = await createOverlayMeasurer(options);
-  return measurer.measureAtTime(options.timeSec);
+  return measurer.measureAtTime(options.timeSec, options.screenContexts);
+}
+
+function hashScreenRgbSample(
+  rgb: Uint8Array | undefined,
+  width: number,
+  height: number,
+  extraUvRects: ReadonlyArray<readonly [number, number, number, number]>,
+): string {
+  if (!rgb || rgb.byteLength === 0) return "none";
+  let h = 2166136261 >>> 0;
+  h = Math.imul(h ^ rgb.byteLength, 16777619) >>> 0;
+  const total = rgb.byteLength;
+  const step = Math.max(1, Math.floor(total / 256));
+  for (let i = 0; i < total; i += step) {
+    h = Math.imul(h ^ rgb[i]!, 16777619) >>> 0;
+  }
+  if (width > 0 && height > 0) {
+    for (const [u0, v0, uw, vh] of extraUvRects) {
+      for (let gy = 0; gy < 3; gy++) {
+        for (let gx = 0; gx < 3; gx++) {
+          const sx = Math.min(width - 1, Math.max(0, Math.floor((u0 + ((gx + 0.5) / 3) * uw) * width)));
+          const sy = Math.min(height - 1, Math.max(0, Math.floor((v0 + ((gy + 0.5) / 3) * vh) * height)));
+          const off = (sy * width + sx) * 3;
+          if (off + 2 < total) {
+            h = Math.imul(h ^ rgb[off]!, 16777619) >>> 0;
+            h = Math.imul(h ^ rgb[off + 1]!, 16777619) >>> 0;
+            h = Math.imul(h ^ rgb[off + 2]!, 16777619) >>> 0;
+          }
+        }
+      }
+    }
+  }
+  h = Math.imul(h ^ rgb[total - 1]!, 16777619) >>> 0;
+  return h.toString(36);
+}
+
+function buildScreenContextsKey(
+  spatialFx: ReadonlyArray<{ overlay: ResolvedOverlay; anim: OverlayAnimState }>,
+  screenContexts?: readonly OverlayScreenContext[],
+): string {
+  if (!screenContexts || screenContexts.length === 0 || spatialFx.length === 0) return "";
+  const needsScreen = spatialFx.some((entry) => entry.overlay.kind === "ui_popout" || entry.overlay.screenUv !== undefined);
+  if (!needsScreen) return "";
+  const popoutUvRects = spatialFx
+    .filter((entry) => entry.overlay.kind === "ui_popout" && entry.overlay.uiPopout)
+    .map((entry) => entry.overlay.uiPopout!.sourceUvRect);
+  const parts: string[] = [];
+  for (const sc of screenContexts) {
+    const hKey = sc.homographyPxToUv.map((v) => v.toFixed(5)).join(",");
+    const rgbHash = popoutUvRects.length > 0 ? hashScreenRgbSample(sc.screenRgb, sc.screenWidth, sc.screenHeight, popoutUvRects) : "skip";
+    parts.push(`${sc.deviceId}:${sc.visible ? 1 : 0}:${sc.screenWidth}x${sc.screenHeight}:${hKey}:${rgbHash}`);
+  }
+  return `|sc:${parts.join(";")}`;
 }
 
 function collectActiveOverlaysBySlot(
@@ -1570,18 +2151,25 @@ function collectActiveOverlaysBySlot(
   width: number,
   height: number,
   safeZone: SafeZonePresetId,
+  screenContexts?: readonly OverlayScreenContext[],
 ): {
   activeBySlot: Map<OverlaySlotId, Array<{ overlay: ResolvedOverlay; anim: OverlayAnimState }>>;
   anchored: Array<{ overlay: ResolvedOverlay; anim: OverlayAnimState }>;
+  spatialFx: Array<{ overlay: ResolvedOverlay; anim: OverlayAnimState }>;
   frameKey: string;
 } {
   const activeBySlot = new Map<OverlaySlotId, Array<{ overlay: ResolvedOverlay; anim: OverlayAnimState }>>();
   const anchored: Array<{ overlay: ResolvedOverlay; anim: OverlayAnimState }> = [];
+  const spatialFx: Array<{ overlay: ResolvedOverlay; anim: OverlayAnimState }> = [];
   const keyParts: string[] = [safeZone];
   for (const item of overlays) {
     const anim = computeOverlayAnimState(item, timeSec, width, height);
     if (!anim.visible) continue;
     keyParts.push(`${item.id}:${anim.stateKey}`);
+    if (isSpatialFxOverlayKind(item.kind)) {
+      spatialFx.push({ overlay: item, anim });
+      continue;
+    }
     if (item.anchor) {
       anchored.push({ overlay: item, anim });
       continue;
@@ -1590,7 +2178,8 @@ function collectActiveOverlaysBySlot(
     bucket.push({ overlay: item, anim });
     activeBySlot.set(item.slot, bucket);
   }
-  return { activeBySlot, anchored, frameKey: keyParts.join("|") };
+  const scKey = buildScreenContextsKey(spatialFx, screenContexts);
+  return { activeBySlot, anchored, spatialFx, frameKey: `${keyParts.join("|")}${scKey}` };
 }
 
 function scrimCoversAnyRect(scrim: EdgeScrimConfig, placedRects: PixelRect[], height: number): boolean {
@@ -1629,28 +2218,37 @@ function drawEdgeScrims(
 
 function paintOverlayFrame(params: {
   ctx: CanvasContext2DLike;
+  mod: CanvasModuleLike;
   width: number;
   height: number;
   activeBySlot: Map<OverlaySlotId, Array<{ overlay: ResolvedOverlay; anim: OverlayAnimState }>>;
   anchored: Array<{ overlay: ResolvedOverlay; anim: OverlayAnimState }>;
+  spatialFx: Array<{ overlay: ResolvedOverlay; anim: OverlayAnimState }>;
   edgeScrims: EdgeScrimConfig[];
   hasAnyOverlays: boolean;
   safeZone: SafeZonePresetId;
   layoutSafeZone: SafeZonePresetId;
-  logoImages: Map<string, CanvasImageLike>;
+  assets: LoadedOverlayAssets;
+  screenContexts?: readonly OverlayScreenContext[];
 }): Buffer {
   params.ctx.clearRect(0, 0, params.width, params.height);
   const placedBlocks: Array<{ block: MeasuredOverlayBlock; rect: PixelRect }> = [];
   for (const [slot, items] of params.activeBySlot.entries()) {
-    placedBlocks.push(...layoutSlotStack(params.ctx, slot, items, params.width, params.height, params.logoImages, params.layoutSafeZone));
+    placedBlocks.push(...layoutSlotStack(params.ctx, slot, items, params.width, params.height, params.assets, params.layoutSafeZone));
   }
-  placedBlocks.push(...layoutAnchoredOverlays(params.ctx, params.anchored, params.width, params.height, params.logoImages));
+  placedBlocks.push(...layoutAnchoredOverlays(params.ctx, params.anchored, params.width, params.height, params.assets));
+  placedBlocks.push(...layoutSpatialFxOverlays(params.spatialFx, params.width, params.height, params.assets, params.layoutSafeZone, params.screenContexts));
   const sortedBlocks = placedBlocks
     .map((entry, idx) => ({ entry, idx }))
     .sort((a, b) => (a.entry.block.overlay.zIndex !== b.entry.block.overlay.zIndex ? a.entry.block.overlay.zIndex - b.entry.block.overlay.zIndex : a.idx - b.idx))
     .map((x) => x.entry);
-  drawEdgeScrims(params.ctx, params.edgeScrims, sortedBlocks.map((entry) => entry.rect), params.hasAnyOverlays, params.width, params.height);
-  for (const entry of sortedBlocks) drawMeasuredBlock(params.ctx, entry.block, entry.rect, params.width, params.height);
+  const scrimCheckRects = sortedBlocks
+    .filter((entry) => !isSpatialFxOverlayKind(entry.block.overlay.kind))
+    .map((entry) => entry.rect);
+  drawEdgeScrims(params.ctx, params.edgeScrims, scrimCheckRects, params.hasAnyOverlays, params.width, params.height);
+  for (const entry of sortedBlocks) {
+    drawMeasuredBlock(params.ctx, entry.block, entry.rect, params.width, params.height, params.assets, params.mod);
+  }
   drawSafeZoneGuides(params.ctx, params.safeZone, params.width, params.height);
   const imageData = params.ctx.getImageData(0, 0, params.width, params.height).data;
   return Buffer.from(imageData.buffer, imageData.byteOffset, imageData.byteLength);
@@ -1671,18 +2269,25 @@ export async function createOverlaySession(options: {
     return { width: options.width, height: options.height, renderFrameRgba: () => null };
   }
   const mod = await requireCanvasModule();
-  const logoImages = await loadOverlayImages(mod, options.overlays, true);
+  const assets = await loadOverlayImages(mod, options.overlays, true);
   const ctx = mod.createCanvas(options.width, options.height).getContext("2d");
   let lastKey = "";
   let cachedBuffer: Buffer | null = null;
   return {
     width: options.width, height: options.height,
-    renderFrameRgba(timeSec: number): Uint8Array | null {
-      const { activeBySlot, anchored, frameKey } = collectActiveOverlaysBySlot(options.overlays, timeSec, options.width, options.height, safeZone);
-      if (activeBySlot.size === 0 && anchored.length === 0 && edgeScrims.length === 0 && safeZone === "none") return null;
+    renderFrameRgba(timeSec: number, screenContexts?: readonly OverlayScreenContext[]): Uint8Array | null {
+      const { activeBySlot, anchored, spatialFx, frameKey } = collectActiveOverlaysBySlot(
+        options.overlays, timeSec, options.width, options.height, safeZone, screenContexts,
+      );
+      if (activeBySlot.size === 0 && anchored.length === 0 && spatialFx.length === 0 && edgeScrims.length === 0 && safeZone === "none") return null;
       if (cachedBuffer && frameKey === lastKey) return cachedBuffer;
       lastKey = frameKey;
-      cachedBuffer = paintOverlayFrame({ ctx, width: options.width, height: options.height, activeBySlot, anchored, edgeScrims, hasAnyOverlays: options.overlays.length > 0, safeZone, layoutSafeZone, logoImages });
+      cachedBuffer = paintOverlayFrame({
+        ctx, mod, width: options.width, height: options.height,
+        activeBySlot, anchored, spatialFx, edgeScrims,
+        hasAnyOverlays: options.overlays.length > 0, safeZone, layoutSafeZone, assets,
+        ...(screenContexts ? { screenContexts } : {}),
+      });
       return cachedBuffer;
     },
   };
