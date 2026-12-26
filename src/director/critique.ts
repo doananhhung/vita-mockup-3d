@@ -839,7 +839,7 @@ async function checkTextOnApp(params: {
         measuredValue: `${Math.round(here * 100)}% of the pixels behind it are text or drawing`, threshold: `< ${DETAIL_SHARE * 100}%, or no free place`,
         message: `"${overlay.id}" lies on what the app shows in shot "${shot.id}", although the frame has a free place.`,
         fix: { offsetYPx: Math.round(overlay.offsetYPx + move / offsetScale) },
-        suggestedFix: `Set offsetYPx to ${Math.round(overlay.offsetYPx + move / offsetScale)} (${Math.abs(move)} px ${move < 0 ? "higher" : "lower"}).`,
+        suggestedFix: `Set offsetYPx to ${Math.round(overlay.offsetYPx + move / offsetScale)} (${Math.abs(move)} px ${move < 0 ? "higher" : "lower"}).${shot.action ? " The camera of a close-up makes room for its text, so it moves as well: check again, once. If the text still covers the app, use other words that need less room, or leave them out where the app says it itself." : ""}`,
       });
     }
   }
