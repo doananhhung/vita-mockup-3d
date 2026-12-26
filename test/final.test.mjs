@@ -127,11 +127,17 @@ test("Ctrl+C on the command line leaves nothing behind", { skip: process.platfor
 test("a full disk is reported and leaves no output and no half-written file", { skip: !process.env.VITA_SMALL_DISK && "needs a small disk in VITA_SMALL_DISK" }, async () => {
   const disk = process.env.VITA_SMALL_DISK;
   const big = { ...listed, resolution: { width: 1080, height: 1920 } };
-  for (const [name, options] of [["cache", { outputPath: file("full.mp4"), cacheDir: path.join(disk, "cache") }], ["output", { outputPath: path.join(disk, "full.mp4"), cacheDir: file("cache-full") }]]) {
-    // For the output, only a few hundred bytes are left.
-    if (name === "output") writeFileSync(path.join(disk, "filler"), Buffer.alloc(statfsSync(disk).bavail * statfsSync(disk).bsize - 4096));
-    await assert.rejects(renderVideo({ scene: big, ...options }), /ENOSPC|[Nn]o space left/, name);
-    assert.deepEqual([existsSync(options.outputPath), temporary(disk), children()], [false, [], []], name);
-    for (const entry of readdirSync(disk)) rmSync(path.join(disk, entry), { recursive: true });
+  // Next to nothing is left.
+  writeFileSync(path.join(disk, "filler"), Buffer.alloc(statfsSync(disk).bavail * statfsSync(disk).bsize - 4096));
+  const outputPath = path.join(disk, "full.mp4");
+  await assert.rejects(renderVideo({ scene: big, outputPath, cacheDir: file("cache-full") }), /ENOSPC|[Nn]o space left/);
+  assert.deepEqual([existsSync(outputPath), temporary(disk), children()], [false, [], []]);
+  // A cache only saves time, so without room for it the video is made all the same, also from what little was kept.
+  const [good, first, second] = [file("room.mp4"), file("no-room-1.mp4"), file("no-room-2.mp4")];
+  await renderVideo({ scene: big, outputPath: good, cacheDir: file("cache-room") });
+  for (const made of [first, second]) {
+    await renderVideo({ scene: big, outputPath: made, cacheDir: path.join(disk, "cache") });
+    assert.deepEqual(readFileSync(made), readFileSync(good));
   }
+  for (const entry of readdirSync(disk)) rmSync(path.join(disk, entry), { recursive: true });
 });
