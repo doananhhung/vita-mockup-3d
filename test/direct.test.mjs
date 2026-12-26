@@ -57,6 +57,12 @@ test("the creator decides: a chosen take, a shot left out, a length", async () =
   assert.match(short.notes.join(), /"overview"/);
 });
 
+test("a small result is filmed close, a large one as a whole", async () => {
+  const choice = async (rect) => (await quick({ recording: { path: clip, moments: [TYPE, { ...DONE, rect }] } })).decisions.find(({ shotId }) => shotId === "result-done").choice;
+  assert.match(await choice([20, 60, 230, 110]), /^close-up/);
+  assert.doesNotMatch(await choice([20, 60, 230, 260]), /^close-up/);
+});
+
 test("what only a person can know is asked for and not made up", async () => {
   const { ok, missing, scene } = await quick({ recording: { path: clip, moments: [TYPE] }, copy: { moments: {} } });
   assert.equal(ok, false);

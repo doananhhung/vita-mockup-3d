@@ -122,7 +122,7 @@ const LONGEST_ACTION_SEC: Record<AdBrief["pace"], number> = { lively: 3, calm: 4
 const ARRIVE_SEC = 0.8;
 /** From this share of the screen on, a close-up would show no more than the whole phone. */
 const LARGE_AREA = 0.45;
-const SMALL_AREA = 0.12;
+const SMALL_AREA = 0.2;
 /** Actions this close together, at nearly the same place, are one. */
 const SAME_ACTION_GAP_SEC = 0.6;
 /** Words per second that are comfortable to read while something moves; the critique warns above 4. */
