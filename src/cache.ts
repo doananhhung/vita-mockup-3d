@@ -108,6 +108,7 @@ export function computeShotStep1CacheKey(params: {
   runtime: Pick<RuntimeConfig, "msaaSamples" | "tileSize">;
   deviceHeightMeters?: number;
 }): string {
+  if (params.shot.kind === "footage") return "footage-shot";
   if (params.shot.kind === "graphic" || params.shot.devices.length === 0) return "graphic-shot";
   return computeDeviceStep1CacheKey({
     modelBytesHash: params.modelBytesHash,
@@ -131,15 +132,18 @@ export interface ComputeStep2CacheKeyParams {
   timeline: NormalizedTimeline;
   screenClipHashes: Array<{ shotIndex: number; deviceLayerId?: string; path: string; size: number; mtimeMs: number; segment?: ScreenSegmentConfig }>;
   bgImageHashes: Array<{ shotIndex: number; path: string; size: number; mtimeMs: number }>;
+  footageHashes?: Array<{ shotIndex: number; path: string; size: number; mtimeMs: number }>;
   runtime: Pick<RuntimeConfig, "anisoMaxTaps" | "glassReflectionIntensity" | "step2CacheCrf" | "videoPreset">;
 }
 
 /**
  * Computes a SHA-256 cache key for the lightweight Step 2 intermediate MP4.
+ * Includes Pass 2 screen FX (`screenDimKeyframes`, `screenBlurKeyframes`, `screenRedactRects`)
+ * and `footage` shot metadata/fingerprints while keeping Step 1 keys completely invariant.
  */
 export function computeStep2CacheKey(params: ComputeStep2CacheKeyParams): string {
   const payload = {
-    v: 2,
+    v: 3,
     step1Keys: params.step1Keys,
     resolution: params.timeline.resolution,
     fps: params.timeline.fps,
@@ -150,10 +154,14 @@ export function computeStep2CacheKey(params: ComputeStep2CacheKeyParams): string
       frameCount: shot.frameCount,
       background: shot.background,
       backgroundOrbs: shot.backgroundOrbs,
+      footage: shot.footage ?? null,
       deviceBlurPx: shot.deviceBlurPx,
       deviceBlurStartSec: shot.deviceBlurStartSec,
       blurKeyframes: shot.blurKeyframes,
       opacityKeyframes: shot.opacityKeyframes,
+      screenDimKeyframes: shot.screenDimKeyframes,
+      screenBlurKeyframes: shot.screenBlurKeyframes,
+      screenRedactRects: shot.screenRedactRects,
       glassReflectionIntensity: shot.glassReflectionIntensity ?? params.runtime.glassReflectionIntensity,
       devices: shot.devices.map((dev) => ({
         id: dev.id,
@@ -161,11 +169,15 @@ export function computeStep2CacheKey(params: ComputeStep2CacheKeyParams): string
         zIndex: dev.zIndex,
         blurKeyframes: dev.blurKeyframes,
         opacityKeyframes: dev.opacityKeyframes,
+        screenDimKeyframes: dev.screenDimKeyframes,
+        screenBlurKeyframes: dev.screenBlurKeyframes,
+        screenRedactRects: dev.screenRedactRects,
         glassReflectionIntensity: dev.glassReflectionIntensity ?? shot.glassReflectionIntensity ?? params.runtime.glassReflectionIntensity,
       })),
     })),
     screenClipHashes: params.screenClipHashes,
     bgImageHashes: params.bgImageHashes,
+    footageHashes: params.footageHashes ?? [],
     anisoMaxTaps: params.runtime.anisoMaxTaps,
     step2CacheCrf: params.runtime.step2CacheCrf,
     videoPreset: params.runtime.videoPreset,

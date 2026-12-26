@@ -3,6 +3,7 @@ import { stat } from "node:fs/promises";
 import { promisify } from "node:util";
 import { z } from "zod";
 import type { AudioConfigV2, NormalizedTimeline, SfxTrackConfig } from "./schema.js";
+import { resolveSfxPresetPath } from "./sfx-presets.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -29,12 +30,39 @@ export interface AudioStreamInfo {
   durationSec: number;
 }
 
+export type AudioTrackKind = "clipAudio" | "bgm" | "voiceover" | "sfx" | "footage";
+
+export interface FootageAudioSource {
+  path: string;
+  sourceStartSec: number;
+  timelineStartSec: number;
+  durationSec: number;
+  playbackRate?: number;
+  volumeDb?: number;
+  fadeInSec?: number;
+  fadeOutSec?: number;
+}
+
 export interface AudioFilterGraphResult {
   inputArgs: string[];
   filterParts: string[];
   mapAudioLabel: string | null;
-  activeTracks: Array<"clipAudio" | "bgm" | "voiceover" | "sfx">;
+  activeTracks: AudioTrackKind[];
   duckingApplied: boolean;
+}
+
+/**
+ * Resolves an SFX track's audio file path, preferring explicit `sfx.path` and falling back
+ * to the bundled WAV for `sfx.preset`.
+ */
+export function resolveSfxPath(sfx: Pick<SfxTrackConfig, "path" | "preset">): string {
+  if (sfx.path !== undefined && sfx.path.trim() !== "") {
+    return sfx.path;
+  }
+  if (sfx.preset !== undefined) {
+    return resolveSfxPresetPath(sfx.preset);
+  }
+  throw new Error("SFX track requires either a non-empty path or a valid preset");
 }
 
 /**
@@ -85,7 +113,7 @@ export async function validateSceneAudioInputs(timeline: NormalizedTimeline): Pr
   if (!audio) return;
   if (audio.bgm) await inspectAudioStream(audio.bgm.path);
   if (audio.voiceover) await inspectAudioStream(audio.voiceover.path);
-  for (const sfx of audio.sfx ?? []) await inspectAudioStream(sfx.path);
+  for (const sfx of audio.sfx ?? []) await inspectAudioStream(resolveSfxPath(sfx));
 }
 
 function buildFadeFilters(durationSec: number, fadeInSec: number, fadeOutSec: number): string[] {
@@ -194,7 +222,7 @@ function appendSfxTrack(
   sfx: SfxTrackConfig,
   outputDurationSec: number,
 ): string {
-  inputArgs.push("-i", sfx.path);
+  inputArgs.push("-i", resolveSfxPath(sfx));
   const availDur = Math.max(0.05, outputDurationSec - sfx.startSec);
   const chain = [
     "aformat=sample_rates=48000:channel_layouts=stereo",
@@ -207,6 +235,88 @@ function appendSfxTrack(
   }
   chain.push(`apad=whole_dur=${outputDurationSec.toFixed(6)}`, `atrim=0:${outputDurationSec.toFixed(6)}`, "asetpts=PTS-STARTPTS");
   const label = `[a_sfx_${sfxIndex}]`;
+  filterParts.push(`[${inputIndex}:a:0]${chain.join(",")}${label}`);
+  return label;
+}
+
+function buildAtempoFilters(playbackRate: number): string[] {
+  if (!Number.isFinite(playbackRate) || playbackRate <= 0) {
+    throw new Error(`Invalid footage playbackRate: ${String(playbackRate)}`);
+  }
+  let remaining = Math.min(4.0, Math.max(0.25, playbackRate));
+  if (Math.abs(remaining - 1.0) <= 1e-4) return [];
+  const filters: string[] = [];
+  while (remaining < 0.5 - 1e-6) {
+    filters.push("atempo=0.500000");
+    remaining /= 0.5;
+  }
+  while (remaining > 2.0 + 1e-6) {
+    filters.push("atempo=2.000000");
+    remaining /= 2.0;
+  }
+  if (Math.abs(remaining - 1.0) > 1e-4) {
+    filters.push(`atempo=${remaining.toFixed(6)}`);
+  }
+  return filters;
+}
+
+function appendFootageAudioTrack(
+  inputArgs: string[],
+  filterParts: string[],
+  inputIndex: number,
+  footageIndex: number,
+  src: FootageAudioSource,
+  outputDurationSec: number,
+): string | null {
+  if (!src.path || src.path.trim() === "") {
+    throw new Error(`Footage audio source #${footageIndex} requires a non-empty path`);
+  }
+  if (!Number.isFinite(src.sourceStartSec) || src.sourceStartSec < 0) {
+    throw new Error(`Invalid footage sourceStartSec: ${String(src.sourceStartSec)}`);
+  }
+  if (!Number.isFinite(src.timelineStartSec) || src.timelineStartSec < 0) {
+    throw new Error(`Invalid footage timelineStartSec: ${String(src.timelineStartSec)}`);
+  }
+  if (!Number.isFinite(src.durationSec) || src.durationSec <= 0) {
+    throw new Error(`Invalid footage durationSec: ${String(src.durationSec)}`);
+  }
+  const effectiveClipDur = Math.min(src.durationSec, Math.max(0, outputDurationSec - src.timelineStartSec));
+  if (effectiveClipDur <= 1e-4) {
+    return null;
+  }
+  const rawRate = src.playbackRate ?? 1.0;
+  const atempoFilters = buildAtempoFilters(rawRate);
+  const clampedRate = Math.min(4.0, Math.max(0.25, rawRate));
+  const sourceDurSec = effectiveClipDur * clampedRate;
+  const volumeDb = src.volumeDb ?? 0;
+  const fadeInSec = src.fadeInSec ?? 0;
+  const fadeOutSec = src.fadeOutSec ?? 0;
+  if (!Number.isFinite(volumeDb) || !Number.isFinite(fadeInSec) || fadeInSec < 0 || !Number.isFinite(fadeOutSec) || fadeOutSec < 0) {
+    throw new Error(`Invalid footage audio volume/fade settings on "${src.path}"`);
+  }
+
+  if (src.sourceStartSec > 1e-4) {
+    inputArgs.push("-ss", src.sourceStartSec.toFixed(6));
+  }
+  inputArgs.push("-i", src.path);
+
+  const chain: string[] = [
+    "aformat=sample_rates=48000:channel_layouts=stereo",
+    "asetpts=N/SR/TB",
+    `atrim=0:${sourceDurSec.toFixed(6)}`,
+    "asetpts=N/SR/TB",
+    ...atempoFilters,
+  ];
+  if (atempoFilters.length > 0) {
+    chain.push("asetpts=N/SR/TB", `atrim=0:${effectiveClipDur.toFixed(6)}`, "asetpts=N/SR/TB");
+  }
+  chain.push(`volume=${volumeDb.toFixed(2)}dB`, ...buildFadeFilters(effectiveClipDur, fadeInSec, fadeOutSec));
+  if (src.timelineStartSec > 1e-4) {
+    const delayMs = Math.round(src.timelineStartSec * 1000);
+    chain.push(`adelay=${delayMs}|${delayMs}`, "asetpts=N/SR/TB");
+  }
+  chain.push(`apad=whole_dur=${outputDurationSec.toFixed(6)}`, `atrim=0:${outputDurationSec.toFixed(6)}`, "asetpts=N/SR/TB");
+  const label = `[a_footage_${footageIndex}]`;
   filterParts.push(`[${inputIndex}:a:0]${chain.join(",")}${label}`);
   return label;
 }
@@ -232,7 +342,7 @@ function appendAllSfxTracks(
   sfxList: SfxTrackConfig[],
   outputDurationSec: number,
   mixInputs: string[],
-  activeTracks: Array<"clipAudio" | "bgm" | "voiceover" | "sfx">,
+  activeTracks: AudioTrackKind[],
 ): number {
   let nextIdx = startIndex;
   for (let i = 0; i < sfxList.length; i++) {
@@ -242,19 +352,44 @@ function appendAllSfxTracks(
   return nextIdx;
 }
 
+function appendAllFootageAudioTracks(
+  inputArgs: string[],
+  filterParts: string[],
+  startIndex: number,
+  footageList: readonly FootageAudioSource[],
+  outputDurationSec: number,
+  mixInputs: string[],
+  activeTracks: AudioTrackKind[],
+): number {
+  let nextIdx = startIndex;
+  let added = 0;
+  for (let i = 0; i < footageList.length; i++) {
+    const label = appendFootageAudioTrack(inputArgs, filterParts, nextIdx, i, footageList[i]!, outputDurationSec);
+    if (label !== null) {
+      nextIdx += 1;
+      mixInputs.push(label);
+      added += 1;
+    }
+  }
+  if (added > 0 && !activeTracks.includes("footage")) activeTracks.push("footage");
+  return nextIdx;
+}
+
 /**
- * Pure FFmpeg audio `filter_complex` builder supporting clipAudio, bgm, voiceover, and timestamped sfx[],
- * stereo 48 kHz normalization, `sidechaincompress` ducking, `amix` (`normalize=0`), `alimiter`, and optional `loudnorm`.
+ * Pure FFmpeg audio `filter_complex` builder supporting clipAudio, bgm, voiceover, timestamped sfx[]
+ * (path or bundled preset), and footage shot audio tracks (`atrim`, chained `atempo`, `afade`, `adelay`),
+ * with stereo 48 kHz normalization, `sidechaincompress` ducking, `amix` (`normalize=0`), `alimiter`, and optional `loudnorm`.
  */
 export function buildAudioFilterGraph(params: {
   outputDurationSec: number;
   clipAudioSource?: { path: string; startSec: number };
   audioConfig?: AudioConfigV2;
+  footageAudioSources?: FootageAudioSource[];
   baseInputIndex: number;
 }): AudioFilterGraphResult {
   const inputArgs: string[] = [];
   const filterParts: string[] = [];
-  const activeTracks: Array<"clipAudio" | "bgm" | "voiceover" | "sfx"> = [];
+  const activeTracks: AudioTrackKind[] = [];
   const mixInputs: string[] = [];
   let nextIdx = params.baseInputIndex;
   const clipCfg = params.audioConfig?.clipAudio ?? { enabled: true, volumeDb: 0, fadeInSec: 0, fadeOutSec: 0 };
@@ -277,7 +412,8 @@ export function buildAudioFilterGraph(params: {
   } else if (bgmLabel) {
     mixInputs.push(bgmLabel);
   }
-  appendAllSfxTracks(inputArgs, filterParts, nextIdx, params.audioConfig?.sfx ?? [], params.outputDurationSec, mixInputs, activeTracks);
+  nextIdx = appendAllSfxTracks(inputArgs, filterParts, nextIdx, params.audioConfig?.sfx ?? [], params.outputDurationSec, mixInputs, activeTracks);
+  appendAllFootageAudioTracks(inputArgs, filterParts, nextIdx, params.footageAudioSources ?? [], params.outputDurationSec, mixInputs, activeTracks);
   if (mixInputs.length === 0) {
     return { inputArgs: [], filterParts: [], mapAudioLabel: null, activeTracks: [], duckingApplied: false };
   }

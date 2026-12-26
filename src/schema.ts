@@ -7,7 +7,12 @@ import {
   type ShotMotionPresetId,
   type SphericalLightSpec,
   type TypographyPresetId,
+  type TypographyRoleDefaults,
 } from "./presets.js";
+import type { MotionAssetKind } from "./micro-fx.js";
+import type { UiPopoutMode } from "./popout.js";
+import { SFX_PRESET_IDS } from "./sfx-presets.js";
+import { CUSTOM_TRANSITION_TYPES } from "./transitions.js";
 
 export const rgbTupleSchema = z.tuple([
   z.number().int().min(0).max(255),
@@ -47,6 +52,24 @@ export const blurKeyframeSchema = scalarKeyframeSchema.extend({
 export const opacityKeyframeSchema = scalarKeyframeSchema.extend({
   value: z.number().min(0).max(1),
 });
+
+export const screenDimKeyframeSchema = scalarKeyframeSchema.extend({
+  value: z.number().min(0).max(1),
+});
+
+export const screenRedactRectSchema = z
+  .object({
+    u: z.number().min(0).max(1),
+    v: z.number().min(0).max(1),
+    w: z.number().positive().max(1),
+    h: z.number().positive().max(1),
+    radiusUv: z.number().min(0).max(0.5).default(0),
+    rgb: rgbTupleSchema.default([224, 230, 238]),
+  })
+  .refine((r) => r.u + r.w <= 1.0001 && r.v + r.h <= 1.0001, {
+    message: "screenRedactRect [u, v, w, h] must fit inside [0, 1] x [0, 1]",
+  });
+export type ScreenRedactRectConfig = z.infer<typeof screenRedactRectSchema>;
 
 export const ambientOrbSchema = z.object({
   colorRgb: rgbTupleSchema,
@@ -106,8 +129,35 @@ export const edgeScrimSchema = z.object({
 });
 export type EdgeScrimConfig = z.infer<typeof edgeScrimSchema>;
 
-export const shotKindSchema = z.enum(["device", "graphic"]);
+export const shotKindSchema = z.enum(["device", "graphic", "footage"]);
 export type ShotKind = z.infer<typeof shotKindSchema>;
+
+export const footageSchema = z
+  .object({
+    path: z.string().min(1),
+    startSec: z.number().min(0).default(0),
+    endSec: z.number().positive().optional(),
+    playbackRate: z.number().min(0.25).max(4.0).default(1.0),
+    fit: z.enum(["cover", "contain"]).default("cover"),
+    keepAudio: z.boolean().default(true),
+    holdEndFrame: z.boolean().default(true),
+    dim: z.number().min(0).max(1).default(0),
+    vignette: z.number().min(0).max(1).default(0),
+  })
+  .refine((cfg) => cfg.endSec === undefined || cfg.endSec > cfg.startSec, {
+    message: "footage.endSec must be strictly greater than startSec",
+  });
+export interface FootageConfig {
+  path: string;
+  startSec: number;
+  endSec?: number;
+  playbackRate: number;
+  fit: "cover" | "contain";
+  keepAudio: boolean;
+  holdEndFrame: boolean;
+  dim: number;
+  vignette: number;
+}
 
 export const overlayKindSchema = z.enum([
   "eyebrow",
@@ -119,6 +169,10 @@ export const overlayKindSchema = z.enum([
   "counter",
   "callout",
   "donut_chart",
+  "ui_popout",
+  "tap_ripple",
+  "shockwave_ring",
+  "motion_asset",
 ]);
 export type OverlayKind = z.infer<typeof overlayKindSchema>;
 
@@ -135,6 +189,8 @@ export const overlayAnimationSchema = z.enum([
   "word_stagger",
   "spring_pop",
   "char_blur_in",
+  "line_stagger",
+  "scale_implode",
 ]);
 export type OverlayAnimationId = z.infer<typeof overlayAnimationSchema>;
 
@@ -146,13 +202,32 @@ export const shotTransitionTypeSchema = z.enum([
   "smooth_left",
   "smooth_right",
   "zoom_in",
+  ...CUSTOM_TRANSITION_TYPES,
 ]);
 export type ShotTransitionType = z.infer<typeof shotTransitionTypeSchema>;
+
+export const transitionShapeSchema = z.enum(["shield", "circle", "squircle", "pill"]);
+export type TransitionShape = z.infer<typeof transitionShapeSchema>;
+
+export const transitionDirectionSchema = z.enum(["left", "right", "up", "down"]);
+export type TransitionDirection = z.infer<typeof transitionDirectionSchema>;
+
+export const transitionIconStyleSchema = z.enum(["none", "check", "sparkle_check"]);
+export type TransitionIconStyle = z.infer<typeof transitionIconStyleSchema>;
 
 export const shotTransitionSchema = z.object({
   type: shotTransitionTypeSchema.default("cut"),
   durationSec: z.number().min(0).max(2).optional(),
+  shape: transitionShapeSchema.optional(),
+  svgPath: z.string().trim().min(1).max(4096).optional(),
+  colorRgb: rgbTupleSchema.optional(),
+  accentRgb: rgbTupleSchema.optional(),
+  centerX: z.number().min(0).max(1).optional(),
+  centerY: z.number().min(0).max(1).optional(),
+  direction: transitionDirectionSchema.optional(),
+  iconStyle: transitionIconStyleSchema.optional(),
 });
+export type ShotTransitionConfig = z.infer<typeof shotTransitionSchema>;
 
 export const counterConfigSchema = z.object({
   from: z.number().finite(),
@@ -228,14 +303,160 @@ export const overlayAnchorSchema = z.object({
 });
 export type OverlayAnchorConfig = z.infer<typeof overlayAnchorSchema>;
 
-export const sfxTrackSchema = z.object({
-  path: z.string().min(1),
-  startSec: z.number().min(0).max(60),
-  volumeDb: z.number().min(-60).max(12).default(-6),
-  fadeInSec: z.number().min(0).max(2).default(0.01),
-  fadeOutSec: z.number().min(0).max(2).default(0.04),
-});
+export const sfxPresetIdSchema = z.enum(SFX_PRESET_IDS);
+
+export const sfxTrackSchema = z
+  .object({
+    path: z.string().min(1).optional(),
+    preset: sfxPresetIdSchema.optional(),
+    startSec: z.number().min(0).max(60),
+    volumeDb: z.number().min(-60).max(12).default(-6),
+    fadeInSec: z.number().min(0).max(2).default(0.01),
+    fadeOutSec: z.number().min(0).max(2).default(0.04),
+  })
+  .refine((track) => track.path !== undefined || track.preset !== undefined, {
+    message: "SFX track requires either path or preset",
+  });
 export type SfxTrackConfig = z.infer<typeof sfxTrackSchema>;
+
+export const uiPopoutModeSchema = z.enum(["perspective_match", "flatten_overflow"]);
+
+const uvRectSchema = z
+  .tuple([
+    z.number().min(0).max(1),
+    z.number().min(0).max(1),
+    z.number().positive().max(1),
+    z.number().positive().max(1),
+  ])
+  .refine(([u, v, w, h]) => u + w <= 1.0001 && v + h <= 1.0001, {
+    message: "sourceUvRect [u, v, w, h] must fit inside [0, 1] x [0, 1]",
+  });
+
+export const uiPopoutConfigSchema = z.object({
+  sourceUvRect: uvRectSchema,
+  mode: uiPopoutModeSchema.default("perspective_match"),
+  popScale: z.number().positive().max(4).default(1.16),
+  liftXPx: z.number().finite().default(0),
+  liftYPx: z.number().finite().default(0),
+  widthRatio: z.number().min(0.05).max(1.2).optional(),
+  radiusPx: z.number().min(0).max(128).default(16),
+  borderRgb: rgbTupleSchema.optional(),
+  borderWidthPx: z.number().min(0).max(32).default(2),
+  borderOpacity: z.number().min(0).max(1).default(0.9),
+  glowRgb: rgbTupleSchema.optional(),
+  glowOpacity: z.number().min(0).max(1).default(0.35),
+  glowBlurPx: z.number().min(0).max(240).default(28),
+  elevationShadow: z.boolean().default(false),
+  opacity: z.number().min(0).max(1).optional(),
+  anchorPx: z.tuple([z.number().finite(), z.number().finite()]).optional(),
+});
+export interface UiPopoutOverlayConfig {
+  sourceUvRect: [number, number, number, number];
+  mode: UiPopoutMode;
+  popScale: number;
+  liftXPx: number;
+  liftYPx: number;
+  widthRatio?: number;
+  radiusPx: number;
+  borderRgb?: [number, number, number];
+  borderWidthPx: number;
+  borderOpacity: number;
+  glowRgb?: [number, number, number];
+  glowOpacity: number;
+  glowBlurPx: number;
+  elevationShadow: boolean;
+  opacity?: number;
+  anchorPx?: [number, number];
+}
+
+export const tapRippleConfigSchema = z.object({
+  radiusPx: z.number().positive().max(600).default(64),
+  colorRgb: rgbTupleSchema.optional(),
+  ringCount: z.number().int().min(1).max(8).default(2),
+  lineWidthPx: z.number().positive().max(32).optional(),
+  opacity: z.number().min(0).max(1).default(0.9),
+});
+export interface TapRippleConfig {
+  radiusPx: number;
+  colorRgb?: [number, number, number];
+  ringCount: number;
+  lineWidthPx?: number;
+  opacity: number;
+}
+
+export const shockwaveConfigSchema = z.object({
+  startRadiusPx: z.number().min(0).max(600).default(16),
+  endRadiusPx: z.number().positive().max(1600).default(180),
+  colorRgb: rgbTupleSchema.optional(),
+  ringCount: z.number().int().min(1).max(8).default(2),
+  lineWidthPx: z.number().positive().max(48).default(4),
+  glowBlurPx: z.number().min(0).max(160).default(16),
+  opacity: z.number().min(0).max(1).default(0.95),
+});
+export interface ShockwaveConfig {
+  startRadiusPx: number;
+  endRadiusPx: number;
+  colorRgb?: [number, number, number];
+  ringCount: number;
+  lineWidthPx: number;
+  glowBlurPx: number;
+  opacity: number;
+}
+
+export const motionAssetKindSchema = z.enum(["padlock", "shield_check", "external"]);
+
+export const motionAssetConfigSchema = z.object({
+  kind: motionAssetKindSchema,
+  sizePx: z.number().positive().max(1200).optional(),
+  scale: z.number().positive().max(4).default(1),
+  rotationDeg: z.number().min(-180).max(180).default(0),
+  opacity: z.number().min(0).max(1).default(1),
+  colorRgb: rgbTupleSchema.optional(),
+  accentRgb: rgbTupleSchema.optional(),
+  glowRgb: rgbTupleSchema.optional(),
+  glowOpacity: z.number().min(0).max(1).optional(),
+  glowBlurPx: z.number().min(0).max(240).optional(),
+  bodyColorRgb: rgbTupleSchema.optional(),
+  shackleColorRgb: rgbTupleSchema.optional(),
+  bodyOpacity: z.number().min(0).max(1).optional(),
+  triggerProgress: z.number().min(0).max(1).optional(),
+  openAngleDeg: z.number().min(0).max(90).optional(),
+  openLiftRatio: z.number().min(0).max(1).optional(),
+  iconGlyph: z.string().max(16).optional(),
+  emitShockwave: z.boolean().optional(),
+  shockwaveColorRgb: rgbTupleSchema.optional(),
+  shockwaveRadiusPx: z.number().positive().max(1200).optional(),
+  checkRgb: rgbTupleSchema.optional(),
+  sparkle: z.boolean().optional(),
+  imagePath: z.string().min(1).optional(),
+  framePaths: z.array(z.string().min(1)).min(1).max(240).optional(),
+});
+export interface MotionAssetConfig {
+  kind: MotionAssetKind;
+  sizePx?: number;
+  scale: number;
+  rotationDeg: number;
+  opacity: number;
+  colorRgb?: [number, number, number];
+  accentRgb?: [number, number, number];
+  glowRgb?: [number, number, number];
+  glowOpacity?: number;
+  glowBlurPx?: number;
+  bodyColorRgb?: [number, number, number];
+  shackleColorRgb?: [number, number, number];
+  bodyOpacity?: number;
+  triggerProgress?: number;
+  openAngleDeg?: number;
+  openLiftRatio?: number;
+  iconGlyph?: string;
+  emitShockwave?: boolean;
+  shockwaveColorRgb?: [number, number, number];
+  shockwaveRadiusPx?: number;
+  checkRgb?: [number, number, number];
+  sparkle?: boolean;
+  imagePath?: string;
+  framePaths?: string[];
+}
 
 export const overlayBackdropSchema = z.object({
   colorRgb: rgbTupleSchema.default([10, 14, 24]),
@@ -283,6 +504,13 @@ export const overlaySchema = z
     counter: counterConfigSchema.optional(),
     callout: calloutConfigSchema.optional(),
     donut: donutChartConfigSchema.optional(),
+    uiPopout: uiPopoutConfigSchema.optional(),
+    tapRipple: tapRippleConfigSchema.optional(),
+    shockwave: shockwaveConfigSchema.optional(),
+    motionAsset: motionAssetConfigSchema.optional(),
+    screenUv: z.tuple([z.number().min(0).max(1), z.number().min(0).max(1)]).optional(),
+    deviceId: z.string().min(1).optional(),
+    wordTimingsSec: z.array(z.number().min(0).max(120)).max(256).optional(),
     backdrop: overlayBackdropSchema.optional(),
     enterAnimation: overlayAnimationSchema.default("fade_up"),
     exitAnimation: overlayAnimationSchema.default("fade_up"),
@@ -308,6 +536,27 @@ export const overlaySchema = z
       if (!hasText && !hasImg) {
         ctx.addIssue({ code: z.ZodIssueCode.custom, message: `Overlay "${item.id}" (callout) requires text or imagePath`, path: ["text"] });
       }
+    } else if (item.kind === "ui_popout") {
+      if (!item.uiPopout) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: `Overlay "${item.id}" (ui_popout) requires uiPopout config`, path: ["uiPopout"] });
+      }
+    } else if (item.kind === "motion_asset") {
+      if (!item.motionAsset) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: `Overlay "${item.id}" (motion_asset) requires motionAsset config`, path: ["motionAsset"] });
+      } else if (item.motionAsset.kind === "external") {
+        const hasAssetImg = Boolean(item.motionAsset.imagePath && item.motionAsset.imagePath.trim() !== "");
+        const hasFrames = Boolean(item.motionAsset.framePaths && item.motionAsset.framePaths.length > 0);
+        const hasOverlayImg = Boolean(item.imagePath && item.imagePath.trim() !== "");
+        if (!hasAssetImg && !hasFrames && !hasOverlayImg) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: `Overlay "${item.id}" (motion_asset external) requires imagePath or non-empty framePaths`,
+            path: ["motionAsset"],
+          });
+        }
+      }
+    } else if (item.kind === "tap_ripple" || item.kind === "shockwave_ring") {
+      // Pure procedural micro-FX overlays do not require text or imagePath.
     } else if (!item.text || item.text.trim() === "") {
       ctx.addIssue({ code: z.ZodIssueCode.custom, message: `Overlay "${item.id}" (${item.kind}) requires non-empty text`, path: ["text"] });
     }
@@ -628,6 +877,9 @@ export const deviceLayerSchema = z.object({
   blurStartSec: z.number().min(0).default(0),
   blurKeyframes: z.array(blurKeyframeSchema).min(1).max(32).optional(),
   opacityKeyframes: z.array(opacityKeyframeSchema).min(1).max(32).optional(),
+  screenDimKeyframes: z.array(screenDimKeyframeSchema).min(1).max(32).optional(),
+  screenBlurKeyframes: z.array(blurKeyframeSchema).min(1).max(32).optional(),
+  screenRedactRects: z.array(screenRedactRectSchema).max(32).optional(),
 });
 export type DeviceLayerConfig = z.infer<typeof deviceLayerSchema>;
 
@@ -642,6 +894,10 @@ export const shotSchema = z
     deviceBlurStartSec: z.number().min(0).default(0),
     blurKeyframes: z.array(blurKeyframeSchema).min(1).max(32).optional(),
     opacityKeyframes: z.array(opacityKeyframeSchema).min(1).max(32).optional(),
+    screenDimKeyframes: z.array(screenDimKeyframeSchema).min(1).max(32).optional(),
+    screenBlurKeyframes: z.array(blurKeyframeSchema).min(1).max(32).optional(),
+    screenRedactRects: z.array(screenRedactRectSchema).max(32).optional(),
+    footage: footageSchema.optional(),
     motion: shotMotionV2Schema.default({
       preset: "rise_in",
       easing: "ease_in_out_cubic",
@@ -662,6 +918,14 @@ export const shotSchema = z
   .superRefine((shot, ctx) => {
     if (shot.kind === "graphic" && shot.devices && shot.devices.length > 0) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, message: `Graphic shot "${shot.id}" cannot declare devices[]`, path: ["devices"] });
+    }
+    if (shot.kind === "footage") {
+      if (!shot.footage) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: `Footage shot "${shot.id}" requires footage config`, path: ["footage"] });
+      }
+      if (shot.devices && shot.devices.length > 0) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: `Footage shot "${shot.id}" cannot declare devices[]`, path: ["devices"] });
+      }
     }
     if (shot.devices) {
       const seen = new Set<string>();
@@ -735,6 +999,14 @@ export interface ResolvedTransition {
   type: ShotTransitionType;
   durationSec: number;
   overlapFrames: number;
+  shape?: TransitionShape;
+  svgPath?: string;
+  colorRgb?: [number, number, number];
+  accentRgb?: [number, number, number];
+  centerX?: number;
+  centerY?: number;
+  direction?: TransitionDirection;
+  iconStyle?: TransitionIconStyle;
 }
 
 export interface ResolvedOverlay {
@@ -775,6 +1047,13 @@ export interface ResolvedOverlay {
   counter?: CounterConfig;
   callout?: CalloutConfig;
   donut?: DonutChartConfig;
+  uiPopout?: UiPopoutOverlayConfig;
+  tapRipple?: TapRippleConfig;
+  shockwave?: ShockwaveConfig;
+  motionAsset?: MotionAssetConfig;
+  screenUv?: [number, number];
+  deviceId?: string;
+  wordTimingsSec?: number[];
   backdrop?: {
     colorRgb: [number, number, number];
     opacity: number;
@@ -813,6 +1092,9 @@ export interface ResolvedDeviceLayer {
   focusRect?: [number, number, number, number];
   blurKeyframes: ScalarKeyframe[];
   opacityKeyframes: ScalarKeyframe[];
+  screenDimKeyframes: ScalarKeyframe[];
+  screenBlurKeyframes: ScalarKeyframe[];
+  screenRedactRects: ScreenRedactRectConfig[];
 }
 
 export interface ResolvedShot {
@@ -828,6 +1110,10 @@ export interface ResolvedShot {
   deviceBlurStartSec: number;
   blurKeyframes: ScalarKeyframe[];
   opacityKeyframes: ScalarKeyframe[];
+  screenDimKeyframes: ScalarKeyframe[];
+  screenBlurKeyframes: ScalarKeyframe[];
+  screenRedactRects: ScreenRedactRectConfig[];
+  footage?: FootageConfig;
   motionPreset: ShotMotionPresetId;
   motion: ResolvedDeviceLayer["motion"];
   lighting: ResolvedLightingConfig;
@@ -1088,13 +1374,36 @@ function resolveOverlayWindow(
 const VIETNAMESE_DIACRITIC_RE = /[ÀÁÂÃÈÉÊÌÍÒÓÔÕÙÚĂĐĨŨƠƯẠẢẤẦẨẪẬẮẰẲẴẶẸẺẼẾỀỂỄỆỈỊỌỎỐỒỔỖỘỚỜỞỠỢỤỦỨỪỬỮỰỲỴÝỶỸàáâãèéêìíòóôõùúăđĩũơưạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵýỷỹ]/;
 const VIETNAMESE_STACKED_DIACRITIC_RE = /[ẤẦẨẪẬẮẰẲẴẶẾỀỂỄỆỐỒỔỖỘỚỜỞỠỢỨỪỬỮỰấầẩẫậắằẳẵặếềểễệốồổỗộớờởỡợứừửữự]/;
 
+function getTypographyRoleDefaults(
+  preset: ReturnType<typeof getTypographyPreset>,
+  kind: OverlayKind,
+): TypographyRoleDefaults {
+  switch (kind) {
+    case "eyebrow":
+    case "headline":
+    case "subheadline":
+    case "cta_pill":
+    case "badge":
+    case "logo":
+    case "counter":
+    case "callout":
+    case "donut_chart":
+      return preset.roles[kind];
+    case "ui_popout":
+    case "tap_ripple":
+    case "shockwave_ring":
+    case "motion_asset":
+      return preset.roles.logo;
+  }
+}
+
 function resolveOverlayStyleDefaults(
   item: OverlayConfig,
   presetId: TypographyPresetId,
   isVertical: boolean,
 ): Pick<ResolvedOverlay, "fontFamily" | "fontSizePx" | "fontWeight" | "lineHeight" | "letterSpacingEm" | "buttonShape" | "colorRgb" | "accentRgb" | "align"> {
   const preset = getTypographyPreset(presetId);
-  const roleDef = preset.roles[item.kind];
+  const roleDef = getTypographyRoleDefaults(preset, item.kind);
   const defaultFont = item.kind === "headline" || item.kind === "counter" ? preset.displayFontFamily : preset.bodyFontFamily;
   const defaultColor: [number, number, number] =
     item.kind === "cta_pill" ? preset.ctaTextRgb : item.kind === "callout" ? [15, 23, 42] : [248, 250, 252];
@@ -1123,14 +1432,121 @@ function resolveOverlayStyleDefaults(
   };
 }
 
+function cloneRgbTuple(rgb: readonly [number, number, number]): [number, number, number] {
+  return [rgb[0], rgb[1], rgb[2]];
+}
+
 function cloneOverlayDonut(donut: OverlayConfig["donut"]): ResolvedOverlay["donut"] {
   if (!donut) return undefined;
   return {
     ...donut,
-    centerFillRgb: [...donut.centerFillRgb] as [number, number, number],
-    slices: donut.slices.map((s) => ({ value: s.value, colorRgb: [...s.colorRgb] as [number, number, number] })),
+    centerFillRgb: cloneRgbTuple(donut.centerFillRgb),
+    slices: donut.slices.map((s) => ({ value: s.value, colorRgb: cloneRgbTuple(s.colorRgb) })),
     ...(donut.centerCounter ? { centerCounter: { ...donut.centerCounter } } : {}),
   };
+}
+
+function cloneOverlayUiPopout(cfg: OverlayConfig["uiPopout"]): UiPopoutOverlayConfig | undefined {
+  if (!cfg) return undefined;
+  return {
+    sourceUvRect: [cfg.sourceUvRect[0], cfg.sourceUvRect[1], cfg.sourceUvRect[2], cfg.sourceUvRect[3]],
+    mode: cfg.mode,
+    popScale: cfg.popScale,
+    liftXPx: cfg.liftXPx,
+    liftYPx: cfg.liftYPx,
+    ...(cfg.widthRatio !== undefined ? { widthRatio: cfg.widthRatio } : {}),
+    radiusPx: cfg.radiusPx,
+    ...(cfg.borderRgb !== undefined ? { borderRgb: cloneRgbTuple(cfg.borderRgb) } : {}),
+    borderWidthPx: cfg.borderWidthPx,
+    borderOpacity: cfg.borderOpacity,
+    ...(cfg.glowRgb !== undefined ? { glowRgb: cloneRgbTuple(cfg.glowRgb) } : {}),
+    glowOpacity: cfg.glowOpacity,
+    glowBlurPx: cfg.glowBlurPx,
+    elevationShadow: cfg.elevationShadow,
+    ...(cfg.opacity !== undefined ? { opacity: cfg.opacity } : {}),
+    ...(cfg.anchorPx !== undefined ? { anchorPx: [cfg.anchorPx[0], cfg.anchorPx[1]] as [number, number] } : {}),
+  };
+}
+
+function cloneOverlayTapRipple(cfg: OverlayConfig["tapRipple"]): TapRippleConfig | undefined {
+  if (!cfg) return undefined;
+  return {
+    radiusPx: cfg.radiusPx,
+    ...(cfg.colorRgb !== undefined ? { colorRgb: cloneRgbTuple(cfg.colorRgb) } : {}),
+    ringCount: cfg.ringCount,
+    ...(cfg.lineWidthPx !== undefined ? { lineWidthPx: cfg.lineWidthPx } : {}),
+    opacity: cfg.opacity,
+  };
+}
+
+function cloneOverlayShockwave(cfg: OverlayConfig["shockwave"]): ShockwaveConfig | undefined {
+  if (!cfg) return undefined;
+  return {
+    startRadiusPx: cfg.startRadiusPx,
+    endRadiusPx: cfg.endRadiusPx,
+    ...(cfg.colorRgb !== undefined ? { colorRgb: cloneRgbTuple(cfg.colorRgb) } : {}),
+    ringCount: cfg.ringCount,
+    lineWidthPx: cfg.lineWidthPx,
+    glowBlurPx: cfg.glowBlurPx,
+    opacity: cfg.opacity,
+  };
+}
+
+function cloneOverlayMotionAsset(cfg: OverlayConfig["motionAsset"]): MotionAssetConfig | undefined {
+  if (!cfg) return undefined;
+  return {
+    kind: cfg.kind,
+    ...(cfg.sizePx !== undefined ? { sizePx: cfg.sizePx } : {}),
+    scale: cfg.scale,
+    rotationDeg: cfg.rotationDeg,
+    opacity: cfg.opacity,
+    ...(cfg.colorRgb !== undefined ? { colorRgb: cloneRgbTuple(cfg.colorRgb) } : {}),
+    ...(cfg.accentRgb !== undefined ? { accentRgb: cloneRgbTuple(cfg.accentRgb) } : {}),
+    ...(cfg.glowRgb !== undefined ? { glowRgb: cloneRgbTuple(cfg.glowRgb) } : {}),
+    ...(cfg.glowOpacity !== undefined ? { glowOpacity: cfg.glowOpacity } : {}),
+    ...(cfg.glowBlurPx !== undefined ? { glowBlurPx: cfg.glowBlurPx } : {}),
+    ...(cfg.bodyColorRgb !== undefined ? { bodyColorRgb: cloneRgbTuple(cfg.bodyColorRgb) } : {}),
+    ...(cfg.shackleColorRgb !== undefined ? { shackleColorRgb: cloneRgbTuple(cfg.shackleColorRgb) } : {}),
+    ...(cfg.bodyOpacity !== undefined ? { bodyOpacity: cfg.bodyOpacity } : {}),
+    ...(cfg.triggerProgress !== undefined ? { triggerProgress: cfg.triggerProgress } : {}),
+    ...(cfg.openAngleDeg !== undefined ? { openAngleDeg: cfg.openAngleDeg } : {}),
+    ...(cfg.openLiftRatio !== undefined ? { openLiftRatio: cfg.openLiftRatio } : {}),
+    ...(cfg.iconGlyph !== undefined ? { iconGlyph: cfg.iconGlyph } : {}),
+    ...(cfg.emitShockwave !== undefined ? { emitShockwave: cfg.emitShockwave } : {}),
+    ...(cfg.shockwaveColorRgb !== undefined ? { shockwaveColorRgb: cloneRgbTuple(cfg.shockwaveColorRgb) } : {}),
+    ...(cfg.shockwaveRadiusPx !== undefined ? { shockwaveRadiusPx: cfg.shockwaveRadiusPx } : {}),
+    ...(cfg.checkRgb !== undefined ? { checkRgb: cloneRgbTuple(cfg.checkRgb) } : {}),
+    ...(cfg.sparkle !== undefined ? { sparkle: cfg.sparkle } : {}),
+    ...(cfg.imagePath !== undefined ? { imagePath: cfg.imagePath } : {}),
+    ...(cfg.framePaths !== undefined ? { framePaths: [...cfg.framePaths] } : {}),
+  };
+}
+
+function cloneFootageConfig(cfg: ShotConfig["footage"]): FootageConfig | undefined {
+  if (!cfg) return undefined;
+  return {
+    path: cfg.path,
+    startSec: cfg.startSec,
+    ...(cfg.endSec !== undefined ? { endSec: cfg.endSec } : {}),
+    playbackRate: cfg.playbackRate,
+    fit: cfg.fit,
+    keepAudio: cfg.keepAudio,
+    holdEndFrame: cfg.holdEndFrame,
+    dim: cfg.dim,
+    vignette: cfg.vignette,
+  };
+}
+
+function cloneScreenRedactRects(rects: readonly ScreenRedactRectConfig[] | undefined): ScreenRedactRectConfig[] {
+  if (!rects || rects.length === 0) return [];
+  return rects.map((r) => ({
+    u: r.u,
+    v: r.v,
+    w: r.w,
+    h: r.h,
+    radiusUv: r.radiusUv,
+    rgb: cloneRgbTuple(r.rgb),
+  }));
 }
 
 function toResolvedOverlay(
@@ -1142,6 +1558,10 @@ function toResolvedOverlay(
   const style = resolveOverlayStyleDefaults(item, presetId, isVertical);
   const normalizedText = item.text !== undefined && item.text.trim() !== "" ? item.text : undefined;
   const donut = cloneOverlayDonut(item.donut);
+  const uiPopout = cloneOverlayUiPopout(item.uiPopout);
+  const tapRipple = cloneOverlayTapRipple(item.tapRipple);
+  const shockwave = cloneOverlayShockwave(item.shockwave);
+  const motionAsset = cloneOverlayMotionAsset(item.motionAsset);
   return {
     id: item.id, kind: item.kind, slot: item.slot,
     ...(item.shotId !== undefined ? { shotId: item.shotId } : {}),
@@ -1157,13 +1577,20 @@ function toResolvedOverlay(
     opacity: item.opacity, offsetXPx: item.offsetXPx, offsetYPx: item.offsetYPx,
     rotationDeg: item.rotationDeg, zIndex: item.zIndex,
     ...(item.anchor ? { anchor: { ...item.anchor } } : {}),
-    ...(item.glow ? { glow: { ...item.glow, colorRgb: [...item.glow.colorRgb] as [number, number, number] } } : {}),
+    ...(item.glow ? { glow: { ...item.glow, colorRgb: cloneRgbTuple(item.glow.colorRgb) } } : {}),
     ...(item.keyframes ? { keyframes: item.keyframes.map((kf) => ({ ...kf })) } : {}),
     elevationShadow: item.elevationShadow, allowScreenOverlap: item.allowScreenOverlap,
     ...(item.counter ? { counter: { ...item.counter } } : {}),
-    ...(item.callout ? { callout: { ...item.callout, cardFillRgb: [...item.callout.cardFillRgb] as [number, number, number] } } : {}),
+    ...(item.callout ? { callout: { ...item.callout, cardFillRgb: cloneRgbTuple(item.callout.cardFillRgb) } } : {}),
     ...(donut ? { donut } : {}),
-    ...(item.backdrop ? { backdrop: { ...item.backdrop, colorRgb: [...item.backdrop.colorRgb] as [number, number, number] } } : {}),
+    ...(uiPopout ? { uiPopout } : {}),
+    ...(tapRipple ? { tapRipple } : {}),
+    ...(shockwave ? { shockwave } : {}),
+    ...(motionAsset ? { motionAsset } : {}),
+    ...(item.screenUv !== undefined ? { screenUv: [item.screenUv[0], item.screenUv[1]] as [number, number] } : {}),
+    ...(item.deviceId !== undefined ? { deviceId: item.deviceId } : {}),
+    ...(item.wordTimingsSec !== undefined ? { wordTimingsSec: [...item.wordTimingsSec] } : {}),
+    ...(item.backdrop ? { backdrop: { ...item.backdrop, colorRgb: cloneRgbTuple(item.backdrop.colorRgb) } } : {}),
     enterAnimation: item.enterAnimation, exitAnimation: item.exitAnimation,
     enterDurationSec: item.enterDurationSec, exitDurationSec: item.exitDurationSec,
   };
@@ -1228,10 +1655,14 @@ function buildV1Shot(parsed: SceneConfig, totalFrames: number): ResolvedShot {
     ...(screenSeg ? { screenSegment: screenSeg } : {}),
     blurKeyframes: [],
     opacityKeyframes: [],
+    screenDimKeyframes: [],
+    screenBlurKeyframes: [],
+    screenRedactRects: [],
   };
   return {
     id: "shot-1", kind: "device", shotIndex: 0, startFrame: 0, frameCount: totalFrames, durationSec: parsed.durationSec,
     framing: "center", deviceBlurPx: 0, deviceBlurStartSec: 0, blurKeyframes: [], opacityKeyframes: [],
+    screenDimKeyframes: [], screenBlurKeyframes: [], screenRedactRects: [],
     motionPreset: parsed.motion.archetype, motion: resolvedMotion, lighting: resolvedLighting,
     shadow: parsed.shadow, background: parsed.background, backgroundOrbs: [],
     ...(parsed.glassReflectionIntensity !== undefined ? { glassReflectionIntensity: parsed.glassReflectionIntensity } : {}),
@@ -1278,7 +1709,19 @@ function resolveShotTransition(
   }
   const requestedDur = raw.durationSec ?? 0.3;
   const overlapFrames = Math.max(1, Math.min(maxOverlap, Math.round(requestedDur * fps)));
-  return { type: raw.type, durationSec: overlapFrames / fps, overlapFrames };
+  return {
+    type: raw.type,
+    durationSec: overlapFrames / fps,
+    overlapFrames,
+    ...(raw.shape !== undefined ? { shape: raw.shape } : {}),
+    ...(raw.svgPath !== undefined ? { svgPath: raw.svgPath } : {}),
+    ...(raw.colorRgb !== undefined ? { colorRgb: cloneRgbTuple(raw.colorRgb) } : {}),
+    ...(raw.accentRgb !== undefined ? { accentRgb: cloneRgbTuple(raw.accentRgb) } : {}),
+    ...(raw.centerX !== undefined ? { centerX: raw.centerX } : {}),
+    ...(raw.centerY !== undefined ? { centerY: raw.centerY } : {}),
+    ...(raw.direction !== undefined ? { direction: raw.direction } : {}),
+    ...(raw.iconStyle !== undefined ? { iconStyle: raw.iconStyle } : {}),
+  };
 }
 
 function resolveShotMotionV2(m: ShotConfig["motion"]): ResolvedDeviceLayer["motion"] {
@@ -1299,6 +1742,9 @@ function resolveSingleDeviceLayer(
   shotGlassRef: number | undefined,
   shotBlurKeyframes: ScalarKeyframe[],
   shotOpacityKeyframes: ScalarKeyframe[],
+  shotScreenDimKeyframes: ScalarKeyframe[],
+  shotScreenBlurKeyframes: ScalarKeyframe[],
+  shotScreenRedactRects: ScreenRedactRectConfig[],
 ): ResolvedDeviceLayer {
   const devGlass = dev.glassReflectionIntensity ?? shotGlassRef;
   const devScreen = dev.screenSegment ?? shot.screenSegment ?? parsed.screenClip;
@@ -1308,6 +1754,15 @@ function resolveSingleDeviceLayer(
   const devOpacity = dev.opacityKeyframes
     ? dev.opacityKeyframes.map((k) => ({ ...k })).sort((a, b) => a.timeSec - b.timeSec)
     : shotOpacityKeyframes.map((k) => ({ ...k }));
+  const devScreenDim = dev.screenDimKeyframes
+    ? dev.screenDimKeyframes.map((k) => ({ ...k })).sort((a, b) => a.timeSec - b.timeSec)
+    : shotScreenDimKeyframes.map((k) => ({ ...k }));
+  const devScreenBlur = dev.screenBlurKeyframes
+    ? dev.screenBlurKeyframes.map((k) => ({ ...k })).sort((a, b) => a.timeSec - b.timeSec)
+    : shotScreenBlurKeyframes.map((k) => ({ ...k }));
+  const devScreenRedact = dev.screenRedactRects !== undefined
+    ? cloneScreenRedactRects(dev.screenRedactRects)
+    : cloneScreenRedactRects(shotScreenRedactRects);
   const isSingleDevice = (shot.devices?.length ?? 0) === 1;
   const resolvedFraming = dev.framing ?? (isSingleDevice ? shot.framing : "center");
   const resolvedViewport = dev.viewport ?? (isSingleDevice ? shot.viewport : undefined);
@@ -1322,6 +1777,7 @@ function resolveSingleDeviceLayer(
     ...(devScreen ? { screenSegment: devScreen } : {}),
     ...(dev.focusRect ? { focusRect: dev.focusRect } : {}),
     blurKeyframes: devBlur, opacityKeyframes: devOpacity,
+    screenDimKeyframes: devScreenDim, screenBlurKeyframes: devScreenBlur, screenRedactRects: devScreenRedact,
   };
 }
 
@@ -1332,8 +1788,11 @@ function resolveDeviceLayersForShot(
   shotGlassRef: number | undefined,
   shotBlurKeyframes: ScalarKeyframe[],
   shotOpacityKeyframes: ScalarKeyframe[],
+  shotScreenDimKeyframes: ScalarKeyframe[],
+  shotScreenBlurKeyframes: ScalarKeyframe[],
+  shotScreenRedactRects: ScreenRedactRectConfig[],
 ): ResolvedDeviceLayer[] {
-  if (shot.kind === "graphic") return [];
+  if (shot.kind === "graphic" || shot.kind === "footage") return [];
   if (!shot.devices || shot.devices.length === 0) {
     const screenSeg = shot.screenSegment ?? parsed.screenClip;
     return [{
@@ -1345,10 +1804,20 @@ function resolveDeviceLayersForShot(
       ...(screenSeg ? { screenSegment: screenSeg } : {}),
       ...(shot.focusRect ? { focusRect: shot.focusRect } : {}),
       blurKeyframes: shotBlurKeyframes, opacityKeyframes: shotOpacityKeyframes,
+      screenDimKeyframes: shotScreenDimKeyframes.map((k) => ({ ...k })),
+      screenBlurKeyframes: shotScreenBlurKeyframes.map((k) => ({ ...k })),
+      screenRedactRects: cloneScreenRedactRects(shotScreenRedactRects),
     }];
   }
   return shot.devices
-    .map((dev, order) => ({ order, layer: resolveSingleDeviceLayer(parsed, shot, dev, shotLighting, shotGlassRef, shotBlurKeyframes, shotOpacityKeyframes) }))
+    .map((dev, order) => ({
+      order,
+      layer: resolveSingleDeviceLayer(
+        parsed, shot, dev, shotLighting, shotGlassRef,
+        shotBlurKeyframes, shotOpacityKeyframes,
+        shotScreenDimKeyframes, shotScreenBlurKeyframes, shotScreenRedactRects,
+      ),
+    }))
     .sort((a, b) => (a.layer.zIndex !== b.layer.zIndex ? a.layer.zIndex - b.layer.zIndex : a.order - b.order))
     .map((entry) => entry.layer);
 }
@@ -1368,16 +1837,32 @@ function resolveShotV2(
   const opacityKeyframes = shot.opacityKeyframes
     ? shot.opacityKeyframes.map((k) => ({ ...k })).sort((a, b) => a.timeSec - b.timeSec)
     : [];
-  const devices = resolveDeviceLayersForShot(parsed, shot, shotLighting, glassRef, blurKeyframes, opacityKeyframes);
+  const screenDimKeyframes = shot.screenDimKeyframes
+    ? shot.screenDimKeyframes.map((k) => ({ ...k })).sort((a, b) => a.timeSec - b.timeSec)
+    : [];
+  const screenBlurKeyframes = shot.screenBlurKeyframes
+    ? shot.screenBlurKeyframes.map((k) => ({ ...k })).sort((a, b) => a.timeSec - b.timeSec)
+    : [];
+  const screenRedactRects = cloneScreenRedactRects(shot.screenRedactRects);
+  const devices = resolveDeviceLayersForShot(
+    parsed, shot, shotLighting, glassRef,
+    blurKeyframes, opacityKeyframes,
+    screenDimKeyframes, screenBlurKeyframes, screenRedactRects,
+  );
   const primary = devices[0];
   const rawOrbs = shot.backgroundOrbs ?? parsed.backgroundOrbs ?? [];
-  const backgroundOrbs = rawOrbs.map((o) => ({ ...o, colorRgb: [...o.colorRgb] as [number, number, number] }));
-  const screenSeg = shot.kind === "graphic" ? undefined : (primary?.screenSegment ?? shot.screenSegment ?? parsed.screenClip);
+  const backgroundOrbs = rawOrbs.map((o) => ({ ...o, colorRgb: cloneRgbTuple(o.colorRgb) }));
+  const screenSeg = shot.kind === "graphic" || shot.kind === "footage"
+    ? undefined
+    : (primary?.screenSegment ?? shot.screenSegment ?? parsed.screenClip);
+  const footage = cloneFootageConfig(shot.footage);
   return {
     id: shot.id, kind: shot.kind, shotIndex, startFrame, frameCount, durationSec: frameCount / parsed.fps,
     framing: primary?.framing ?? shot.framing,
     ...(primary?.viewport ? { viewport: { ...primary.viewport } } : shot.viewport ? { viewport: { ...shot.viewport } } : {}),
     deviceBlurPx: shot.deviceBlurPx, deviceBlurStartSec: shot.deviceBlurStartSec, blurKeyframes, opacityKeyframes,
+    screenDimKeyframes, screenBlurKeyframes, screenRedactRects,
+    ...(footage ? { footage } : {}),
     motionPreset: primary?.motionPreset ?? shot.motion.preset,
     motion: primary?.motion ?? resolveShotMotionV2(shot.motion),
     lighting: primary?.lighting ?? shotLighting, shadow: primary?.shadow ?? shot.shadow ?? parsed.shadow,
