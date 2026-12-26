@@ -144,6 +144,13 @@ test("a missing screen clip is reported as screenClip.path", async () => {
   assert.deepEqual(f.list(), [], "nothing may be created, not even the output folder");
 });
 
+test("a recording that was cut off is named, with the reason", async () => {
+  const f = folder("cut-off");
+  writeFileSync(f.path("half.mp4"), Buffer.alloc(4000, 7));
+  await assert.rejects(renderVideo(video(f.path("out.mp4"), { scene: small({ screenClip: { path: f.path("half.mp4") } }) })), /half\.mp4" cannot be read; the file is damaged, incomplete/);
+  assert.deepEqual(f.list(), ["half.mp4"]);
+});
+
 test("a directory as outputPath is refused", async () => {
   const f = folder("directory.mp4");
   await assert.rejects(renderVideo(video(f.at, { overwrite: true })), /is a directory/);

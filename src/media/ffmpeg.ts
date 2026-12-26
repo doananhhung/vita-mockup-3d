@@ -122,8 +122,12 @@ export async function ffprobe(args: string[], limitMs = timeLimits.probeMs): Pro
     });
     return JSON.parse(stdout) as unknown;
   } catch (err) {
-    if (!(err as { killed?: boolean }).killed) throw err;
-    throw new Error(`ffprobe gave no answer within ${limitMs / 1000} s: ${args[args.length - 1]}`);
+    const { killed, code, stderr } = err as { killed?: boolean; code?: unknown; stderr?: string };
+    const input = args[args.length - 1]!;
+    if (killed) throw new Error(`ffprobe gave no answer within ${limitMs / 1000} s: ${input}`);
+    if (typeof code !== "number") throw err;
+    const reason = (stderr ?? "").split(/\r?\n/).find((line) => line.trim())?.replace(/^\[[^\]]*\]\s*/, "") ?? `exit code ${code}`;
+    throw new Error(`"${input.replace(/^file:/, "")}" cannot be read; the file is damaged, incomplete or of another kind (ffprobe: ${reason}).`);
   }
 }
 
