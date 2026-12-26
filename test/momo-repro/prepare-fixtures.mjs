@@ -1,15 +1,17 @@
 #!/usr/bin/env node
 /**
  * Prepares local fixtures for the 1:1 MoMo commercial reproduction demo:
- * - Cuts Act 2 (02.08s-11.00s, 8.92s, 720x1280, 25fps) simulating Diffusion footage
- *   so the 02.08s-02.60s shield portal transition matches reference timing seamlessly
+ * - Downloads open-source SIL OFL `.ttf` fonts (Be Vietnam Pro static weights + Nunito)
+ *   into gitignored `test/out/momo-repro/fonts/` with local caching & graceful fallback
+ * - Cuts Act 2 (01.76s-11.00s, 9.24s = 231 frames at 25fps) simulating Diffusion footage
+ *   so the 01.76s-02.60s clean_cutout shield shape_portal aligns frame-for-frame with REF
  * - Extracts 30.00s reference audio track (AAC M4A)
  *
  * Fails cleanly if the reference video is missing. Zero temp PNG files.
  */
 
 import { spawnSync } from "node:child_process";
-import { access, constants, mkdir, stat } from "node:fs/promises";
+import { access, constants, mkdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -21,6 +23,47 @@ export const DEFAULT_REFERENCE_VIDEO =
 
 export const ACT2_CLIP_PATH = path.join(OUT_DIR, "act2-diffusion-sim.mp4");
 export const REF_AUDIO_PATH = path.join(OUT_DIR, "ref-audio.m4a");
+export const FONTS_DIR = path.join(OUT_DIR, "fonts");
+
+// Official SIL OFL font files from google/fonts repository.
+export const FONT_MANIFEST = [
+  {
+    key: "beVietnamRegular",
+    family: "Be Vietnam Pro",
+    fileName: "BeVietnamPro-Regular.ttf",
+    url: "https://raw.githubusercontent.com/google/fonts/main/ofl/bevietnampro/BeVietnamPro-Regular.ttf",
+  },
+  {
+    key: "beVietnamMedium",
+    family: "Be Vietnam Pro",
+    fileName: "BeVietnamPro-Medium.ttf",
+    url: "https://raw.githubusercontent.com/google/fonts/main/ofl/bevietnampro/BeVietnamPro-Medium.ttf",
+  },
+  {
+    key: "beVietnamSemiBold",
+    family: "Be Vietnam Pro",
+    fileName: "BeVietnamPro-SemiBold.ttf",
+    url: "https://raw.githubusercontent.com/google/fonts/main/ofl/bevietnampro/BeVietnamPro-SemiBold.ttf",
+  },
+  {
+    key: "beVietnamBold",
+    family: "Be Vietnam Pro",
+    fileName: "BeVietnamPro-Bold.ttf",
+    url: "https://raw.githubusercontent.com/google/fonts/main/ofl/bevietnampro/BeVietnamPro-Bold.ttf",
+  },
+  {
+    key: "beVietnamExtraBold",
+    family: "Be Vietnam Pro",
+    fileName: "BeVietnamPro-ExtraBold.ttf",
+    url: "https://raw.githubusercontent.com/google/fonts/main/ofl/bevietnampro/BeVietnamPro-ExtraBold.ttf",
+  },
+  {
+    key: "nunitoRounded",
+    family: "Nunito",
+    fileName: "Nunito-Variable.ttf",
+    url: "https://raw.githubusercontent.com/google/fonts/main/ofl/nunito/Nunito%5Bwght%5D.ttf",
+  },
+];
 
 function parseRefArg(argv) {
   const idx = argv.indexOf("--ref");
@@ -41,6 +84,74 @@ function runFfmpeg(args, label) {
   }
 }
 
+async function isNonEmptyFile(filePath) {
+  try {
+    const info = await stat(filePath);
+    return info.isFile() && info.size > 1024;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Downloads (and caches) official SIL OFL `.ttf` fonts into `<outDir>/fonts/`.
+ * Falls back cleanly to system font if offline/unreachable, reporting exact loaded paths.
+ */
+export async function ensureOflFonts(outDir = OUT_DIR) {
+  const fontsDir = path.join(path.resolve(outDir), "fonts");
+  await mkdir(fontsDir, { recursive: true });
+
+  const resolved = {};
+  const report = [];
+
+  for (const spec of FONT_MANIFEST) {
+    const targetPath = path.join(fontsDir, spec.fileName);
+    let source = "cached";
+    let loadedPath = null;
+
+    if (await isNonEmptyFile(targetPath)) {
+      loadedPath = targetPath;
+    } else {
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 20000);
+        const resp = await fetch(spec.url, {
+          headers: { "User-Agent": "vita-mockup-3d-momo-repro" },
+          signal: controller.signal,
+        });
+        clearTimeout(timer);
+        if (!resp.ok) {
+          throw new Error(`HTTP ${resp.status} ${resp.statusText}`);
+        }
+        const buf = Buffer.from(await resp.arrayBuffer());
+        if (buf.byteLength < 1024) {
+          throw new Error(`Downloaded font too small (${buf.byteLength} bytes)`);
+        }
+        await writeFile(targetPath, buf);
+        loadedPath = targetPath;
+        source = "downloaded";
+      } catch (err) {
+        source = `fallback(${err instanceof Error ? err.message : String(err)})`;
+        loadedPath = null;
+      }
+    }
+
+    resolved[spec.key] = loadedPath;
+    report.push({
+      key: spec.key,
+      family: loadedPath ? spec.family : "Segoe UI",
+      path: loadedPath,
+      source,
+    });
+  }
+
+  return {
+    fontsDir,
+    paths: resolved,
+    report,
+  };
+}
+
 export async function prepareFixtures(options = {}) {
   const refVideo = path.resolve(options.referenceVideo ?? parseRefArg(process.argv.slice(2)));
   const outDir = path.resolve(options.outDir ?? OUT_DIR);
@@ -59,17 +170,20 @@ export async function prepareFixtures(options = {}) {
 
   await mkdir(outDir, { recursive: true });
 
+  const fonts = await ensureOflFonts(outDir);
   const act2Path = path.join(outDir, "act2-diffusion-sim.mp4");
   const audioPath = path.join(outDir, "ref-audio.m4a");
 
-  // Output-side accurate seek for frame-exact 02.08s-11.00s (8.92s = 223 frames at 25fps).
+  // Output-side accurate seek for frame-exact 01.76s-11.00s (9.24s = 231 frames at 25fps).
+  // During 01.76s-02.04s, clean_cutout shape_portal shows only the pink shield badge over Act 1;
+  // starting at 02.05s the shield cutout opens directly onto pixel-synced Act 2 footage through 11.00s.
   runFfmpeg(
     [
       "-y",
       "-v", "error",
       "-i", refVideo,
-      "-ss", "2.08",
-      "-t", "8.92",
+      "-ss", "1.76",
+      "-t", "9.24",
       "-vf", "fps=25,scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280,setsar=1",
       "-an",
       "-c:v", "libx264",
@@ -104,6 +218,7 @@ export async function prepareFixtures(options = {}) {
     outDir,
     act2Path,
     audioPath,
+    fonts,
   };
 }
 

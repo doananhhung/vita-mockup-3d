@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 /**
  * End-to-end 1:1 MoMo commercial reproduction runner:
- * 1. Prepares Act 2 footage + reference audio (`prepare-fixtures.mjs`)
+ * 1. Prepares SIL OFL fonts, Act 2 footage + reference audio (`prepare-fixtures.mjs`)
  * 2. Generates 3 Motion-UI screens + wordmark (`generate-ui-screens.mjs`, zero temp PNGs)
  * 3. Builds `scene.v3.json` (`build-scene.mjs`)
  * 4. Builds TypeScript (`npm run build:ts`) only if `dist/` is missing
  * 5. Renders `repro.mp4` (720x1280, 25fps, 30.0s, AAC audio) and verifies via ffprobe
  * 6. Renders contact sheet `repro-sheet.png`
- * 7. Runs CLI `compare` against reference video -> `compare.png` with `--diff-mask`
+ * 7. Runs CLI `compare` against reference video -> `compare.png` AND `transitions-compare.png` with `--diff-mask`
  * 8. Verifies zero leaked temp PNGs under `test/out/momo-repro/`
  */
 
@@ -15,7 +15,6 @@ import assert from "node:assert/strict";
 import { execFile, spawnSync } from "node:child_process";
 import { access, constants, copyFile, mkdir, readdir, stat } from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { buildScene } from "./build-scene.mjs";
 import { generateUiScreens } from "./generate-ui-screens.mjs";
@@ -27,7 +26,11 @@ const ALLOWED_PNG_BASENAMES = new Set([
   "momo-logo.png",
   "repro-sheet.png",
   "compare.png",
+  "transitions-compare.png",
 ]);
+
+const MAIN_COMPARE_TIMES = "1.0,2.8,6.0,12.5,14.2,17.2,20.5,24.2,26.8,29.2";
+const TRANSITION_COMPARE_TIMES = "1.84,2.24,2.48,13.84,18.56,28.36";
 
 async function fileExists(p) {
   try {
@@ -100,15 +103,40 @@ async function findAllPngs(dir) {
   return found;
 }
 
+async function runCliCompare(cliPath, refVideo, reproMp4, outPng, timesCsv) {
+  const { stdout } = await execFileAsync(
+    process.execPath,
+    [
+      cliPath,
+      "compare",
+      refVideo,
+      reproMp4,
+      "--out", outPng,
+      "--times", timesCsv,
+      "--diff-mask",
+      "--left-label", "REF",
+      "--right-label", "REPRO-V3",
+    ],
+    { cwd: REPO_ROOT, maxBuffer: 8 * 1024 * 1024 },
+  );
+  const report = JSON.parse(stdout);
+  assert.ok((await stat(outPng)).size > 5000, `${path.basename(outPng)} must be non-empty`);
+  assert.ok(Number.isFinite(report.overallSsim), `compare (${path.basename(outPng)}) must report finite overallSsim`);
+  return report;
+}
+
 async function main() {
   const t0 = Date.now();
   await ensureDistBuilt();
 
   const { normalizeScene, renderContactSheet, renderVideo } = await import("../../dist/index.js");
 
-  // Step 1-3: Prepare fixtures, UI screens, and scene JSON
+  // Step 1-3: Prepare fonts & fixtures, UI screens, and scene JSON
   const fixtures = await prepareFixtures({ outDir: OUT_DIR });
-  const screens = await generateUiScreens({ outDir: OUT_DIR });
+  const screens = await generateUiScreens({
+    outDir: OUT_DIR,
+    fontPaths: fixtures.fonts.paths,
+  });
   const { scenePath, scene } = await buildScene({
     outDir: OUT_DIR,
     act2Path: fixtures.act2Path,
@@ -116,7 +144,9 @@ async function main() {
     act4Path: screens.act4Path,
     act5Path: screens.act5Path,
     logoPath: screens.logoPath,
+    studioBackdropPath: screens.studioBackdropPath,
     audioPath: fixtures.audioPath,
+    fontPaths: fixtures.fonts.paths,
   });
 
   const timeline = normalizeScene(scene);
@@ -155,27 +185,25 @@ async function main() {
   });
   assert.ok((await stat(sheetPng)).size > 5000, "repro-sheet.png must be non-empty");
 
-  // Step 7: CLI compare against reference video with --diff-mask
+  // Step 7: CLI compare against reference video (main acts + transition keyframes)
   const comparePng = path.join(OUT_DIR, "compare.png");
+  const transitionsComparePng = path.join(OUT_DIR, "transitions-compare.png");
   const cliPath = path.join(REPO_ROOT, "dist", "cli.js");
-  const { stdout: cmpStdout } = await execFileAsync(
-    process.execPath,
-    [
-      cliPath,
-      "compare",
-      fixtures.referenceVideo,
-      reproMp4,
-      "--out", comparePng,
-      "--times", "1.0,2.8,6.0,12.5,14.2,17.2,20.5,24.2,26.8,29.2",
-      "--diff-mask",
-      "--left-label", "REF",
-      "--right-label", "REPRO-V3",
-    ],
-    { cwd: REPO_ROOT, maxBuffer: 8 * 1024 * 1024 },
+
+  const compareReport = await runCliCompare(
+    cliPath,
+    fixtures.referenceVideo,
+    reproMp4,
+    comparePng,
+    MAIN_COMPARE_TIMES,
   );
-  const compareReport = JSON.parse(cmpStdout);
-  assert.ok((await stat(comparePng)).size > 5000, "compare.png must be non-empty");
-  assert.ok(Number.isFinite(compareReport.overallSsim), "compare must report finite overallSsim");
+  const transitionsReport = await runCliCompare(
+    cliPath,
+    fixtures.referenceVideo,
+    reproMp4,
+    transitionsComparePng,
+    TRANSITION_COMPARE_TIMES,
+  );
 
   // Step 8: Verify zero leaked temp PNGs under OUT_DIR
   const allPngs = await findAllPngs(OUT_DIR);
@@ -197,6 +225,7 @@ async function main() {
     for (const [src, name] of [
       [sheetPng, "repro-sheet.png"],
       [comparePng, "compare.png"],
+      [transitionsComparePng, "transitions-compare.png"],
     ]) {
       const dst = path.join(brainDir, name);
       await copyFile(src, dst);
@@ -209,10 +238,15 @@ async function main() {
       {
         ok: true,
         elapsedSec: Number(((Date.now() - t0) / 1000).toFixed(2)),
+        fonts: {
+          uiFontFamily: screens.uiFontFamily,
+          manifest: fixtures.fonts.report,
+        },
         scenePath,
         reproMp4,
         sheetPng,
         comparePng,
+        transitionsComparePng,
         copiedBrainFiles,
         probe,
         renderTimingMs: {
@@ -226,6 +260,11 @@ async function main() {
           overallSsim: compareReport.overallSsim,
           overallMeanColorDelta: compareReport.overallMeanColorDelta,
           pairs: compareReport.pairs,
+        },
+        transitionsCompare: {
+          overallSsim: transitionsReport.overallSsim,
+          overallMeanColorDelta: transitionsReport.overallMeanColorDelta,
+          pairs: transitionsReport.pairs,
         },
         leakedTempPngCount: leakedPngs.length,
       },
