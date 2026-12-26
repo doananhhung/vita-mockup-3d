@@ -6,6 +6,7 @@ import {
   analyzeRecording,
   analyzeReferenceVideo,
   APPROVAL_PARTS,
+  ASPECT_RESOLUTIONS,
   approveScene,
   compareVideos,
   compareWithApproval,
@@ -19,6 +20,7 @@ import {
   hashRecording,
   inspectMedia,
   isApproval,
+  keepApprovedFiles,
   listDevices,
   listEnvPresets,
   listGuideTopics,
@@ -33,8 +35,10 @@ import {
   probeSceneFrame,
   readGuideTopic,
   renderContactSheet,
+  renderFinal,
   renderPreview,
-  renderVideo,
+  reformatScene,
+  restoreApproved,
   reviewMoments,
   runBenchmark,
   runBenchmarkV2,
@@ -43,7 +47,6 @@ import {
   validateSceneAny,
   type AnySceneConfig,
   type AspectRatioId,
-  type CritiqueIssue,
   type PacingBlueprintId,
   type SafeZonePresetId,
   type SchemaSectionId,
@@ -149,8 +152,21 @@ const COMMANDS: Record<string, CommandSpec> = {
     positionals: 1,
   },
   approve: {
-    usage: "approve <scene.json> --save <approved.json> [--overwrite]",
-    values: ["--save"],
+    usage: "approve <scene.json> --save <approved.json> [--keep-files <folder>] [--overwrite]",
+    values: ["--save", "--keep-files"],
+    switches: ["--overwrite"],
+    positionals: 1,
+  },
+  reformat: {
+    usage: `reformat <scene.json> --aspect 9:16|4:5|1:1|16:9 --save <new-scene.json> ${SAFE_ZONE_USAGE} [--overwrite]`,
+    values: ["--aspect", "--save", "--safe-zone"],
+    choices: { "--aspect": Object.keys(ASPECT_RESOLUTIONS), "--safe-zone": SAFE_ZONES },
+    switches: ["--overwrite"],
+    positionals: 1,
+  },
+  restore: {
+    usage: "restore <approved.json> --save <scene.json> [--files <folder>] [--overwrite]",
+    values: ["--save", "--files"],
     switches: ["--overwrite"],
     positionals: 1,
   },
@@ -176,7 +192,7 @@ const COMMANDS: Record<string, CommandSpec> = {
     switches: ["--no-grid", "--no-boxes", "--draft", "--overwrite"],
   },
   "diff-scene": {
-    usage: `diff-scene <before.json|approved.json> <after.json> [--allow <${APPROVAL_PARTS.join("|")},...>]`,
+    usage: `diff-scene <before.json|approved.json> <after.json> [--allow <${APPROVAL_PARTS.join("|")}[@id],...>]`,
     values: ["--allow"],
     positionals: 2,
   },
@@ -501,8 +517,40 @@ async function handleApprove(rest: string[]): Promise<void> {
   const saveFile = parseFlag(rest, "--save");
   if (!sceneFile || sceneFile.startsWith("--") || !saveFile) throw new Error(usage("approve"));
   const approval = await approveScene(await readAndValidateScene(sceneFile));
+  const keepFolder = parseFlag(rest, "--keep-files");
+  const kept = keepFolder ? await keepApprovedFiles(approval, keepFolder) : undefined;
   await writeScene(saveFile, approval, rest.includes("--overwrite"), [sceneFile]);
-  console.log(JSON.stringify({ ok: true, savedApproval: saveFile, files: approval.files }, null, 2));
+  console.log(JSON.stringify({
+    ok: true, savedApproval: saveFile, build: approval.build, files: approval.files, ...(kept ? { kept } : {}),
+    ...(kept ? {} : { nextStep: "Only the hashes of the files are kept. With --keep-files <folder> the files are copied too, and restore can bring them back." }),
+  }, null, 2));
+}
+
+async function handleReformat(rest: string[]): Promise<void> {
+  const sceneFile = rest[0];
+  const saveFile = parseFlag(rest, "--save");
+  const aspect = parseFlag(rest, "--aspect") as AspectRatioId | undefined;
+  if (!sceneFile || sceneFile.startsWith("--") || !saveFile || !aspect) throw new Error(usage("reformat"));
+  const given = await readAndValidateScene(sceneFile);
+  if (given.schemaVersion !== "2.0") throw new Error('Only scenes with schemaVersion "2.0" can be reformatted.');
+  const safeZone = parseSafeZoneFlag(rest);
+  const { scene, ...result } = await reformatScene({ scene: given, resolution: ASPECT_RESOLUTIONS[aspect], ...(safeZone ? { safeZone } : {}) });
+  await writeScene(saveFile, scene, rest.includes("--overwrite"), [sceneFile]);
+  const { ok, ...details } = result;
+  console.log(JSON.stringify({ ok, savedScene: saveFile, ...details, nextStep: ok ? "Look at it with contact-sheet before rendering." : "Fix the errors in issues in the saved scene." }, null, 2));
+  if (!ok) process.exitCode = 1;
+}
+
+async function handleRestore(rest: string[]): Promise<void> {
+  const approvedFile = rest[0];
+  const saveFile = parseFlag(rest, "--save");
+  if (!approvedFile || approvedFile.startsWith("--") || !saveFile) throw new Error(usage("restore"));
+  const { scene, ...result } = await restoreApproved(await readApproval(approvedFile), parseFlag(rest, "--files"));
+  await writeScene(saveFile, scene, rest.includes("--overwrite"), [approvedFile]);
+  console.log(JSON.stringify({
+    ok: true, savedScene: saveFile, ...result,
+    ...(result.sameBuild === true ? {} : { nextStep: "It was approved with another build of this package, which can draw it differently. Compare a render with the approved video." }),
+  }, null, 2));
 }
 
 async function handleRender(rest: string[]): Promise<void> {
@@ -515,55 +563,26 @@ async function handleRender(rest: string[]): Promise<void> {
   const isDraft = rest.includes("--draft");
   const approvedFile = parseFlag(rest, "--approved");
   if (rest.includes("--allow") && !approvedFile) throw new Error("--allow needs --approved.");
-  if (approvedFile) {
-    const approval = await compareWithApproval(await readApproval(approvedFile), scene, allowedParts(rest));
-    if (!approval.ok) {
-      console.log(JSON.stringify({ ok: false, blockedByApproval: true, approval, nextStep: "Undo the changes in notAllowed, or name their part in --allow if they are wanted." }, null, 2));
-      process.exitCode = 1;
-      return;
-    }
-  }
-  let critiqueWarnings: CritiqueIssue[] = [];
-  if (!isDraft && !rest.includes("--skip-critique")) {
-    const critique = await critiqueScene({ scene });
-    critiqueWarnings = critique.issues;
-    if (!critique.ok) {
-      console.log(
-        JSON.stringify(
-          {
-            ok: false,
-            blockedByCritique: true,
-            critique,
-            nextStep: "Fix critique errors above (check suggestedFix), or re-run with --skip-critique to override.",
-          },
-          null,
-          2,
-        ),
-      );
-      process.exitCode = 1;
-      return;
-    }
-  }
   const cacheDir = parseFlag(rest, "--cache-dir");
-  const renderResult = await renderVideo({
-    scene,
-    outputPath: outFile,
-    overwrite: rest.includes("--overwrite"),
-    draft: isDraft,
-    allowContentProblems: rest.includes("--skip-critique"),
+  const cancel = new AbortController();
+  const stop = (name: string) => cancel.abort(new Error(`Stopped by ${name}; nothing was written.`));
+  for (const name of ["SIGINT", "SIGTERM"]) process.once(name, () => stop(name));
+  const { ok, ...result } = await renderFinal({
+    scene, outputPath: outFile, overwrite: rest.includes("--overwrite"), draft: isDraft, skipCritique: rest.includes("--skip-critique"), signal: cancel.signal,
+    ...(approvedFile ? { approval: await readApproval(approvedFile), allow: allowedParts(rest) } : {}),
     ...(cacheDir ? { cacheDir } : {}),
   });
-  console.log(
-    JSON.stringify(
-      {
-        ...renderResult,
-        ...(critiqueWarnings.length > 0 ? { critiqueWarnings } : {}),
-        nextStep: "Verify final frames with `probe` or side-by-side `compare <a.mp4> <b.mp4> --out cmp.png --diff-mask` before finalizing.",
-      },
-      null,
-      2,
-    ),
-  );
+  const nextStep = "blockedBy" in result
+    ? result.blockedBy === "approval"
+      ? "Undo the changes in notAllowed, or name their part in --allow if the creator wants them. For one place only write part@id, for example copy@cta."
+      : "Fix critique errors above (check suggestedFix). --skip-critique renders anyway, and the result is marked as bypassed."
+    : result.acceptance.status === "verified"
+      ? "Look at the video, for example with `contact-sheet` or `compare`, before it goes out."
+      : "This is not a finished video: see acceptance.reasons.";
+  // The names of 2.3.1 and before, for programs that read them.
+  const blocked = "blockedBy" in result ? { [result.blockedBy === "critique" ? "blockedByCritique" : "blockedByApproval"]: true } : {};
+  console.log(JSON.stringify({ ok, ...blocked, ...result, nextStep }, null, 2));
+  if (!ok) process.exitCode = 1;
 }
 
 async function handleAnalyzeRef(rest: string[]): Promise<void> {
@@ -784,6 +803,10 @@ async function main(): Promise<void> {
       return handleSwapRecording(rest);
     case "approve":
       return handleApprove(rest);
+    case "reformat":
+      return handleReformat(rest);
+    case "restore":
+      return handleRestore(rest);
     case "diff-scene":
       return handleDiffScene(rest);
     case "compose":
@@ -794,7 +817,7 @@ async function main(): Promise<void> {
       return handleBench(rest);
     default:
       console.error(
-        "Commands: preflight | schema [scene|shot|overlay|audio] | devices | guide [topic] [--json] | compose [--theme ...] [--blueprint ...] [--aspect ...] [--clip <f>] [--wide-clip <f>] [--device <id>] [--out <f>] | inspect <file> | cutout <file> --rect x,y,w,h --out <png> | analyze-app <recording> [--out <png>] | moments <scene.json> [--out <png>] [--confirm --save <f>] | swap-recording <scene.json> --from <f> --to <f> --save <f> [--out <png>] | approve <scene.json> --save <f> | analyze-ref <ref.mp4> [--out <png>] | compare <a.mp4> <b.mp4> --out <png> [--times ...] [--diff-mask] | probe --scene <f> --out <png> [--time N | --shot id] | diff-scene <v1.json> <v2.json> [--allow <parts>] | validate <scene.json> [--critique] | critique <scene.json> | preview --scene <f> --out <png> | contact-sheet --scene <f> --out <png> | render --scene <f> --out <mp4> [--draft] [--approved <f> --allow <parts>] [--skip-critique] | bench [--v2]",
+        "Commands: preflight | schema [scene|shot|overlay|audio] | devices | guide [topic] [--json] | compose [--theme ...] [--blueprint ...] [--aspect ...] [--clip <f>] [--wide-clip <f>] [--device <id>] [--out <f>] | inspect <file> | cutout <file> --rect x,y,w,h --out <png> | analyze-app <recording> [--out <png>] | moments <scene.json> [--out <png>] [--confirm --save <f>] | swap-recording <scene.json> --from <f> --to <f> --save <f> [--out <png>] | approve <scene.json> --save <f> [--keep-files <dir>] | restore <approved.json> --save <f> | reformat <scene.json> --aspect 4:5 --save <f> | analyze-ref <ref.mp4> [--out <png>] | compare <a.mp4> <b.mp4> --out <png> [--times ...] [--diff-mask] | probe --scene <f> --out <png> [--time N | --shot id] | diff-scene <v1.json> <v2.json> [--allow <parts>] | validate <scene.json> [--critique] | critique <scene.json> | preview --scene <f> --out <png> | contact-sheet --scene <f> --out <png> | render --scene <f> --out <mp4> [--draft] [--approved <f> --allow <parts>] [--skip-critique] | bench [--v2]",
       );
       process.exitCode = 1;
   }

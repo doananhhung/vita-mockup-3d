@@ -35,6 +35,7 @@ export {
   overlayButtonShapeSchema,
   momentSchema,
   overlaySchema,
+  purposeSchema,
   recordingSchema,
   safeZonePresetSchema,
   sceneConfigSchema,
@@ -84,6 +85,7 @@ export {
   type ShotConfig,
   type ShotKind,
   type ShotTransitionType,
+  type VideoPurpose,
   type ViewportPlacementConfig,
 } from "./scene/schema.js";
 export {
@@ -201,7 +203,14 @@ export {
 export { hashRecording, type MomentIssue, type MomentIssueCode, type MomentReport, type MomentSighting } from "./director/moments.js";
 export { analyzeRecording, type AnalyzeRecordingOptions, type RecordingAnalysis, type RecordingEvent } from "./director/recording.js";
 export { confirmRecordings, reviewMoments, swapRecording, type MomentMatch, type ReviewMomentsResult, type SwapRecordingResult } from "./director/swap.js";
-export { APPROVAL_PARTS, approveScene, compareWithApproval, isApproval, parseApprovalParts, type ApprovalPart, type ApprovalReport, type SceneApproval } from "./director/approved.js";
+export {
+  APPROVAL_PARTS, approveScene, compareWithApproval, isApproval, keepApprovedFiles, parseApprovalParts, restoreApproved,
+  type ApprovalAllowance, type ApprovalChange, type ApprovalPart, type ApprovalReport, type RestoredScene, type SceneApproval,
+} from "./director/approved.js";
+export { reformatScene, type ReformatOptions, type ReformatResult } from "./director/reformat.js";
+export { renderFinal, type Acceptance, type RenderFinalOptions, type RenderFinalResult } from "./director/final.js";
+export { ASPECT_RESOLUTIONS } from "./director/guide.js";
+export { getBuildInfo, type BuildInfo } from "./build-info.js";
 export { cutOut, type CutOutOptions } from "./media/cutout.js";
 export {
   composeSceneBlueprint,
