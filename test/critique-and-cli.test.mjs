@@ -38,7 +38,7 @@ async function runCli(args, expectFailure = false) {
 
 async function verifyGuidesAndRecipes() {
   const topics = listGuideTopics();
-  assert.equal(topics.length, 7);
+  assert.equal(topics.length, 8);
   for (const topic of topics) {
     const content = await readGuideTopic(topic.id);
     assert.ok(content.markdown.length > 200, `Guide "${topic.id}" looks unexpectedly short`);
@@ -180,11 +180,11 @@ async function verifyImageScrimContrastCases() {
 
 async function verifyCliCommands() {
   const guideList = await runCli(["guide", "--json"]);
-  assert.equal(JSON.parse(guideList.stdout).topics.length, 7);
+  assert.equal(JSON.parse(guideList.stdout).topics.length, 8);
   const guideTypo = await runCli(["guide", "typography"]);
   assert.ok(guideTypo.stdout.includes("editorial_clean"));
   const devicesOut = JSON.parse((await runCli(["devices"])).stdout);
-  assert.equal(devicesOut.guideTopics.length, 7);
+  assert.equal(devicesOut.guideTopics.length, 8);
   assert.equal(devicesOut.recipes.length, 5);
 
   const badScenePath = path.join(OUT_DIR, "bad-scene.json");

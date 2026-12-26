@@ -58,7 +58,7 @@ npx vita-mockup-3d preflight
 # 2. List bundled devices, lighting/typography presets, recipes, and guide topics
 npx vita-mockup-3d devices
 
-# 3. Read concise domain theory by topic (workflow | lighting | camera-and-shots | color-and-background | typography | audio-and-music | recipes)
+# 3. Read concise domain theory by topic (workflow | lighting | camera-and-shots | color-and-background | typography | audio-and-music | storytelling-and-copy | recipes)
 npx vita-mockup-3d guide typography
 
 # 4. Inspect a screen recording (resolution, VFR detection, audio)

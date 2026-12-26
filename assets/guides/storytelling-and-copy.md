@@ -1,0 +1,43 @@
+# Kể chuyện và viết lời quảng cáo (`storytelling-and-copy`)
+
+Máy tính được góc quay, thời lượng và chỗ đặt chữ. Chọn điều đáng kể và viết lời là việc của người làm hoặc Agent. Tài liệu này giúp phần đó. Phần viết chữ dựa trên hướng dẫn của Hùng Đoàn trong bản 2.5.0.
+
+## Chọn điều để kể
+
+Đừng đi lần lượt từng tab. Xem `analyze-app`, rồi trả lời ba câu:
+
+1. Người xem đang vướng chuyện gì, ngay hôm nay?
+2. Thao tác nào trong bản quay gỡ chuyện đó?
+3. Màn hình nào chứng minh là đã xong? Đó là kết quả (`"kind": "result"`), và video phải cho thấy nó.
+
+Một quảng cáo ngắn chỉ nên có một kết quả và một đến ba thao tác dẫn tới nó.
+
+| Phần trong brief | Vai trò | Ví dụ cho app đặt sân |
+| :--- | :--- | :--- |
+| `hook` | một đến ba chữ rất ngắn, đúng tình huống của người xem | "Tối nay" / "đánh cầu" / "không?" |
+| `problem` | điều bực mình khi chưa có app | "Sân nào còn?" |
+| `promise` | điều người xem nhận được, không phải tên tính năng | "Sân trống *gần bạn*" |
+| `moments` | nói thêm điều hình chưa nói; "" nếu hình đã đủ rõ | "Chọn giờ" |
+| `strengths` | một câu ngắn để nghỉ mắt | "Rủ thêm bạn đi" |
+| `cta` | việc làm tiếp theo, gọi đúng tên | "Đặt sân tối nay" |
+
+## Viết lời
+
+| Tránh | Nên viết |
+| :--- | :--- |
+| Tên tính năng: "Theo dõi chỉ số" | Điều người dùng cảm nhận: "Biết đêm qua bạn ngủ đủ chưa" |
+| Gộp nhiều ý: "Tính năng X, Y, Z trong tầm tay" | Một ý rõ nhất |
+| Tự khen: "Trải nghiệm đỉnh cao", "Giao diện hiện đại" | Để hình tự chứng minh, không viết |
+| Khẩu hiệu chung: "Một chạm cho mọi hóa đơn" | Việc cụ thể mà bản quay cho thấy |
+| "Khám phá ngay", "Tìm hiểu thêm" | Động từ của chính app: "Tạo ghi chú đầu tiên" |
+
+- Hai đến sáu từ một dòng, tối đa hai dòng. Đọc thành tiếng: vấp thì viết lại.
+- Không mở nhiều câu liên tiếp bằng cùng một động từ.
+- Con số, giá, "miễn phí", "nhanh nhất" chỉ dùng khi người dùng đưa hoặc nhìn thấy trong bản quay.
+- Tô màu nhấn bằng `*...*` cho đúng từ mang ý chính, không tô cả câu.
+
+## Tự hỏi trước khi render
+
+1. Tắt tiếng, xem bảng khung hình: có hiểu app làm gì và được gì không?
+2. Thay tên app khác vào, lời còn đúng không? Còn đúng thì lời quá chung.
+3. Bỏ một cảnh bất kỳ, có mất ý không? Không mất thì bỏ (`without`).

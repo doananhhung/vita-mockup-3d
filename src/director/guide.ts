@@ -283,6 +283,7 @@ const GUIDES_DIR = path.join(PACKAGE_ROOT, "assets", "guides");
 
 export type GuideTopicId =
   | "workflow"
+  | "storytelling-and-copy"
   | "lighting"
   | "camera-and-shots"
   | "color-and-background"
@@ -318,6 +319,7 @@ const GUIDE_CATALOG: readonly GuideTopicSummary[] = [
   { id: "color-and-background", title: "Phối màu & dựng nền có điểm nhấn", summary: "Tách khối thiết bị, nền sáng studio, spotlight halo và ảnh hậu cảnh." },
   { id: "typography", title: "Typography chống AI slop & safe-zone", summary: "4 bộ preset chữ, căn trục giữa 9:16, phông tiếng Việt Sandbox và vùng nút che." },
   { id: "audio-and-music", title: "Âm thanh 3 rãnh & prompt nhạc", summary: "Mức dB chuẩn, tự hạ nhạc sidechaincompress và công thức prompt Generate music." },
+  { id: "storytelling-and-copy", title: "Kể chuyện và viết lời", summary: "Chọn điều để kể, viết lời cho từng phần của brief và ba câu tự hỏi trước khi render." },
   { id: "recipes", title: "Chọn kịch bản và công thức", summary: "3 kịch bản quảng cáo hoàn chỉnh và khi nào dùng, cùng 5 công thức màu theo ngành hàng." },
 ] as const;
 

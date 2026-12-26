@@ -47,6 +47,7 @@ npx vita-mockup-3d moments scene.v1.json --confirm --save scene.v2.json
 | Colour, theme, pace, music | Letter colours that can be read on them |
 | Whether it is a good ad: look at it | What is measurably wrong with it |
 
+- Read `guide storytelling-and-copy` before you write the words.
 - `missing` in the output is what only you or the creator can answer. Do not fill it with invented facts.
 - `decisions` says for each shot what was chosen, why, and what else there is. When the creator wants another view for one shot, put it in `choices` of the brief: `"choices": { "endcard": "name and button only" }`. `without` leaves shots out, `variant` gives other camera moves.
 - The scene is an ordinary scene. Edit it like any other; nothing binds it to the brief.
@@ -108,7 +109,7 @@ A portrait recording on the inner display is cropped to a third of its height. W
 ## 2. Standard 3-Step Workflow
 
 1. **Preflight & catalog check:** Run `npx vita-mockup-3d preflight` and `npx vita-mockup-3d devices` once per session to verify WASM SIMD, FFmpeg, `@napi-rs/canvas`, lighting/typography presets, and recipes.
-2. **Consult focused theory on demand:** Run `npx vita-mockup-3d guide <topic>` for only the area you are tuning (`workflow`, `lighting`, `camera-and-shots`, `color-and-background`, `typography`, `audio-and-music`, `recipes`).
+2. **Consult focused theory on demand:** Run `npx vita-mockup-3d guide <topic>` for only the area you are tuning (`workflow`, `lighting`, `camera-and-shots`, `color-and-background`, `storytelling-and-copy`, `typography`, `audio-and-music`, `recipes`).
 3. **Inspect source media:** Run `npx vita-mockup-3d inspect <clip.mp4>` to verify resolution, duration, VFR status, and audio tracks.
 4. **Author versioned scenes (`scene.v1.json`, `scene.v2.json`):** Never overwrite an approved scene config. Validate schema and aesthetics together:
    ```bash
