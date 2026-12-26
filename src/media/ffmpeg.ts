@@ -1,11 +1,13 @@
-import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn as spawnProcess, type ChildProcess } from "node:child_process";
 import { access, stat } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
+import { killOnCancel } from "../cancel.js";
 import { TIME_TOLERANCE_SEC, type ClipTimeline } from "./clip.js";
 
 const execFileAsync = promisify(execFile);
+const spawn = ((command: string, args: string[], options: object) => killOnCancel(spawnProcess(command, args, options))) as typeof spawnProcess;
 
 const ffprobeStreamSchema = z.object({
   codec_type: z.string(),

@@ -48,7 +48,8 @@ import {
 } from "../media/ffmpeg.js";
 import { renderClipSoundBed } from "../media/clip-sound.js";
 import { solveActionShot, type ActionWarning } from "../director/action.js";
-import { checkSceneMoments, findPlaceholders, findRepeatedParts, findTextsCrossingPhones, screenLocator, type MomentIssue, type MomentReport, type MomentScene, type MomentSighting } from "../director/moments.js";
+import { onCancel, throwIfCancelled, withCancel } from "../cancel.js";
+import { checkSceneMoments, findDoubtfulMoments, findRepeatedParts, findUnsaid, findTextsCrossingPhones, screenLocator, type MomentIssue, type MomentReport, type MomentScene, type MomentSighting } from "../director/moments.js";
 import { prepareOutput, publishOutput } from "../media/publish.js";
 import { createLayerClips, openScreenFrames, prepareDeviceClip, type DeviceScreens, type LayerClip, type ScreenFrames } from "../media/screen.js";
 import {
@@ -833,9 +834,10 @@ function spawnPass1Worker(
   cacheDir: string,
   groups: WorkerShotGroup[],
   workers: Worker[],
+  stop: SharedArrayBuffer,
 ): Promise<void> {
   return new Promise<void>((resolve, reject) => {
-    const worker = new Worker(workerScriptUrl, { workerData: { ...model, cacheDir, groups } });
+    const worker = new Worker(workerScriptUrl, { workerData: { ...model, cacheDir, groups, stop } });
     workers.push(worker);
     let settled = false;
     worker.on("message", (msg: { ok: boolean; error?: string }) => {
@@ -859,6 +861,19 @@ function spawnPass1Worker(
   });
 }
 
+const WORKER_EXIT_MS = 5000;
+
+async function endWorker(worker: Worker): Promise<void> {
+  if (worker.threadId === -1) return;
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([
+    new Promise<void>((resolve) => worker.once("exit", () => resolve())),
+    new Promise<void>((resolve) => { timer = setTimeout(resolve, WORKER_EXIT_MS); }),
+  ]);
+  clearTimeout(timer);
+  await worker.terminate();
+}
+
 export async function renderMissingPass1GroupsInWorkers(params: {
   glbPath: string;
   foldRigJson?: string | undefined;
@@ -869,14 +884,20 @@ export async function renderMissingPass1GroupsInWorkers(params: {
   const buckets = distributeWorkerBuckets(params.groups, params.workerCount);
   const workerScriptUrl = new URL("./pass1-worker.js", import.meta.url);
   const workers: Worker[] = [];
+  const stop = new SharedArrayBuffer(4);
+  const stopWorkers = () => Atomics.store(new Int32Array(stop), 0, 1);
+  const forget = onCancel(stopWorkers);
   try {
     await Promise.all(
       buckets.map((groups) =>
-        spawnPass1Worker(workerScriptUrl, { glbPath: params.glbPath, foldRigJson: params.foldRigJson }, params.cacheDir, groups, workers),
+        spawnPass1Worker(workerScriptUrl, { glbPath: params.glbPath, foldRigJson: params.foldRigJson }, params.cacheDir, groups, workers, stop),
       ),
     );
   } finally {
-    await Promise.all(workers.map((worker) => worker.terminate()));
+    forget();
+    // They end after their current frame. Ending them at once would leave half-written files in the cache.
+    stopWorkers();
+    await Promise.all(workers.map((worker) => endWorker(worker)));
   }
 }
 
@@ -1297,14 +1318,14 @@ function invert3([a, b, c, d, e, f, g, h, i]: number[]): number[] | null {
  * names in `recordings`. Takes the timeline of `applyActions`.
  */
 export async function checkMoments(timeline: NormalizedTimeline, runtimeOverrides?: Partial<RuntimeConfig>): Promise<MomentReport> {
-  if (timeline.recordings.length === 0) return { issues: findPlaceholders(timeline.overlays), sightings: [] };
+  if (timeline.recordings.length === 0) return { issues: findUnsaid(timeline), sightings: [] };
   return withMomentScene(timeline, runtimeOverrides, checkSceneMoments);
 }
 
-/** Parts of a recording that play in more than one shot, and texts that a moving phone passes under. Takes seconds, so only `critique` asks. */
+/** Parts of a recording that play in more than one shot, texts that a moving phone passes under, and moments that do not fit their recording. Takes seconds, so only `critique` asks. */
 export async function checkStaging(timeline: NormalizedTimeline, runtimeOverrides?: Partial<RuntimeConfig>): Promise<MomentIssue[]> {
   if (timeline.shots.every((shot) => shot.kind !== "device")) return [];
-  return withMomentScene(timeline, runtimeOverrides, async (scene) => [...(await findRepeatedParts(scene)), ...findTextsCrossingPhones(scene)]);
+  return withMomentScene(timeline, runtimeOverrides, async (scene) => [...(await findRepeatedParts(scene)), ...findTextsCrossingPhones(scene), ...(await findDoubtfulMoments(timeline))]);
 }
 
 async function withMomentScene<T>(timeline: NormalizedTimeline, runtimeOverrides: Partial<RuntimeConfig> | undefined, use: (scene: MomentScene) => Promise<T>): Promise<T> {
@@ -1748,6 +1769,8 @@ export interface RenderVideoOptions {
    */
   allowContentProblems?: boolean;
   runtime?: Partial<RuntimeConfig>;
+  /** Stops the render: its processes and workers end, and no output or temporary file is left. */
+  signal?: AbortSignal;
 }
 
 export interface RenderVideoResult {
@@ -1893,6 +1916,7 @@ async function renderMissingStep1Inline(
         sessionsByHdr.set(group.hdrPath, session);
       }
       for (const task of group.tasks) {
+        throwIfCancelled();
         await renderAndStorePass1Task(session, cache, group.cacheKey, group.setupJson, task);
         rendered += 1;
       }
@@ -2072,6 +2096,7 @@ async function encodeShotStep2Frames(params: EncodeShotStep2Params): Promise<{ r
   let readMs = 0;
   let localFrame = 0;
   for await (const frame of composeShotFrames(params, shotFrameSetup(params, bgRgb))) {
+    throwIfCancelled();
     readMs += frame.readMs;
     if (params.inlineStep3) await params.inlineStep3.pushShotFrame(params.shot.shotIndex, localFrame, frame.frameRgb);
     else await params.encoder.writeFrame(frame.frameRgb);
@@ -2235,6 +2260,7 @@ async function tryServeStep2CacheHit(params: Step2HitParams): Promise<RenderVide
   }
     await params.verify();
   } catch {
+    throwIfCancelled(); // Then nothing is wrong with the cached video.
     await rm(cachedStep2Path, { force: true });
     return null;
   }
@@ -2274,7 +2300,15 @@ function buildRenderVideoResult(params: {
   };
 }
 
-export async function renderVideo(options: RenderVideoOptions): Promise<RenderVideoResult> {
+/**
+ * Renders a scene and refuses one whose content is not ready. It does not run `critiqueScene` and knows of no
+ * approval; `renderFinal` does both and says whether the video may be called finished.
+ */
+export function renderVideo(options: RenderVideoOptions): Promise<RenderVideoResult> {
+  return withCancel(options.signal, () => renderSceneVideo(options));
+}
+
+async function renderSceneVideo(options: RenderVideoOptions): Promise<RenderVideoResult> {
   const single = asSingleScene(options.scene, options);
   if (single) return renderSingleVideo(options, single);
   const wallStart = performance.now();
@@ -2324,6 +2358,7 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
   const verify = () =>
     verifyOutput(output.tempPath, { ...timeline.resolution, frames: timeline.outputTotalFrames, fps: timeline.fps, hasAudio });
   const publish = async () => {
+    throwIfCancelled();
     await output.publish();
     // The video is in place; failing to trim the cache must not report it as failed.
     await step2Cache.touchAndEnforceBudget(step2CacheKey, new Set(flatStep1Keys)).catch(() => {});

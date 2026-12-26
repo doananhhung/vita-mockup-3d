@@ -5,6 +5,7 @@
  * `renderer.ts`, which does not have these yet.
  */
 import path from "node:path";
+import { throwIfCancelled } from "../cancel.js";
 import { computePass1CacheKey, Pass1Cache, type CachedPass1Frame } from "./cache.js";
 import type { RenderWarning } from "../media/clip.js";
 import { resolveRuntimeConfig, type RuntimeConfig } from "../config.js";
@@ -416,6 +417,7 @@ export async function renderSingleVideo(options: RenderVideoOptions, scene: Scen
       const session = new wasm.MockupSession(glbBytes, hdrBytes, foldRigJson(meta));
       try {
         for (const task of missingTasks) {
+          throwIfCancelled();
           const frame = await renderAndStore(session, task.frameIndex, task.poseJson);
           if (firstByPose.size === 1) singleBody = frame;
           pass1RenderedFrames += 1;
@@ -481,6 +483,7 @@ export async function renderSingleVideo(options: RenderVideoOptions, scene: Scen
     encoder = openVideoEncodePipe(encodeOpts);
     if (clip) reader = clip.openReader(clip.frames.map((_, i) => i));
     for (let i = 0; i < totalFrames; i++) {
+      throwIfCancelled();
       const tRead = performance.now();
       const index = bodyIndices[i]!;
       const changedPose = index !== bodyIndices[i - 1];
@@ -540,6 +543,7 @@ export async function renderSingleVideo(options: RenderVideoOptions, scene: Scen
       fps: scene.fps,
       hasAudio: encodeOpts.audio !== undefined,
     });
+    throwIfCancelled();
     await output.publish();
     // The video is in place; failing to trim the cache must not report it as failed.
     await cache.enforceDiskBudget(cacheKey).catch(() => {});

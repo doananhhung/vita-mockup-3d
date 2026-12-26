@@ -242,6 +242,8 @@ interface DiskCacheItem {
   mtimeMs: number;
 }
 
+const ABANDONED_AFTER_MS = 24 * 3600 * 1000;
+
 async function collectStep2Items(step2Dir: string): Promise<DiskCacheItem[]> {
   let files: string[];
   try {
@@ -252,11 +254,16 @@ async function collectStep2Items(step2Dir: string): Promise<DiskCacheItem[]> {
   }
   const items: DiskCacheItem[] = [];
   for (const fileName of files) {
-    if (!fileName.endsWith(".mp4") || fileName.includes(".tmp-")) continue;
+    if (!fileName.endsWith(".mp4")) continue;
     const fullPath = path.join(step2Dir, fileName);
     try {
       const fileStat = await stat(fullPath);
       if (!fileStat.isFile()) continue;
+      if (fileName.includes(".tmp-")) {
+        // A render writes to its file all the time, so an old one belongs to a program that was killed.
+        if (Date.now() - fileStat.mtimeMs > ABANDONED_AFTER_MS) await rm(fullPath, { force: true });
+        continue;
+      }
       items.push({
         kind: "step2",
         key: fileName.slice(0, -4),

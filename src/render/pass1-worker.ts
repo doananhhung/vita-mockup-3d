@@ -21,6 +21,8 @@ interface WorkerInitData {
   setupJson?: string;
   tasks?: Array<{ frameIndex: number; poseJson: string }>;
   groups?: WorkerShotGroup[];
+  /** Set to 1 to end the work after the current frame, so that no half-written file stays behind. */
+  stop?: SharedArrayBuffer;
 }
 
 interface WasmPass1Handle {
@@ -62,9 +64,11 @@ async function processShotGroup(
   session: WasmSessionHandle,
   diskCache: Pass1Cache,
   group: WorkerShotGroup,
+  stop: Int32Array | undefined,
 ): Promise<number> {
   let completed = 0;
   for (const task of group.tasks) {
+    if (stop && Atomics.load(stop, 0) !== 0) throw new Error("stopped");
     const handle = session.render_pass1_frame(group.setupJson, task.poseJson);
     try {
       await diskCache.put(group.cacheKey, task.frameIndex, {
@@ -93,6 +97,7 @@ async function runWorker(): Promise<void> {
   const glbBytes = await readFile(data.glbPath);
   const diskCache = new Pass1Cache(data.cacheDir, 0, Number.MAX_SAFE_INTEGER);
   const sessionsByHdr = new Map<string, WasmSessionHandle>();
+  const stop = data.stop ? new Int32Array(data.stop) : undefined;
 
   try {
     let completed = 0;
@@ -103,7 +108,7 @@ async function runWorker(): Promise<void> {
         session = new wasm.MockupSession(glbBytes, hdrBytes, data.foldRigJson);
         sessionsByHdr.set(group.hdrPath, session);
       }
-      completed += await processShotGroup(session, diskCache, group);
+      completed += await processShotGroup(session, diskCache, group, stop);
     }
     parentPort?.postMessage({ ok: true, completed });
   } finally {
