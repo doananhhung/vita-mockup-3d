@@ -5,6 +5,9 @@
 - Software CPU rasterizer core (`core/`) adapted from [`fframes-three-d`](https://github.com/dmtrKovalenko/fframes), Copyright (c) 2025-2026 Dmitriy Kovalenko, licensed under the MIT License.
 
 - Ranking of interface colours in `src/director/recording.ts` follows `analyze-app` of vita-mockup-3d 2.5.0 by Hùng Đoàn (466d55f).
+- `assets/guides/storytelling-and-copy.md` builds on the guide of the same name in vita-mockup-3d 2.5.0 by Hùng Đoàn (466d55f).
+- `SAME_FRAMING` in `src/director/critique.ts` follows `MONOTONOUS_SHOT_LAYOUT` of vita-mockup-3d 2.5.0 by Hùng Đoàn (466d55f).
+- Drawing a phone that stands still once, in version 2.0 scenes, follows the held poses of AI Director by hadatttt (22dfc65).
 
 ## Downloaded phone models
 

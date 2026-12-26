@@ -158,21 +158,24 @@ function beatsOf(moments: MomentConfig[], endSec: number, size: { width: number;
   return beats;
 }
 
-/** Camera moves that end on the whole phone beside its title. `sec` is the length of the shot. */
-function wholeMoves(look: Look, sec: number, lean: 1 | -1): Array<{ name: string; motion: Motion; settledSec: number }> {
+/** Camera moves that end on the whole phone beside its title, turned by `restYaw`. `sec` is the length of the shot. */
+function wholeMoves(look: Look, sec: number, lean: 1 | -1, restYaw?: number): Array<{ name: string; motion: Motion; settledSec: number }> {
   const at = (distance: number) => besideTitle(look, distance);
   const settle = Math.min(0.9, sec * 0.45);
   return [
     { name: "pull back from the detail", settledSec: settle, motion: camera(
-      view(0, [-10, lean * 12, lean * 7], 0.24, [0.004, 0], "linear"), view(settle, [2, -lean * 8, 0], 0.4, at(0.4), "ease_out_cubic"), view(sec, [2, lean * 2, 0], 0.385, at(0.385), "ease_in_out_sine")) },
+      view(0, [-10, lean * 12, lean * 7], 0.24, [0.004, 0], "linear"), view(settle, [2, -lean * 8, 0], 0.4, at(0.4), "ease_out_cubic"), view(sec, [2, restYaw === undefined ? lean * 2 : -lean * restYaw, 0], 0.385, at(0.385), "ease_in_out_sine")) },
     { name: "swing around", settledSec: settle, motion: camera(
-      view(0, [6, lean * 46, lean * 8], 0.42, at(0.42), "linear", [lean * 0.03, -0.01, 0]), view(settle, [4, lean * 14, lean * 2], 0.4, at(0.4), "ease_out_cubic"), view(sec, [2, lean * 5, 0], 0.385, at(0.385), "ease_in_out_sine")) },
+      view(0, [6, lean * 46, lean * 8], 0.42, at(0.42), "linear", [lean * 0.03, -0.01, 0]), view(settle, [4, lean * Math.max(14, (restYaw ?? 0) + 4), lean * 2], 0.4, at(0.4), "ease_out_cubic"), view(sec, [2, lean * (restYaw ?? 5), 0], 0.385, at(0.385), "ease_in_out_sine")) },
     { name: "tip up from below", settledSec: settle, motion: camera(
-      view(0, [-40, lean * 10, lean * 20], 0.38, at(0.38), "linear", [0, -0.05, 0]), view(settle, [-8, lean * 8, lean * 4], 0.395, at(0.395), "ease_out_cubic"), view(sec, [0, lean * 3, 0], 0.385, at(0.385), "ease_in_out_sine")) },
+      view(0, [-40, lean * 10, lean * 20], 0.38, at(0.38), "linear", [0, -0.05, 0]), view(settle, [-8, lean * 8, lean * 4], 0.395, at(0.395), "ease_out_cubic"), view(sec, [0, lean * (restYaw ?? 3), 0], 0.385, at(0.385), "ease_in_out_sine")) },
     { name: "push in slowly", settledSec: 0.3, motion: camera(
-      view(0, [4, -lean * 18, 0], 0.44, at(0.44), "linear"), view(sec, [2, -lean * 6, 0], 0.385, at(0.385), "ease_in_out_sine")) },
+      view(0, [4, -lean * ((restYaw ?? 6) + 12), 0], 0.44, at(0.44), "linear"), view(sec, [2, -lean * (restYaw ?? 6), 0], 0.385, at(0.385), "ease_in_out_sine")) },
   ];
 }
+
+/** Before and after it the phone faces the viewer, so a step keeps it turned; shot after shot would look alike otherwise. */
+const STEP_YAW_DEG = 18;
 
 function revealMoves(look: Look, sec: number, lean: 1 | -1): Array<{ name: string; motion: Motion; settledSec: number }> {
   const at = (distance: number) => besideTitle(look, distance);
@@ -285,7 +288,7 @@ function momentPlans(material: Material): Plan[] {
       texts: text ? [caption(look, id, text)] : [],
     }] : []);
     const closeUps = [...close(`close-up, leaning ${lean > 0 ? "left" : "right"}`, lean > 0 ? "left" : "right"), ...close(`close-up, leaning ${lean > 0 ? "right" : "left"}`, lean > 0 ? "right" : "left"), ...close("close-up, upright", "none")];
-    const wholes = rotated(wholeMoves(look, sec, lean), i > 0 && beats[i - 1]!.kind === "action" ? 0 : i + variant).map(({ name, motion, settledSec }): Take => ({
+    const wholes = rotated(wholeMoves(look, sec, lean, beat.kind === "action" ? STEP_YAW_DEG : undefined), i > 0 && beats[i - 1]!.kind === "action" ? 0 : i + variant).map(({ name, motion, settledSec }): Take => ({
       name, shot: { id, durationSec: sec, shadow: NO_SHADOW, motion, screenSegment: segment }, texts: text ? [{ ...title(look, id, text), fromSec: Math.min(settledSec, sec / 2) }] : [],
     }));
     const closeFirst = beat.kind === "action" ? area < LARGE_AREA : area < SMALL_AREA;

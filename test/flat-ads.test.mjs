@@ -57,3 +57,16 @@ test("a caption card is never shown without its first word", async () => {
     assert.equal(cardAlpha(1), 255);
   }
 });
+
+test("three shots in a row that end on the same picture of a phone are named, other framings are not", async () => {
+  const upright = { preset: "gentle_float", yawStartDeg: 0, yawEndDeg: 0, pitchDeg: 0 };
+  const same = async (shots) => {
+    const { issues } = await critiqueScene({ scene: { schemaVersion: "2.0", purpose: "mood", deviceId: "iphone-18-pro-max", resolution: { width: 540, height: 960 }, fps: 10, shots: shots.map((shot, i) => ({ id: `s${i}`, durationSec: 1, ...shot })) } });
+    return issues.filter(({ code }) => code === "SAME_FRAMING").map(({ measuredValue }) => measuredValue.match(/\((.*)\)/)[1]);
+  };
+  const [a, turned, word] = [{ motion: upright }, { motion: { ...upright, yawStartDeg: 25, yawEndDeg: 25 } }, { kind: "graphic" }];
+  assert.deepEqual(await same([a, a, a, a]), ["s0, s1, s2, s3"]);
+  assert.deepEqual(await same([a, a, turned, a, a]), []);
+  assert.deepEqual(await same([a, a, word, a, a]), []);
+  assert.deepEqual(await same([a, a, { ...a, framing: "top_heavy" }]), []);
+});

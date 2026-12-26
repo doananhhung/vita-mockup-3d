@@ -43,6 +43,7 @@ export type CritiqueIssueCode =
   | "LOW_DEVICE_SEPARATION"
   | "STEEP_VIEWING_ANGLE"
   | "FLAT_CAMERA"
+  | "SAME_FRAMING"
   | "LATE_PHONE"
   | "SMALL_PROJECTED_SCREEN"
   | "HEADLINE_TOO_LONG"
@@ -389,6 +390,41 @@ const LATEST_PHONE_SEC = 2;
 const LIVELY_ANGLE_DEG = 15;
 /** An ad with fewer phone shots than this is too short to need a mix of angles. */
 const MIN_SHOTS_FOR_ANGLE_MIX = 3;
+
+/** Closer than this, two shots end on what looks like the same picture of a phone. */
+const SAME_PLACE_RATIO = 0.04;
+const SAME_HEIGHT_RATIO = 0.06;
+const SAME_TURN_DEG = 10;
+
+/**
+ * Phone after phone at the same place and size looks like slides. Follows MONOTONOUS_SHOT_LAYOUT of 2.5.0 by
+ * Hùng Đoàn (466d55f), but measures where the phone ends up instead of comparing preset names.
+ */
+function checkSameFraming(timeline: NormalizedTimeline, checkpoints: ProjectedCheckpoint[], issues: CritiqueIssue[]): void {
+  if (timeline.schemaVersion !== "2.0") return;
+  const { width, height } = timeline.resolution;
+  const ends = timeline.shots.map((shot) => (shot.kind === "device" && shot.devices.length === 1 ? checkpoints.filter((c) => c.shotId === shot.id && c.deviceLayerId).at(-1) : undefined));
+  const alike = (a: ProjectedCheckpoint, b: ProjectedCheckpoint): boolean => {
+    const [p, q] = [a.deviceBbox, b.deviceBbox];
+    return Math.abs(p.x + p.width / 2 - q.x - q.width / 2) <= SAME_PLACE_RATIO * width && Math.abs(p.y + p.height / 2 - q.y - q.height / 2) <= SAME_PLACE_RATIO * height &&
+      Math.abs(p.height - q.height) <= SAME_HEIGHT_RATIO * height && Math.abs(a.yawDeg - b.yawDeg) % 360 <= SAME_TURN_DEG && Math.abs(a.viewAngleDeg - b.viewAngleDeg) <= SAME_TURN_DEG;
+  };
+  for (let from = 0; from < ends.length; ) {
+    let to = from + 1;
+    while (ends[from] && ends[to] && alike(ends[from]!, ends[to]!)) to++;
+    if (to - from >= MIN_SHOTS_FOR_ANGLE_MIX) {
+      const ids = timeline.shots.slice(from, to).map((shot) => shot.id);
+      issues.push({
+        code: "SAME_FRAMING", severity: "warning", shotId: ids[1]!,
+        measuredValue: `${ids.length} shots in a row end with the phone at the same place and size (${ids.join(", ")})`,
+        threshold: `fewer than ${MIN_SHOTS_FOR_ANGLE_MIX}`,
+        message: "The phone comes to rest the same way shot after shot, so the ad looks like slides.",
+        suggestedFix: `Turn the phone the other way, come closer, or put a shot without a phone between them. Start with "${ids[1]}".`,
+      });
+    }
+    from = to;
+  }
+}
 
 /** Flat close-ups are fine one at a time. An ad in which most phone shots are flat is not worth its 3D. */
 function checkCameraVariety(timeline: NormalizedTimeline, checkpoints: ProjectedCheckpoint[], issues: CritiqueIssue[]): void {
@@ -868,6 +904,7 @@ export async function critiqueScene(options: CritiqueSceneOptions): Promise<Crit
     }
   }
   checkCameraVariety(timeline, checkpoints, issues);
+  checkSameFraming(timeline, checkpoints, issues);
   checkFirstPhone(timeline, issues);
   const probe = createFrameProbe(options, timeline);
   try {

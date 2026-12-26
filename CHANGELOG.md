@@ -11,6 +11,7 @@ A contribution build. It does not continue 2.4 to 2.6 of the main branch.
 
 ### Added
 - `direct`: works out an ad from a brief, which says what the video is for, what happens in the recording, and the words. The shots, their lengths and cameras follow from it, and every choice is listed and can be changed. `direct --draft` starts the brief from a recording.
+- `guide storytelling-and-copy`: what to tell and how to word it, based on the guide of 2.5.0 by Hùng Đoàn (466d55f).
 - `improve`: repairs what `critique` measures and numbers can repair, in rounds that are logged and can be gone back to. It keeps words, order and requirements.
 - Issues of `critique` carry the repair as numbers in `fix` where there is one.
 - `renderFinal`, and `acceptance` in the output of `render`: `verified`, `unverified`, `bypassed` or `draft`, with the reasons, the hash of the video and the build that made it.
@@ -35,11 +36,13 @@ A contribution build. It does not continue 2.4 to 2.6 of the main branch.
 - A result has to be in the picture for at least a second. `minVisibleSec` can ask for more, not for less.
 - `screenSegment.playAtSec` holds the recording until a time in the shot. `compose --clip` uses it to wait while the phone shows its back.
 - `critique` warns with `TEXT_CROSSES_PHONE` when a moving phone passes under a text, and says when to start the text. The titles of `whole` and, in wide pictures, `trio` in `kinetic_launch` wait for the phone.
+- `critique` warns with `SAME_FRAMING` when three or more shots in a row end with the phone at the same place, size and angle. Follows `MONOTONOUS_SHOT_LAYOUT` of 2.5.0 by Hùng Đoàn (466d55f), measured in the picture.
 - `critique` warns with `REPEATED_PART` when a change of the recording, such as a page that opens, plays in two shots.
 - In `kinetic_launch` the back of the phone rises under the last opening text, 1.5 s into the ad.
 - The 9:16 storyboards keep their texts clear of the TikTok, Reels and Shorts buttons.
 
 ### Changed
+- A phone that stands still is drawn once in version 2.0 scenes too, whatever its motion preset, and frames that repeat are not composed again. The idea is from the held poses of AI Director by hadatttt (22dfc65).
 - `audio.normalizeLoudness` is on for a mix with music or a voice unless the scene says otherwise, so an ad is as loud as others.
 - The back of the Galaxy S26 Ultra looks like frosted glass. It looked like polished metal, and turned from white to dark grey as the phone turned.
 - A final render refuses template text in square brackets. `--draft` and `--skip-critique` still render it.
