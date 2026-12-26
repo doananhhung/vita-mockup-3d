@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, rmSync, statfsSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
+import { Worker } from "node:worker_threads";
 import { approveScene, confirmRecordings, renderFinal, renderVideo } from "../dist/index.js";
 import { ffmpeg, freshDir } from "./helpers.mjs";
 
@@ -89,6 +90,28 @@ test("a stopped render ends its work and leaves no output and no half-written fi
     const next = await renderVideo({ scene: long, outputPath: file("stopped.mp4"), overwrite: true, cacheDir, draft: false, runtime });
     assert.equal(next.outputTotalFrames, 40);
     rmSync(file("stopped.mp4"));
+  }
+});
+
+test("a drawing thread that dies is reported, leaves nothing behind, and does not spoil the next render", { timeout: 100000 }, async (t) => {
+  const long = { ...listed, resolution: { width: 360, height: 640 }, shots: [{ ...listed.shots[0], durationSec: 4 }] };
+  const on = Worker.prototype.on;
+  t.after(() => { Worker.prototype.on = on; });
+  for (const [pass, afterMs] of [["pass1", 600], ["pass2", 300]]) {
+    let killed = 0;
+    // Ends the first thread of this pass from outside, as running out of memory would.
+    Worker.prototype.on = function (event, listener) {
+      if (event === "exit" && killed === 0) {
+        killed++;
+        setTimeout(() => this.terminate(), afterMs);
+      }
+      return on.call(this, event, listener);
+    };
+    const options = { scene: long, outputPath: file("dead.mp4"), cacheDir: file("dead-cache"), runtime: { workerCount: 3, enableStep2Cache: false } };
+    await assert.rejects(renderVideo(options), new RegExp(`${pass === "pass1" ? "Pass 1" : "Pass 2"} worker exited unexpectedly`), pass);
+    Worker.prototype.on = on;
+    assert.deepEqual([killed, existsSync(file("dead.mp4")), temporary(dir), children()], [1, false, [], []], pass);
+    assert.equal((await renderVideo({ ...options, outputPath: file("alive.mp4"), overwrite: true })).outputTotalFrames, 40);
   }
 });
 
