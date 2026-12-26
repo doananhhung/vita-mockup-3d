@@ -35,7 +35,7 @@ export interface PacingBlueprintSummary {
   summary: string;
 }
 
-const ASPECT_RESOLUTIONS: Readonly<Record<AspectRatioId, { width: number; height: number }>> = {
+export const ASPECT_RESOLUTIONS: Readonly<Record<AspectRatioId, { width: number; height: number }>> = {
   "9:16": { width: 1080, height: 1920 },
   "4:5": { width: 1080, height: 1350 },
   "1:1": { width: 1080, height: 1080 },
@@ -467,7 +467,8 @@ const SCHEMA_SECTIONS: Readonly<Record<Exclude<SchemaSectionId, "all">, string>>
     '- ScreenSegment: { path, startSec?, endSec?, playAtSec? (seconds into the shot; the first picture waits until then), playbackRate?: 0.25..4, holdEndFrame?, keepAudio?, fit?: "contain"|"cover", padRgb? }',
     '- beatSync?: { bpm?: 40..240, beatTimesSec?: number[], offsetSec?, snapMode?: "nearest"|"floor"|"ceil" } (bpm or beatTimesSec)',
     '- shots: Shot[] (1..32, total <= 60s), overlays?: Overlay[] (max 64), audio?: Audio',
-    '- recordings?: [{ path, sha256?, moments?: [{ id, kind: "action"|"result", startSec, endSec?, rect?: [x,y,w,h], expect?, minVisibleSec?: 1..30 }] }] (max 8; what the video must show of each recording. Times in seconds and rect in pixels of the recording. An action needs endSec, a result must stay minVisibleSec, default 1. Leave sha256 to the moments command)',
+    '- purpose?: "feature_demo"|"tutorial"|"brand"|"device"|"mood" (what the video is for. feature_demo has to show a result, tutorial an action and its result, both with a rect in recordings; the others promise nothing about the app. A scene with recordings and no purpose counts as feature_demo; one that plays a recording and has neither is refused)',
+    '- recordings?: [{ path, sha256?, moments?: [{ id, kind: "action"|"result", startSec, endSec?, rect?: [x,y,w,h], expect?, minVisibleSec?: 1..30, check? }] }] (max 8; what the video must show of each recording. Times in seconds and rect in pixels of the recording. An action needs endSec, a result must stay minVisibleSec, default 1. check is an open point that swap-recording writes: settle it, then remove it. Leave sha256 to the moments command)',
   ].join("\n"),
   shot: [
     '## Shot (shots[])',

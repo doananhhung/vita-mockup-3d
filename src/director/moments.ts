@@ -10,10 +10,10 @@ import path from "node:path";
 import { TIME_TOLERANCE_SEC } from "../media/clip.js";
 import type { LayerClip } from "../media/screen.js";
 import type { MeasuredOverlayPlacement } from "../render/overlay.js";
-import { analyzeRecording, type RecordingRect } from "./recording.js";
-import { MIN_RESULT_SEC, type MomentConfig, type NormalizedTimeline, type RecordingConfig, type ResolvedOverlay, type ResolvedShot } from "../scene/schema.js";
+import { analyzeRecording, type RecordingAnalysis, type RecordingRect } from "./recording.js";
+import { MIN_RESULT_SEC, type MomentConfig, type NormalizedTimeline, type RecordingConfig, type ResolvedOverlay, type ResolvedShot, type VideoPurpose } from "../scene/schema.js";
 
-export type MomentIssueCode = "PLACEHOLDER_TEXT" | "RECORDING_CHANGED" | "RECORDING_NOT_CONFIRMED" | "MOMENT_NOT_SHOWN" | "MOMENT_HIDDEN" | "REPEATED_PART" | "TEXT_CROSSES_PHONE";
+export type MomentIssueCode = "PLACEHOLDER_TEXT" | "RECORDING_CHANGED" | "RECORDING_NOT_CONFIRMED" | "MOMENT_NOT_SHOWN" | "MOMENT_HIDDEN" | "MOMENT_MISSING" | "MOMENT_UNRESOLVED" | "MOMENT_WITHOUT_PLACE" | "PURPOSE_NOT_STATED" | "MOMENT_LOOKS_WRONG" | "REPEATED_PART" | "TEXT_CROSSES_PHONE";
 
 export interface MomentIssue {
   code: MomentIssueCode;
@@ -34,9 +34,11 @@ export interface MomentSighting {
   kind: MomentConfig["kind"];
   /** Seconds of the finished video during which the moment is on, in one shot. */
   shots: Array<{ shotId: string; deviceId: string; fromSec: number; toSec: number }>;
-  /** How long it is on screen, and how much of that a viewer can see. */
+  /** How long it is on screen, and how much of that a viewer can see. Of a result, the longest time without a break. */
   shownSec: number;
   readableSec: number;
+  /** Height of ordinary letters of the recording when it is seen best, in pixels of a frame whose short side is 1080. */
+  letterPx?: number;
 }
 
 /** A display in one frame: takes a point of the frame in pixels to its place on the display, both 0 to 1 inside. */
@@ -67,6 +69,12 @@ const MIN_ACTION_SHARE = 0.9;
 /** Share of the area of a moment that has to be in view, and share of its time during which it is. */
 const MIN_AREA_IN_VIEW = 0.85;
 const MIN_ACTION_READABLE_SHARE = 0.6;
+/** A longer action that is over sooner in the video, because it plays faster, cannot be followed. */
+const MIN_ACTION_SEC = 0.6;
+/** Ordinary letters of an app are about this share of its width high. */
+const LETTER_SHARE = 0.03;
+/** Below this height, in pixels of a frame whose short side is 1080, letters are a grey line: too small, or seen from the side. */
+const MIN_LETTER_PX = 8;
 /** Views are checked this often, up to this many per phone and moment. */
 const VIEW_STEP_SEC = 0.2;
 const MAX_VIEWS = 24;
@@ -194,7 +202,7 @@ function playedSec(played: Array<{ showing: Showing; frames: number[] }>, moment
 }
 
 const TURNED_AWAY = "turned away from the camera";
-type Obstacle = "outside the frame" | typeof TURNED_AWAY | "blurred" | "faded out" | "behind another phone" | `behind the overlay "${string}"`;
+type Obstacle = "outside the frame" | typeof TURNED_AWAY | "too small or too much from the side to make out" | "blurred" | "faded out" | "behind another phone" | `behind the overlay "${string}"`;
 
 /** Why most of the area cannot be seen, or `null` when it can. */
 function findObstacle(area: Rect01, view: FrameView, placements: MeasuredOverlayPlacement[], frame: { width: number; height: number }): Obstacle | null {
@@ -220,6 +228,24 @@ function findObstacle(area: Rect01, view: FrameView, placements: MeasuredOverlay
   return [...lost].reduce((most, entry) => (entry[1] > most[1] ? entry : most))[0];
 }
 
+/**
+ * Height of ordinary letters of the recording in the frame, across the direction in which they are squeezed
+ * the most. So a phone that is far away and one seen from the side are judged alike.
+ */
+function letterHeight(area: Rect01, clip: LayerClip, view: FrameView, frame: { width: number; height: number }): number | null {
+  const { visibleSource, screenRect, texture, source } = clip.fit;
+  const [u, v] = [area.x + area.width / 2, area.y + area.height / 2];
+  const step = 0.01;
+  const [left, right, top, bottom] = [view.toFrame(u - step, v), view.toFrame(u + step, v), view.toFrame(u, v - step), view.toFrame(u, v + step)];
+  if (!left || !right || !top || !bottom) return null;
+  // Pixels of the recording that one step covers.
+  const [stepX, stepY] = [(2 * step * visibleSource.width * texture.width) / screenRect.width, (2 * step * visibleSource.height * texture.height) / screenRect.height];
+  const [a, b, c, d] = [(right[0] - left[0]) / stepX, (bottom[0] - top[0]) / stepY, (right[1] - left[1]) / stepX, (bottom[1] - top[1]) / stepY];
+  const [sum, det] = [a * a + b * b + c * c + d * d, a * d - b * c];
+  const smallest = Math.sqrt(Math.max(0, (sum - Math.sqrt(Math.max(0, sum * sum - 4 * det * det))) / 2));
+  return (smallest * LETTER_SHARE * source.width * 1080) / Math.min(frame.width, frame.height);
+}
+
 interface Rect01 { x: number; y: number; width: number; height: number }
 
 /** The area of the moment as shares of the display, or what `fit: "cover"` leaves of it. */
@@ -238,7 +264,7 @@ function areaOnDisplay(clip: LayerClip, rect: MomentConfig["rect"]): { area: Rec
   };
 }
 
-function readableFrames(scene: MomentScene, showing: Showing, frames: number[], moment: MomentConfig): { frames: number[]; obstacle?: { what: string; timeSec: number } } {
+function readableFrames(scene: MomentScene, showing: Showing, frames: number[], moment: MomentConfig): { frames: number[]; letterPx?: number; obstacle?: { what: string; timeSec: number } } {
   if (!moment.rect) return { frames };
   const { timeline } = scene;
   const { shot, deviceIndex, display, clip } = showing;
@@ -248,14 +274,41 @@ function readableFrames(scene: MomentScene, showing: Showing, frames: number[], 
   const step = Math.max(1, Math.round(VIEW_STEP_SEC * timeline.fps), Math.ceil(frames.length / MAX_VIEWS));
   const readable: number[] = [];
   let obstacle: { what: string; timeSec: number } | undefined;
+  let letterPx: number | undefined;
   for (let i = 0; i < frames.length; i += step) {
     const group = Math.min(step, frames.length - i);
     const frame = frames[i + (group >> 1)]!;
-    const what = findObstacle(area, scene.viewAt(shot, deviceIndex, frame, display), scene.overlaysAt(timeAt(frame)), timeline.resolution);
+    const view = scene.viewAt(shot, deviceIndex, frame, display);
+    let what = findObstacle(area, view, scene.overlaysAt(timeAt(frame)), timeline.resolution);
+    if (what === null) {
+      const height = letterHeight(area, clip, view, timeline.resolution);
+      if (height !== null && height < MIN_LETTER_PX) what = "too small or too much from the side to make out";
+      if (height !== null) letterPx = Math.max(letterPx ?? 0, height);
+    }
     if (what === null) readable.push(...frames.slice(i, i + group));
     else obstacle ??= { what, timeSec: timeAt(frame) };
   }
-  return { frames: readable, ...(obstacle ? { obstacle } : {}) };
+  return { frames: readable, ...(letterPx !== undefined ? { letterPx: Number(letterPx.toFixed(1)) } : {}), ...(obstacle ? { obstacle } : {}) };
+}
+
+/**
+ * Longest time during which one of these is on, in seconds of the video. Two phones or two shots that show it
+ * at the same time count once, and a cut between two that show it is no break. A crossfade between them is no
+ * break either, but its frames do not count.
+ */
+function longestRunSec(shown: Array<{ showing: Showing; frames: number[] }>, timeline: NormalizedTimeline): number {
+  const on = new Set(shown.flatMap(({ showing: { shot }, frames }) => frames.map((frame) => shot.outputStartFrame + frame)));
+  const fades = timeline.shots.flatMap(({ outputStartFrame, transitionIn }) => Array.from({ length: transitionIn.overlapFrames }, (_, i) => outputStartFrame + i));
+  const faded = new Set(fades);
+  let [longest, run, last] = [0, 0, -1];
+  for (const frame of [...on].sort((a, b) => a - b)) {
+    let next = last + 1;
+    while (next < frame && faded.has(next)) next++;
+    run = next === frame ? run + 1 : 1;
+    longest = Math.max(longest, run);
+    last = frame;
+  }
+  return longest / timeline.fps;
 }
 
 /** What to change so that the recording reaches the moment. */
@@ -301,6 +354,25 @@ const AROUND_CHANGE_SEC = 0.05;
 /** Share of the recording a change has to cover. A blinking cursor or the clock may play twice; a typed word may not. */
 const MIN_NOTICED_AREA = 0.005;
 
+const analyses = new Map<string, Promise<RecordingAnalysis>>();
+const MAX_KEPT_ANALYSES = 8;
+
+/** Every change of a recording. Several checks ask for it, and it takes about a second. */
+async function changesOf(file: string): Promise<RecordingAnalysis> {
+  const { size, mtimeMs } = await stat(file.replace(/^file:/i, ""));
+  const key = `${path.resolve(file)}|${size}|${mtimeMs}`;
+  const known = analyses.get(key);
+  const analyze = () => analyzeRecording({ videoPath: file, maxEvents: Number.MAX_SAFE_INTEGER });
+  // Another render may have started it and been stopped.
+  if (known) return known.catch(analyze);
+  const analysis = analyze();
+  analyses.set(key, analysis);
+  // One that failed or was stopped says nothing about the next attempt.
+  analysis.catch(() => analyses.delete(key));
+  if (analyses.size > MAX_KEPT_ANALYSES) analyses.delete(analyses.keys().next().value!);
+  return analysis;
+}
+
 /** Changes of a recording that the viewer sees play in more than one shot, such as the same page opening twice. */
 export async function findRepeatedParts(scene: MomentScene): Promise<MomentIssue[]> {
   const { timeline } = scene;
@@ -315,7 +387,7 @@ export async function findRepeatedParts(scene: MomentScene): Promise<MomentIssue
   }
   for (const [file, showings] of byFile) {
     if (new Set(showings.map(({ shot }) => shot)).size < 2) continue;
-    const { media, events } = await analyzeRecording({ videoPath: file, maxEvents: Number.MAX_SAFE_INTEGER });
+    const { media, events } = await changesOf(file);
     for (const event of events) {
       if (event.rect[2] * event.rect[3] < MIN_NOTICED_AREA * media.displayWidth * media.displayHeight) continue;
       const part = { startSec: Math.max(0, event.startSec - AROUND_CHANGE_SEC), endSec: event.endSec + AROUND_CHANGE_SEC };
@@ -336,6 +408,56 @@ export async function findRepeatedParts(scene: MomentScene): Promise<MomentIssue
         threshold: "each change of the recording plays once",
         message: `Shot "${again.id}" plays a change that the viewer has just seen in "${shots[0]!.id}".`,
         suggestedFix: `Start the recording in "${again.id}" after ${seconds(event.endSec)}, when the picture has settled, or show another part.`,
+      });
+    }
+  }
+  return issues;
+}
+
+/** Changes this long before the time given for a result can still be what it is the result of. */
+const EARLY_SEC = 0.3;
+
+/**
+ * Compares what the author says about a recording with what happens in it. Nobody but the author knows what
+ * a change means, but where nothing changes there is no action, and no result of one.
+ */
+export async function findDoubtfulMoments(timeline: NormalizedTimeline): Promise<MomentIssue[]> {
+  const issues: MomentIssue[] = [];
+  for (const { path: file, moments } of timeline.recordings) {
+    const known = moments.filter((moment) => moment.rect);
+    if (known.length === 0) continue;
+    const analysis = await changesOf(file).catch(() => null);
+    // A picture does not change, so there is nothing to compare.
+    if (!analysis || analysis.frameCount < 2) continue;
+    const { events } = analysis;
+    const touches = (a: RecordingRect, b: RecordingRect) => a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3];
+    for (const moment of known) {
+      const here = events.filter((event) => touches(event.rect, moment.rect as RecordingRect));
+      const found = moment.kind === "action"
+        ? here.some((event) => event.startSec <= moment.endSec! + EARLY_SEC && event.endSec >= moment.startSec - EARLY_SEC)
+        : here.some((event) => event.startSec <= moment.startSec + EARLY_SEC);
+      if (found) continue;
+      const next = here.find((event) => event.startSec > moment.startSec);
+      issues.push({
+        code: "MOMENT_LOOKS_WRONG", momentId: moment.id,
+        measuredValue: moment.kind === "action" ? `nothing changes there from ${seconds(moment.startSec)} to ${seconds(moment.endSec!)}` : `nothing has changed there by ${seconds(moment.startSec)}`,
+        threshold: moment.kind === "action" ? "something happens during an action" : "a result differs from what was there before",
+        message: `The ${moment.kind} "${moment.id}"${moment.expect ? ` (${moment.expect})` : ""} may have a wrong time or place: ${moment.kind === "action" ? "nothing happens in its rect meanwhile" : "its rect looks the same from the start of the recording on"}.`,
+        suggestedFix: next
+          ? `The place changes from ${seconds(next.startSec)} to ${seconds(next.endSec)}. If that is it, set startSec to ${seconds(moment.kind === "action" ? next.startSec : next.endSec)}${moment.kind === "action" ? ` and endSec to ${seconds(next.endSec)}` : ""}.`
+          : "Run analyze-app on the recording and compare its list of changes with the rect. If the recording starts with the result already there, use one that also shows how it comes about.",
+      });
+    }
+    // What the recording goes on to do, and nobody mentions or shows, may be the result the video is about.
+    const lastResult = Math.max(...moments.filter(({ kind }) => kind === "result").map(({ startSec }) => startSec));
+    const later = events.filter((event) => event.kind === "screen" && event.startSec > lastResult + EARLY_SEC && event.stillSec >= 0.5).at(-1);
+    const id = moments.find(({ kind, startSec }) => kind === "result" && startSec === lastResult)?.id;
+    // With a wrong time, everything that follows comes from that.
+    if (id && later && !issues.some((issue) => issue.momentId === id)) {
+      issues.push({
+        code: "MOMENT_LOOKS_WRONG", momentId: id, measuredValue: `the screen changes again at ${seconds(later.startSec)}`, threshold: "the last result is what the recording ends with",
+        message: `After the result "${id}" the recording goes on to another screen at ${seconds(later.startSec)}, which the scene does not name.`,
+        suggestedFix: "Look at that screen (analyze-app). If it is what the app has done, name it as the result and show it. If it is another feature, leave this as it is.",
       });
     }
   }
@@ -415,13 +537,65 @@ export function findTextsCrossingPhones(scene: MomentScene): MomentIssue[] {
   return issues;
 }
 
+const NEEDED: Record<VideoPurpose, ReadonlyArray<MomentConfig["kind"]>> = { feature_demo: ["result"], tutorial: ["action", "result"], brand: [], device: [], mood: [] };
+
+/** What the video is for. Whoever lists a recording and says nothing else means to show what is in it. */
+export function purposeOf(timeline: NormalizedTimeline): VideoPurpose | undefined {
+  return timeline.purpose ?? (timeline.recordings.length > 0 ? "feature_demo" : undefined);
+}
+
+/** Moments a video for this purpose cannot do without, and which its author has not named. */
+function findMissingMoments(timeline: NormalizedTimeline): MomentIssue[] {
+  const purpose = purposeOf(timeline);
+  if (!purpose) return [];
+  const moments = timeline.recordings.flatMap((recording) => recording.moments);
+  const why = timeline.purpose ? `A video with purpose "${purpose}"` : "A video that lists its recording, and gives no other purpose,";
+  return NEEDED[purpose].flatMap((kind): MomentIssue[] => {
+    const named = moments.filter((moment) => moment.kind === kind);
+    if (named.length === 0) {
+      return [{
+        code: "MOMENT_MISSING", measuredValue: `no ${kind} in recordings`, threshold: `a ${kind}`,
+        message: `${why} has to show ${kind === "result" ? "what the app has done" : "what the user does"}, but the scene names no ${kind}.`,
+        suggestedFix: `Find it in the recording (analyze-app <recording> --out events.png), add it to recordings[].moments with kind "${kind}", its time and rect, and let a shot show it. If the video promises nothing about the app, say so with purpose "brand", "device" or "mood"; that is for the creator to decide.`,
+      }];
+    }
+    const placed = named.some((moment) => moment.rect);
+    return placed ? [] : [{
+      code: "MOMENT_WITHOUT_PLACE", momentId: named[0]!.id, measuredValue: "no rect", threshold: "the rect of the moment in the recording",
+      message: `The ${kind} "${named[0]!.id}" does not say where it is, so nobody can check that a viewer sees it.`,
+      suggestedFix: "Give it a rect: [x, y, width, height] in pixels of the recording. analyze-app lists the place of every change.",
+    }];
+  });
+}
+
+/** Nothing says what the video is for, although its phones play a recording. */
+export function findUnstatedPurpose(timeline: NormalizedTimeline): MomentIssue[] {
+  const isStill = (file: string) => /\.(png|jpe?g|webp|bmp|gif)$/i.test(file);
+  const shot = purposeOf(timeline) ? undefined : timeline.shots.find((candidate) => candidate.devices.some(({ screenSegment }) => screenSegment && !isStill(screenSegment.path)));
+  if (!shot) return [];
+  return [{
+    code: "PURPOSE_NOT_STATED", shotId: shot.id, measuredValue: "no purpose and no recordings in the scene", threshold: "a purpose",
+    message: `Shot "${shot.id}" plays a recording, but the scene does not say what the video is for, so nothing checks that a viewer sees what the app does.`,
+    suggestedFix: 'For a video about the app set purpose "feature_demo" (or "tutorial") and list the recording in recordings with its action and result moments. For one that promises nothing about the app set "brand", "device" or "mood".',
+  }];
+}
+
+/** What is missing from the scene itself, without a look at any recording. */
+export const findUnsaid = (timeline: NormalizedTimeline): MomentIssue[] => [
+  ...findPlaceholders(timeline.overlays), ...findMissingMoments(timeline),
+  ...timeline.recordings.flatMap(({ moments }) => moments.filter((moment) => moment.check).map((moment): MomentIssue => ({
+    code: "MOMENT_UNRESOLVED", momentId: moment.id, measuredValue: moment.check!, threshold: "nothing left to check",
+    message: `The ${moment.kind} "${moment.id}" is not settled: ${moment.check}`,
+    suggestedFix: "Look at the recording (analyze-app), set startSec, endSec and rect, and then take the check field out.",
+  }))),
+];
+
 /** Finds unreplaced template text, recordings that have changed, and moments a viewer does not get to see. */
 export async function checkSceneMoments(scene: MomentScene): Promise<MomentReport> {
   const { timeline } = scene;
   const { fps } = timeline;
-  const issues = findPlaceholders(timeline.overlays);
+  const issues = findUnsaid(timeline);
   const sightings: MomentSighting[] = [];
-  if (timeline.recordings.length === 0) return { issues, sightings };
   const allShowings = await findShowings(scene);
   for (const recording of timeline.recordings) {
     const problem = await findRecordingProblem(recording);
@@ -432,13 +606,16 @@ export async function checkSceneMoments(scene: MomentScene): Promise<MomentRepor
       const impossible = findImpossibleTime(moment, showings);
       const played = showings.map((showing) => ({ showing, frames: framesShowing(showing, moment, timeline) })).filter(({ frames }) => frames.length > 0);
       const views = played.map((entry) => ({ ...entry, view: readableFrames(scene, entry.showing, entry.frames, moment) }));
-      // Two phones may show it at the same time; the better view counts.
-      const best = (count: (entry: (typeof views)[number]) => number) =>
-        [...new Set(views.map(({ showing }) => showing.shot))].reduce((sum, shot) => sum + Math.max(...views.filter((v) => v.showing.shot === shot).map(count)), 0) / fps;
-      const shownSec = best(({ frames }) => frames.length);
-      const readableSec = best(({ view }) => view.frames.length);
+      const seen = views.map(({ showing, view }) => ({ showing, frames: view.frames }));
+      const totalSec = (shown: typeof seen) => new Set(shown.flatMap(({ showing: { shot }, frames }) => frames.map((frame) => shot.outputStartFrame + frame))).size / fps;
+      // A result has to stay for a while. An action may be cut between two keystrokes.
+      const lengthOf = (shown: typeof seen) => (moment.kind === "result" ? longestRunSec(shown, timeline) : totalSec(shown));
+      const shownSec = lengthOf(played);
+      const readableSec = lengthOf(seen);
+      const letterPx = Math.max(0, ...views.map(({ view }) => view.letterPx ?? 0));
       sightings.push({
         recording: recording.path, momentId: moment.id, kind: moment.kind, shownSec: Number(shownSec.toFixed(3)), readableSec: Number(readableSec.toFixed(3)),
+        ...(letterPx > 0 ? { letterPx } : {}),
         shots: played.map(({ showing: { shot, deviceIndex }, frames }) => ({
           shotId: shot.id, deviceId: shot.devices[deviceIndex]!.id,
           fromSec: Number(((shot.outputStartFrame + frames[0]!) / fps).toFixed(3)), toSec: Number(((shot.outputStartFrame + frames[frames.length - 1]! + 1) / fps).toFixed(3)),
@@ -474,6 +651,14 @@ export async function checkSceneMoments(scene: MomentScene): Promise<MomentRepor
           threshold: moment.kind === "result" ? `>= ${seconds(needSec)}` : `>= ${MIN_ACTION_SHARE * 100}% of the action`,
           message: `${name} is ${shownSec > 0 ? "cut short" : "never shown"}: ${measured}.`,
           suggestedFix: adviseTiming(showings, moment, needSec, fps),
+        });
+        continue;
+      }
+      if (moment.kind === "action" && shownSec < Math.min(MIN_ACTION_SEC, needSec) - 1.5 / fps) {
+        issues.push({
+          code: "MOMENT_NOT_SHOWN", momentId: moment.id, ...at, measuredValue: `over in ${seconds(shownSec)}`, threshold: `>= ${seconds(Math.min(MIN_ACTION_SEC, needSec))}`,
+          message: `${name} takes ${seconds(needSec)} in the recording and is over in ${seconds(shownSec)} of the video, too fast to follow.`,
+          suggestedFix: `Lower playbackRate in shot "${played[0]!.showing.shot.id}".`,
         });
         continue;
       }

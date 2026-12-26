@@ -764,10 +764,17 @@ export const shotSchema = strictV2({
 
 export type ShotConfig = z.infer<typeof shotSchema>;
 
-/** Something in a recording that the video must show. */
+/**
+ * What a video is for, which decides what it has to show. `feature_demo`: what the app does, so its result.
+ * `tutorial`: how to do it, so the action and its result. `brand`, `device` and `mood` promise nothing about the app.
+ */
+export const purposeSchema = z.enum(["feature_demo", "tutorial", "brand", "device", "mood"]);
+export type VideoPurpose = z.infer<typeof purposeSchema>;
+
 /** A viewer needs this long to take in a result. A scene can ask for more, not for less. */
 export const MIN_RESULT_SEC = 1;
 
+/** Something in a recording that the video must show. */
 export const momentSchema = strictV2({
   id: z.string().min(1),
   /** `action`: something is done from start to end. `result`: what it led to, visible from its start on. */
@@ -779,6 +786,8 @@ export const momentSchema = strictV2({
   rect: z.tuple([z.number().min(0), z.number().min(0), z.number().positive(), z.number().positive()]).optional(),
   /** What a viewer should see, in words, for whoever looks at the pictures. */
   expect: z.string().max(200).optional(),
+  /** Something open about this moment, written by `swap-recording`. A final video is refused while it is there. */
+  check: z.string().max(300).optional(),
   /** How long a result must stay on screen (default and least: 1). */
   minVisibleSec: z.number().max(30).min(MIN_RESULT_SEC, {
     message: `A viewer needs at least ${MIN_RESULT_SEC} s to take in a result; leave minVisibleSec out. If the result stays in the picture, leave out its endSec too; the held last frame counts. If it passes sooner, end the screenSegment of a shot while it shows, which holds the picture`,
@@ -800,6 +809,8 @@ export type RecordingConfig = z.infer<typeof recordingSchema>;
 
 export const sceneConfigV2Schema = strictV2({
     schemaVersion: z.literal("2.0"),
+    /** Without it, a scene that lists `recordings` counts as a feature demo. */
+    purpose: purposeSchema.optional(),
     deviceId: z.string().min(1).default(DEFAULT_DEVICE_ID),
     /** v2 keeps calibrated Black Titanium (`realistic`) finish only. */
     materialMode: z.literal("realistic").default("realistic"),
@@ -983,6 +994,7 @@ export interface ResolvedShot {
 
 export interface NormalizedTimeline {
   schemaVersion: "1.0" | "2.0";
+  purpose?: VideoPurpose;
   deviceId: string;
   materialMode: "realistic";
   resolution: { width: number; height: number };
@@ -1639,7 +1651,7 @@ function normalizeV2Scene(parsed: SceneConfigV2): NormalizedTimeline {
   const overlays = resolveOverlaysV2(parsed.overlays, resolvedShots, parsed.fps, outputDurationSec, parsed.typographyPreset, isVertical);
   const backgroundOrbs = (parsed.backgroundOrbs ?? []).map((o) => ({ ...o, colorRgb: [...o.colorRgb] as [number, number, number] }));
   return {
-    schemaVersion: "2.0", deviceId: parsed.deviceId, materialMode: parsed.materialMode, resolution: parsed.resolution, fps: parsed.fps,
+    schemaVersion: "2.0", ...(parsed.purpose ? { purpose: parsed.purpose } : {}), deviceId: parsed.deviceId, materialMode: parsed.materialMode, resolution: parsed.resolution, fps: parsed.fps,
     totalFrames: step2Cursor, totalDurationSec: step2Cursor / parsed.fps, outputTotalFrames: outputCursor, outputDurationSec,
     beatSnappedBoundariesSec: beatResult.snappedBoundariesSec, safeZone: parsed.safeZone, typographyPreset: parsed.typographyPreset,
     backgroundOrbs, edgeScrims: parsed.edgeScrims ?? [], overlays, ...(parsed.audio ? { audio: parsed.audio } : {}), shots: resolvedShots,

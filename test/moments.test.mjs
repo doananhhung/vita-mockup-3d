@@ -41,6 +41,8 @@ const base = {
 const whole = (durationSec, extra = {}) => ({ id: "whole", durationSec, motion: { preset: "tilt_settle" }, screenSegment: { path: original }, ...extra });
 const zoom = (durationSec) => ({ id: "zoom", durationSec, motion: { preset: "focus_zoom" }, screenSegment: { path: original }, action: { startSec: TYPING.startSec, endSec: TYPING.endSec, rect: TYPING.rect, tilt: "none" } });
 const withMoments = (shots, moments = [TYPING, SAVED], extra = {}) => ({ ...base, shots, recordings: [{ path: original, moments }], ...extra });
+/** For scenes about one moment only: a video of this kind owes no result. */
+const NO_PROMISE = { purpose: "brand" };
 const codes = (issues) => issues.map((issue) => issue.code);
 const check = async (scene) => checkMoments((await applyActions(normalizeScene(scene))).timeline);
 
@@ -92,7 +94,7 @@ const moving = (...frames) => ({ preset: "keyframes", keyframes: frames.map(([ti
 test("an action that plays while the phone shows its back is not seen", async () => {
   for (const deviceId of ["galaxy-s26-ultra", "iphone-18-pro-max"]) {
     const turned = { id: "turned", durationSec: 2, motion: moving([0, FROM_BEHIND], [2, FROM_BEHIND]), screenSegment: { path: original } };
-    const { issues, sightings } = await check(await confirmRecordings({ ...withMoments([turned], [TYPING]), deviceId }));
+    const { issues, sightings } = await check(await confirmRecordings({ ...withMoments([turned], [TYPING], NO_PROMISE), deviceId }));
     assert.equal(sightings[0].readableSec, 0, deviceId);
     assert.deepEqual(codes(issues), ["MOMENT_HIDDEN"], deviceId);
   }
@@ -102,7 +104,7 @@ test("an action has to be seen once, and may wait for the turn of the phone", as
   const turning = { id: "turning", durationSec: 3, motion: moving([0, FROM_BEHIND], [0.8, FROM_BEHIND], [1.4, FROM_AFAR], [3, FROM_AFAR]) };
   const away = { id: "away", durationSec: 1.5, motion: moving([0, FROM_BEHIND], [1.5, FROM_BEHIND]), screenSegment: { path: original } };
   const result = async (screenSegment) => {
-    const { issues, sightings } = await check(await confirmRecordings({ ...withMoments([away, { ...turning, screenSegment: { path: original, ...screenSegment } }], [TYPING]), deviceId: "iphone-18-pro-max" }));
+    const { issues, sightings } = await check(await confirmRecordings({ ...withMoments([away, { ...turning, screenSegment: { path: original, ...screenSegment } }], [TYPING], NO_PROMISE), deviceId: "iphone-18-pro-max" }));
     return { found: codes(issues), fix: issues[0]?.suggestedFix, readableSec: sightings[0].readableSec };
   };
   const early = await result({ startSec: TYPING.startSec });
@@ -113,14 +115,14 @@ test("an action has to be seen once, and may wait for the turn of the phone", as
   assert.ok(waiting.readableSec >= 0.6 * (TYPING.endSec - TYPING.startSec), String(waiting.readableSec));
 });
 
-const still = (yaw) => moving(...[0, 2].map((timeSec) => [timeSec, { deviceRotationDeg: [0, yaw, 0], cameraPosition: [0, 0, 0.45], cameraTarget: [0, 0, 0] }]));
+const still = (yaw, distance = 0.45) => moving(...[0, 2].map((timeSec) => [timeSec, { deviceRotationDeg: [0, yaw, 0], cameraPosition: [0, 0, distance], cameraTarget: [0, 0, 0] }]));
 
 test("each display of a foldable phone counts when it faces the camera", async () => {
   const wide = { deviceId: "iphone-duo", resolution: { width: 640, height: 360 } };
   // Open, the outer display is on the back; shut, it is on the front.
   for (const [value, yaw, seen] of [[1, 0, true], [0, 0, true], [1, 180, false], [0, 180, true]]) {
-    const shot = { id: "fold", durationSec: 2, screenSegment: { path: original }, coverScreenSegment: { path: original }, foldKeyframes: [{ timeSec: 0, value }], motion: still(yaw) };
-    const { issues } = await check(await confirmRecordings(withMoments([shot], [TYPING], wide)));
+    const shot = { id: "fold", durationSec: 2, screenSegment: { path: original }, coverScreenSegment: { path: original }, foldKeyframes: [{ timeSec: 0, value }], motion: still(yaw, 0.3) };
+    const { issues } = await check(await confirmRecordings(withMoments([shot], [TYPING], { ...wide, ...NO_PROMISE })));
     assert.deepEqual(codes(issues), seen ? [] : ["MOMENT_HIDDEN"], `fold ${value}, turned ${yaw}`);
   }
 });
@@ -142,7 +144,7 @@ test("a scene cannot ask for less than a second of a result, and is told how to 
 
 test("a tap of one frame that no shot plays is reported", async () => {
   const tap = { ...TYPING, id: "tap", startSec: 2, endSec: 2.1 };
-  const { issues } = await check(await confirmRecordings(withMoments([whole(1)], [tap])));
+  const { issues } = await check(await confirmRecordings(withMoments([whole(1)], [tap], NO_PROMISE)));
   assert.deepEqual(codes(issues), ["MOMENT_NOT_SHOWN"]);
 });
 
@@ -151,7 +153,7 @@ test("a phone in front hides a moment with its back, and a foldable phone only w
   const beside = { centerX: 0.72, centerY: 0.5, heightRatio: 0.45 };
   const pair = async (front) => {
     const devices = [{ id: "behind", zIndex: 0, viewport: onLeft, motion: still(0), screenSegment: { path: original } }, { id: "front", zIndex: 1, ...front }];
-    const scene = withMoments([{ id: "pair", durationSec: 2, devices }], [TYPING], { resolution: { width: 640, height: 360 } });
+    const scene = withMoments([{ id: "pair", durationSec: 2, devices }], [TYPING], { ...NO_PROMISE, resolution: { width: 640, height: 360 } });
     return codes((await check(await confirmRecordings(scene))).issues);
   };
   for (const value of [0, 0.5, 1]) {
@@ -252,7 +254,54 @@ test("a result the new recording lacks is reported and not passed over", async (
   const { scene: next, matches, openPoints } = await swapRecording({ scene, fromPath: original, toPath: without });
   assert.equal(matches.find((match) => match.momentId === "saved").result, "missing");
   assert.equal(openPoints.length > 0, true);
-  assert.ok(codes((await check(await confirmRecordings(next))).issues).includes("MOMENT_NOT_SHOWN"));
+  await assert.rejects(confirmRecordings(next), /"saved": Not found/);
+  assert.ok(codes((await check(next)).issues).includes("MOMENT_UNRESOLVED"));
+  // Taking the note out without a look does not help either: the result is not there.
+  const waved = structuredClone(next);
+  delete waved.recordings[0].moments[1].check;
+  assert.ok(codes((await check(await confirmRecordings(waved))).issues).includes("MOMENT_NOT_SHOWN"));
+});
+
+test("of two buttons that light up together, the one of the moment is found", async () => {
+  const two = (name, y) => {
+    const lit = (x, top, w, h) => `drawbox=x=${x}:y=${top}:w=${w}:h=${h}:color=0xFF7A2F:t=fill:enable='gte(t,0.99)'`;
+    const mark = (x, top) => `drawbox=x=${x}:y=${top}:w=26:h=6:color=0xFFFFFF:t=fill`;
+    ffmpeg(["-f", "lavfi", "-i", `color=c=0x181820:s=${W}x${H}:r=20:d=2`, "-vf", [lit(100, y, 70, 44), lit(20, 520, 230, 44), mark(110, y + 10), mark(122, y + 26)].join(","), "-pix_fmt", "yuv420p", file(name)]);
+    return file(name);
+  };
+  const [old, next] = [two("two.mp4", 200), two("two-lower.mp4", 260)];
+  const moments = [{ id: "pick", kind: "action", startSec: 0.8, endSec: 1.1, rect: [98, 198, 74, 48] }];
+  const { matches } = await swapRecording({ scene: { ...base, shots: [whole(2, { screenSegment: { path: old } })], recordings: [{ path: old, moments }] }, fromPath: old, toPath: next });
+  assert.equal(matches[0].result, "moved");
+  assert.ok(Math.abs(matches[0].rect[0] - 98) <= 2 && Math.abs(matches[0].rect[1] - 258) <= 2, JSON.stringify(matches[0]));
+});
+
+test("a result is shown long enough only without a break, and an action not too fast", async () => {
+  const [SEEN, GAP] = [{ ...SAVED, startSec: 2.6 }, { id: "gap", kind: "graphic", durationSec: 0.5 }];
+  const part = (id, durationSec, extra = {}) => whole(durationSec, { id, screenSegment: { path: original, startSec: 2.7 }, ...extra });
+  const issuesOf = async (shots, extra) => codes((await check(await confirmRecordings(withMoments(shots, [SEEN], extra)))).issues);
+  assert.deepEqual(await issuesOf([part("a", 0.7), GAP, part("b", 0.7)]), ["MOMENT_NOT_SHOWN"]);
+  assert.deepEqual(await issuesOf([part("a", 0.7), part("b", 0.7)]), []);
+  // The frames of a crossfade show both shots at once and count for neither.
+  assert.deepEqual(await issuesOf([part("a", 0.7), part("b", 0.7, { transitionIn: { type: "crossfade", durationSec: 0.3 } })]), ["MOMENT_NOT_SHOWN"]);
+  const fast = whole(1, { screenSegment: { path: original, startSec: 0, playbackRate: 4 } });
+  const long = { ...TYPING, startSec: 1, endSec: 2.2 };
+  const { issues } = await check(await confirmRecordings(withMoments([fast], [long], NO_PROMISE)));
+  assert.match(issues[0].message, /too fast to follow/);
+});
+
+test("a result that is there but too small to make out does not count", async () => {
+  const far = whole(3, { screenSegment: { path: original, startSec: 2 }, viewport: { centerX: 0.5, centerY: 0.5, heightRatio: 0.25 } });
+  const { issues } = await check(await confirmRecordings(withMoments([far], [SAVED])));
+  assert.deepEqual(codes(issues), ["MOMENT_HIDDEN"]);
+  assert.match(issues[0].measuredValue + issues[0].message, /too small/);
+});
+
+test("a moment that names a place where nothing happens is doubted", async () => {
+  const doubts = async (moments) => (await critiqueScene({ scene: await confirmRecordings(withMoments([whole(4)], moments, NO_PROMISE)) })).issues.filter(({ code }) => code === "MOMENT_LOOKS_WRONG").map(({ momentId, severity }) => `${momentId} ${severity}`);
+  assert.deepEqual(await doubts([TYPING, SAVED]), []);
+  assert.deepEqual(await doubts([{ ...TYPING, startSec: 0.2, endSec: 0.6 }, SAVED]), ["typing warning"]);
+  assert.deepEqual(await doubts([TYPING, { ...SAVED, startSec: 1.6 }]), ["saved warning"]);
 });
 
 test("a field at another place is found there", async () => {

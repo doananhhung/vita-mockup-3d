@@ -346,7 +346,7 @@ function buildShowcaseOverlays(iconPath) {
 
 function buildShowcaseScene(lightClip, darkClip, iconPath) {
   return {
-    schemaVersion: "2.0",
+    schemaVersion: "2.0", purpose: "device",
     resolution: { width: 360, height: 640 },
     fps: 24,
     safeZone: "none",

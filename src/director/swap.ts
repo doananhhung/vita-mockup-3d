@@ -26,6 +26,9 @@ const MIN_CHANGE = 0.004;
 const SHORT_BREAK_SEC = 0.5;
 /** Width of a whole frame when a moment has to be looked for in another place. */
 const SEARCH_WIDTH = 180;
+/** Width of a whole frame when the places it was found at are compared once more, with what is around them. */
+const COMPARE_AGAIN_WIDTH = 540;
+const MAX_PLACES = 8;
 const PARALLEL_MATCHES = 4;
 const SHEET_CELL_WIDTH = 230;
 
@@ -61,6 +64,44 @@ function scaleRect([x, y, w, h]: readonly [number, number, number, number], from
   return [left, top, Math.max(1, Math.min(to.width - left, Math.round(w * sx))), Math.max(1, Math.min(to.height - top, Math.round(h * sy)))];
 }
 
+/**
+ * Of several places that look alike in a small picture, such as two buttons that light up together, the one
+ * that also fits in a larger one, together with what is around it.
+ */
+async function pickPlace(from: OpenedRecording, to: OpenedRecording, anchorIndex: number, index: number, rect: RecordingRect, places: Array<[number, number]>): Promise<[number, number]> {
+  const scale = COMPARE_AGAIN_WIDTH / from.width;
+  const [own, other] = [from, to].map((recording) => ({ width: COMPARE_AGAIN_WIDTH, height: Math.round((COMPARE_AGAIN_WIDTH * recording.height) / recording.width) }));
+  const pictures: Buffer[] = [];
+  await from.read([anchorIndex], own!, (_, rgb) => pictures.push(Buffer.from(rgb)));
+  await to.read([index], other!, (_, rgb) => pictures.push(Buffer.from(rgb)));
+  const [anchor, picture] = pictures as [Buffer, Buffer];
+  const [left, top, width, height] = rect.map((n) => Math.round(n * scale)) as RecordingRect;
+  const around = Math.round(Math.min(width, height) * 0.25);
+  const reach = Math.ceil(COMPARE_AGAIN_WIDTH / SEARCH_WIDTH);
+  const sizes = { own: own!, other: other! };
+  let best = { misses: Infinity, place: places[0]! };
+  for (const place of places) {
+    const [px, py] = place.map((n) => Math.round((n * COMPARE_AGAIN_WIDTH) / to.width)) as [number, number];
+    for (let sy = -reach; sy <= reach; sy++) {
+      for (let sx = -reach; sx <= reach; sx++) {
+        let [misses, count] = [0, 0];
+        for (let dy = -around; dy < height + around; dy += 2) {
+          for (let dx = -around; dx < width + around; dx += 2) {
+            const [ax, ay, bx, by] = [left + dx, top + dy, px + sx + dx, py + sy + dy];
+            if (ax < 0 || ay < 0 || ax >= sizes.own.width || ay >= sizes.own.height) continue;
+            count++;
+            if (bx < 0 || by < 0 || bx >= sizes.other.width || by >= sizes.other.height) { misses++; continue; }
+            const [a, b] = [(ay * sizes.own.width + ax) * 3, (by * sizes.other.width + bx) * 3];
+            if (Math.abs(anchor[a]! - picture[b]!) + Math.abs(anchor[a + 1]! - picture[b + 1]!) + Math.abs(anchor[a + 2]! - picture[b + 2]!) > 90) misses++;
+          }
+        }
+        if (misses / Math.max(1, count) < best.misses) best = { misses: misses / Math.max(1, count), place: [((px + sx) * to.width) / COMPARE_AGAIN_WIDTH, ((py + sy) * to.width) / COMPARE_AGAIN_WIDTH] };
+      }
+    }
+  }
+  return best.place;
+}
+
 /** Looks for a picture anywhere in the frames. Small pictures, so this only finds what clearly stands out. */
 async function findElsewhere(from: OpenedRecording, to: OpenedRecording, anchorIndex: number, beforeIndex: number, rect: RecordingRect): Promise<{ index: number; rect: RecordingRect } | null> {
   const size = { width: SEARCH_WIDTH, height: Math.round((SEARCH_WIDTH * from.height) / from.width) };
@@ -82,28 +123,36 @@ async function findElsewhere(from: OpenedRecording, to: OpenedRecording, anchorI
   }
   if (points.length < 24) return null;
   const allowed = points.length * SAME_SHARE;
-  let found: { index: number; rect: RecordingRect } | null = null;
+  let found: { index: number; places: Array<[number, number]> } | undefined;
   let previous: Buffer | undefined;
   await to.read(to.probe.timeline.frameTimesSec.map((_, i) => i), target, (index, rgb) => {
     if (found || previous?.equals(rgb)) return;
     previous = Buffer.from(rgb);
-    let best = { misses: allowed, x: -1, y: -1 };
+    const near: Array<{ misses: number; x: number; y: number }> = [];
     for (let y = 0; y + height <= target.height; y++) {
       for (let x = 0; x + width <= target.width; x++) {
         let misses = 0;
         for (const { dx, dy, at } of points) {
           const there = ((y + dy) * target.width + x + dx) * 3;
-          if (Math.abs(rgb[there]! - anchor[at]!) + Math.abs(rgb[there + 1]! - anchor[at + 1]!) + Math.abs(rgb[there + 2]! - anchor[at + 2]!) > 90 && ++misses >= best.misses) break;
+          if (Math.abs(rgb[there]! - anchor[at]!) + Math.abs(rgb[there + 1]! - anchor[at + 1]!) + Math.abs(rgb[there + 2]! - anchor[at + 2]!) > 90 && ++misses >= allowed) break;
         }
-        if (misses < best.misses) best = { misses, x, y };
+        if (misses < allowed) near.push({ misses, x, y });
       }
     }
-    if (best.x < 0) return;
+    if (near.length === 0) return;
+    // The best of each neighbourhood.
+    const apart: typeof near = [];
+    for (const place of near.sort((a, b) => a.misses - b.misses)) {
+      if (apart.length < MAX_PLACES && apart.every(({ x, y }) => Math.abs(x - place.x) > width / 3 || Math.abs(y - place.y) > height / 3)) apart.push(place);
+    }
     const back = to.width / SEARCH_WIDTH;
-    const [w, h] = [Math.min(to.width, rect[2] * (to.width / from.width)), Math.min(to.height, rect[3] * (to.width / from.width))];
-    found = { index, rect: [Math.round(Math.min(to.width - w, best.x * back)), Math.round(Math.min(to.height - h, best.y * back)), Math.floor(w), Math.floor(h)] };
+    found = { index, places: apart.map(({ x, y }) => [x * back, y * back]) };
   });
-  return found;
+  if (!found) return null;
+  const { index, places } = found as { index: number; places: Array<[number, number]> };
+  const [x, y] = await pickPlace(from, to, anchorIndex, index, rect, places);
+  const [w, h] = [Math.min(to.width, rect[2] * (to.width / from.width)), Math.min(to.height, rect[3] * (to.width / from.width))];
+  return { index, rect: [Math.round(Math.max(0, Math.min(to.width - w, x))), Math.round(Math.max(0, Math.min(to.height - h, y))), Math.floor(w), Math.floor(h)] };
 }
 
 /** The first frame of every time a picture is there. A short break, such as a notification, does not end it. */
@@ -149,6 +198,12 @@ async function matchMoment(moment: MomentConfig, from: OpenedRecording, to: Open
   if (elsewhere) return { momentId: moment.id, result: "moved", shiftSec: round(times.to[elsewhere.index]! - ownStart), rect: elsewhere.rect };
   return { momentId: moment.id, result: "missing" };
 }
+
+/** Written into the scene, so that it cannot be confirmed before someone has dealt with it. */
+const UNRESOLVED: Partial<Record<MomentMatch["result"], string>> = {
+  missing: "Not found in the new recording. Set the time and rect it has there, or use a recording that shows it.",
+  unclear: "Changes too little to be recognised in the new recording. Check its time there.",
+};
 
 type Segment = { path: string; startSec?: number | undefined; endSec?: number | undefined };
 type ShotInput = SceneConfigV2Input["shots"][number];
@@ -270,7 +325,7 @@ export async function swapRecording(options: SwapRecordingOptions): Promise<Swap
         // One that was not found moves with its neighbours, so that it is looked for where it should be.
         const shift = match.shiftSec ?? nearestShift(moment.startSec);
         const rect = match.rect ?? (moment.rect && scaleRect(moment.rect, from, to));
-        return { ...moment, startSec: round(Math.max(0, moment.startSec + shift)), ...(moment.endSec !== undefined ? { endSec: round(moment.endSec + shift) } : {}), ...(rect ? { rect } : {}) };
+        return { ...moment, startSec: round(Math.max(0, moment.startSec + shift)), ...(moment.endSec !== undefined ? { endSec: round(moment.endSec + shift) } : {}), ...(rect ? { rect } : {}), ...(UNRESOLVED[match.result] ? { check: UNRESOLVED[match.result] } : {}) };
       }),
     };
   });
@@ -379,6 +434,10 @@ async function videoCell(options: ReviewMomentsOptions, resolution: { width: num
 export async function confirmRecordings(input: AnySceneConfigInput): Promise<SceneConfigV2Input> {
   const scene = structuredClone(input) as SceneConfigV2Input;
   if (!scene.recordings?.length) throw new Error("The scene lists no recordings to confirm.");
+  const open = scene.recordings.flatMap(({ moments = [] }) => moments).filter((moment) => moment.check);
+  if (open.length > 0) {
+    throw new Error(`These moments still have to be settled:\n${open.map((moment) => `- "${moment.id}": ${moment.check}`).join("\n")}\nThen take the "check" field out of each.`);
+  }
   for (const recording of scene.recordings) recording.sha256 = await hashRecording(recording.path);
   validateSceneAny(scene);
   return scene;

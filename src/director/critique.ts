@@ -26,7 +26,7 @@ import {
   type ResolvedShot,
   type SafeZonePresetId,
 } from "../scene/schema.js";
-import type { MomentIssueCode } from "./moments.js";
+import { findUnstatedPurpose, type MomentIssueCode } from "./moments.js";
 
 export type CritiqueIssueCode =
   | MomentIssueCode
@@ -838,13 +838,14 @@ export async function critiqueScene(options: CritiqueSceneOptions): Promise<Crit
   }));
   for (const issue of (await checkMoments(timeline, options.runtime)).issues) issues.push({ ...issue, severity: "error" });
   for (const issue of await checkStaging(timeline, options.runtime)) issues.push({ ...issue, severity: "warning" });
-  const playsRecording = (shot: ResolvedShot) => shot.devices.some((d) => d.screenSegment && !/\.(png|jpe?g|webp|bmp|gif)$/i.test(d.screenSegment.path));
-  const unlisted = timeline.recordings.length === 0 ? (timeline.shots.find((shot) => shot.action) ?? timeline.shots.find(playsRecording)) : undefined;
+  for (const issue of findUnstatedPurpose(timeline)) issues.push({ ...issue, severity: "error" });
+  // Without a purpose it is an error already.
+  const unlisted = timeline.recordings.length === 0 && timeline.purpose ? timeline.shots.find((shot) => shot.action) : undefined;
   if (unlisted) {
     issues.push({
       code: "RECORDING_NOT_LISTED", severity: "warning", shotId: unlisted.id,
       measuredValue: "no recordings in the scene", threshold: "the recording and its moments in recordings",
-      message: `Shot "${unlisted.id}" ${unlisted.action ? "zooms to a time and place of" : "plays"} a recording, but nothing checks that it is still the right one or that its result is shown.`,
+      message: `Shot "${unlisted.id}" zooms to a time and place of a recording, but nothing checks that it is still the right one or that its result is shown.`,
       suggestedFix: "List the recording in recordings with its action and result moments, then run moments <scene.json> --confirm.",
     });
   }

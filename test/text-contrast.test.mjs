@@ -15,7 +15,7 @@ const caption = (colorRgb, extra = {}) => ({
 async function contrast(overlay, screenSegment = { path: clip }) {
   const { ok, issues } = await critiqueScene({
     scene: {
-      schemaVersion: "2.0",
+      schemaVersion: "2.0", purpose: "brand",
       resolution: { width: 540, height: 960 },
       fps: 10,
       background: { type: "solid", rgb: [246, 248, 251] },
