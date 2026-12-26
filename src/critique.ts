@@ -263,9 +263,24 @@ function pushUniqueIssue(issues: CritiqueIssue[], seen: Set<string>, issue: Crit
 const VIETNAMESE_DIACRITIC_RE = /[À-ỹĂăĐđĨĩŨũƠơƯưẠ-ỹ]/;
 const VIETNAMESE_STACKED_DIACRITIC_RE = /[ẤẦẨẪẬẮẰẲẴẶẾỀỂỄỆỐỒỔỖỘỚỜỞỠỢỨỪỬỮỰấầẩẫậắằẳẵặếềểễệốồổỗộớờởỡợứừửữự]/;
 
+const NON_TEXT_FX_OVERLAY_KINDS: ReadonlySet<ResolvedOverlay["kind"]> = new Set([
+  "ui_popout",
+  "tap_ripple",
+  "shockwave_ring",
+  "motion_asset",
+]);
+
 function checkStaticOverlayCopy(overlays: ResolvedOverlay[], issues: CritiqueIssue[], seen: Set<string>): void {
   for (const item of overlays) {
-    if (item.kind === "logo" || item.kind === "counter" || item.kind === "donut_chart" || !item.text) continue;
+    if (
+      item.kind === "logo" ||
+      item.kind === "counter" ||
+      item.kind === "donut_chart" ||
+      NON_TEXT_FX_OVERLAY_KINDS.has(item.kind) ||
+      !item.text
+    ) {
+      continue;
+    }
     const plain = item.text.replace(/\*/g, "").trim();
     const words = plain.split(/\s+/).filter(Boolean);
     if (item.kind === "headline" && words.length > 8) {
@@ -309,7 +324,7 @@ function checkDeviceBackgroundSeparation(
   issues: CritiqueIssue[],
   seen: Set<string>,
 ): void {
-  if (shot.kind === "graphic" || shot.devices.length === 0) return;
+  if (shot.kind === "graphic" || shot.kind === "footage" || shot.devices.length === 0) return;
   for (const dev of shot.devices) {
     const bodyLum = bodyLumByDeviceId.get(dev.deviceId) ?? 0.03;
     const phoneNormY = dev.viewport ? dev.viewport.centerY : dev.framing === "bottom_peek" ? 0.65 : dev.framing === "top_heavy" ? 0.38 : 0.5;
@@ -418,7 +433,14 @@ function isIntentionalMacroCaption(
   checkpoint: ProjectedCheckpoint,
   timeline: NormalizedTimeline,
 ): boolean {
-  if (overlay.allowScreenOverlap || overlay.kind === "callout" || overlay.kind === "donut_chart") return true;
+  if (
+    overlay.allowScreenOverlap ||
+    overlay.kind === "callout" ||
+    overlay.kind === "donut_chart" ||
+    NON_TEXT_FX_OVERLAY_KINDS.has(overlay.kind)
+  ) {
+    return true;
+  }
   const minBlurPx = 4 * computeReferenceScale(timeline.resolution.width, timeline.resolution.height);
   if (checkpoint.effectiveBlurPx >= minBlurPx) return true;
   if (checkpoint.projectedScreenWidthPx < timeline.resolution.width * 0.85) return false;
@@ -439,6 +461,7 @@ function checkPlacementOverlapAndSafeZone(
   seen: Set<string>,
 ): void {
   const { overlay, rect } = placement;
+  if (NON_TEXT_FX_OVERLAY_KINDS.has(overlay.kind)) return;
   if (checkpoint.screenVisible && rectsIntersect(rect, checkpoint.screenBbox, 2)) {
     const isTextOverlay = overlay.kind === "headline" || overlay.kind === "subheadline" || overlay.kind === "eyebrow";
     const minBlurPx = 4 * computeReferenceScale(timeline.resolution.width, timeline.resolution.height);
@@ -488,15 +511,37 @@ function checkPlacementContrast(
   seen: Set<string>,
 ): void {
   const { overlay, rect } = placement;
-  if (overlay.kind === "logo" || (overlay.kind === "callout" && !overlay.text)) return;
+  if (
+    overlay.kind === "logo" ||
+    NON_TEXT_FX_OVERLAY_KINDS.has(overlay.kind) ||
+    (overlay.kind === "callout" && !overlay.text)
+  ) {
+    return;
+  }
   if (overlay.kind === "donut_chart" && !overlay.donut?.centerCounter) return;
   const normX = (rect.x + rect.width * 0.5) / Math.max(1, timeline.resolution.width);
   const normY = (rect.y + rect.height * 0.5) / Math.max(1, timeline.resolution.height);
   const aspectRatio = timeline.resolution.width / Math.max(1, timeline.resolution.height);
   const localTimeSec = Math.max(0, timeSec - shot.outputStartFrame / Math.max(1, timeline.fps));
-  const bgRgb = effectiveBackgroundForOverlay(overlay, shot.background, shot.backgroundOrbs, timeline.edgeScrims, normX, normY, aspectRatio, localTimeSec);
+  let bgRgb: [number, number, number] | null;
+  if (shot.kind === "footage") {
+    if (overlay.kind === "cta_pill") {
+      bgRgb = [...overlay.accentRgb];
+    } else if (overlay.kind === "donut_chart" && overlay.donut) {
+      bgRgb = [...overlay.donut.centerFillRgb];
+    } else if (overlay.kind === "callout" && overlay.text) {
+      bgRgb = overlay.callout ? [...overlay.callout.cardFillRgb] : [255, 255, 255];
+    } else if (overlay.backdrop && overlay.backdrop.opacity >= 0.35) {
+      bgRgb = [...overlay.backdrop.colorRgb];
+    } else {
+      const covering = findCoveringEdgeScrim(timeline.edgeScrims, normY);
+      bgRgb = covering && covering.effectiveAlpha >= 0.25 ? covering.colorRgb : null;
+    }
+  } else {
+    bgRgb = effectiveBackgroundForOverlay(overlay, shot.background, shot.backgroundOrbs, timeline.edgeScrims, normX, normY, aspectRatio, localTimeSec);
+  }
   if (!bgRgb) {
-    if (shot.background.type === "image") {
+    if (shot.kind !== "footage" && shot.background.type === "image") {
       const recPos = overlay.slot === "bottom_safe" ? "bottom" : "top";
       pushUniqueIssue(issues, seen, {
         code: "LOW_TEXT_CONTRAST", severity: "warning", shotId: shot.id, overlayId: overlay.id, timeSec: Number(timeSec.toFixed(2)),
@@ -545,7 +590,8 @@ function checkSceneChoreographyAndPacing(
   seen: Set<string>,
 ): void {
   const aspectRatio = timeline.resolution.width / Math.max(1, timeline.resolution.height);
-  const deviceShots = timeline.shots.filter((s) => s.kind !== "graphic" && s.devices.length > 0);
+  const deviceShots = timeline.shots.filter((s) => s.kind === "device" && s.devices.length > 0);
+  const hasFootageShot = timeline.shots.some((s) => s.kind === "footage");
 
   // 1. MONOTONOUS_SHOT_LAYOUT: >= 3 consecutive standard single-device shots with nearly identical framing & same text slot
   let monoStreak: Array<{ id: string; slot: string }> = [];
@@ -570,7 +616,7 @@ function checkSceneChoreographyAndPacing(
     prevSlot = "";
   };
   for (const shot of timeline.shots) {
-    if (shot.kind === "graphic" || shot.devices.length !== 1) {
+    if (shot.kind !== "device" || shot.devices.length !== 1) {
       flushMono();
       continue;
     }
@@ -640,9 +686,9 @@ function checkSceneChoreographyAndPacing(
     }
   }
 
-  // 3. MISSING_VISUAL_VARIETY: >= 4 device shots & >= 10s with no cinema close-up, DOF blur, or multi-device shot
+  // 3. MISSING_VISUAL_VARIETY: >= 4 device shots & >= 10s with no footage, cinema close-up, DOF blur, or multi-device shot
   if (deviceShots.length >= 4 && timeline.outputDurationSec >= 10) {
-    const hasVariety = deviceShots.some((shot) => {
+    const hasVariety = hasFootageShot || deviceShots.some((shot) => {
       if (shot.devices.length >= 2) return true;
       return shot.devices.some((d) => {
         if (CINEMA_CLOSEUP_PRESETS.has(d.motionPreset)) return true;

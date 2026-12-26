@@ -1,10 +1,44 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { promisify } from "node:util";
-import { buildAudioFilterGraph, type AudioFilterGraphResult } from "./audio.js";
+import { buildAudioFilterGraph, type AudioFilterGraphResult, type FootageAudioSource } from "./audio.js";
 import type { RuntimeConfig } from "./config.js";
-import type { VideoEncoderPipe } from "./media.js";
+import { openRawVideoReadPipe, openVideoEncodePipe, type VideoEncoderPipe } from "./media.js";
 import { blendRgbaOverRgb24, createOverlaySession, type OverlaySession } from "./overlay.js";
-import type { NormalizedTimeline, ShotTransitionType } from "./schema.js";
+import type { OverlayScreenContext } from "./popout.js";
+import type { NormalizedTimeline, ResolvedTransition, ShotTransitionType } from "./schema.js";
+import {
+  isCustomTransitionType,
+  renderCustomTransitionFrame,
+  type CustomTransitionConfig,
+} from "./transitions.js";
+
+type ScreenAwareOverlayRenderFn = (
+  timeSec: number,
+  screenContexts?: readonly OverlayScreenContext[],
+) => Uint8Array | null;
+
+function bindScreenAwareOverlayRender(session: OverlaySession | null): ScreenAwareOverlayRenderFn | null {
+  if (!session) return null;
+  const renderFn: ScreenAwareOverlayRenderFn = session.renderFrameRgba.bind(session);
+  return renderFn;
+}
+
+function toCustomTransitionConfig(transition: ResolvedTransition): CustomTransitionConfig | null {
+  if (!isCustomTransitionType(transition.type)) return null;
+  return {
+    type: transition.type,
+    ...(transition.shape !== undefined ? { shape: transition.shape } : {}),
+    ...(transition.svgPath !== undefined ? { svgPath: transition.svgPath } : {}),
+    ...(transition.colorRgb !== undefined ? { colorRgb: transition.colorRgb } : {}),
+    ...(transition.accentRgb !== undefined ? { accentRgb: transition.accentRgb } : {}),
+    ...(transition.centerX !== undefined ? { centerX: transition.centerX } : {}),
+    ...(transition.centerY !== undefined ? { centerY: transition.centerY } : {}),
+    ...(transition.direction !== undefined ? { direction: transition.direction } : {}),
+    ...(transition.iconStyle !== undefined ? { iconStyle: transition.iconStyle } : {}),
+    ...(transition.portalStyle !== undefined ? { portalStyle: transition.portalStyle } : {}),
+    ...(transition.ringWidthPx !== undefined ? { ringWidthPx: transition.ringWidthPx } : {}),
+  };
+}
 
 function mapTransitionToFfmpegXfade(type: ShotTransitionType): string {
   switch (type) {
@@ -30,6 +64,7 @@ export interface Step3FromFileParams {
   outputPath: string;
   timeline: NormalizedTimeline;
   clipAudioSource?: { path: string; startSec: number };
+  footageAudioSources?: FootageAudioSource[];
   runtime: Pick<RuntimeConfig, "videoCrf" | "videoPreset">;
 }
 
@@ -39,7 +74,12 @@ export interface Step3RunResult {
 }
 
 export interface InlineStep3Compositor {
-  pushShotFrame(shotIndex: number, localFrameIndex: number, rgb24: Uint8Array): Promise<void>;
+  pushShotFrame(
+    shotIndex: number,
+    localFrameIndex: number,
+    rgb24: Uint8Array,
+    screenContexts?: readonly OverlayScreenContext[],
+  ): Promise<void>;
   readonly outputFramesWritten: number;
 }
 
@@ -234,28 +274,123 @@ async function streamOverlaysToStep3Process(
   }
 }
 
+async function runStep3StreamingCustomTransitions(params: {
+  step2VideoPath: string;
+  outputPath: string;
+  timeline: NormalizedTimeline;
+  runtime: Pick<RuntimeConfig, "videoCrf" | "videoPreset">;
+  audioGraph: AudioFilterGraphResult;
+}): Promise<void> {
+  const { width, height } = params.timeline.resolution;
+  const decoder = openRawVideoReadPipe(params.step2VideoPath, width, height, params.timeline.fps);
+  const encoder = openVideoEncodePipe({
+    outputPath: params.outputPath,
+    width,
+    height,
+    fps: params.timeline.fps,
+    crf: params.runtime.videoCrf,
+    preset: params.runtime.videoPreset,
+    ...(params.audioGraph.mapAudioLabel
+      ? {
+          extraAudioInputArgs: params.audioGraph.inputArgs,
+          audioFilterParts: params.audioGraph.filterParts,
+          audioMapLabel: params.audioGraph.mapAudioLabel,
+        }
+      : {}),
+  });
+  try {
+    const compositor = await createInlineStep3Compositor({ timeline: params.timeline, encoder });
+    for (const shot of params.timeline.shots) {
+      for (let lf = 0; lf < shot.frameCount; lf++) {
+        const frameRgb = await decoder.nextFrame();
+        if (!frameRgb) {
+          throw new Error(
+            `Step 2 video "${params.step2VideoPath}" ended early at shot "${shot.id}" frame ${lf}/${shot.frameCount}`,
+          );
+        }
+        await compositor.pushShotFrame(shot.shotIndex, lf, frameRgb);
+      }
+    }
+    if (compositor.outputFramesWritten !== params.timeline.outputTotalFrames) {
+      throw new Error(
+        `Step 3 custom transition output frame count mismatch: wrote ${compositor.outputFramesWritten}, expected ${params.timeline.outputTotalFrames}`,
+      );
+    }
+    await encoder.finish();
+  } catch (err) {
+    await encoder.abort();
+    throw err;
+  } finally {
+    await decoder.close();
+  }
+}
+
 /**
- * Runs Step 3 in a single FFmpeg pass directly on top of a Step 2 MP4 file:
+ * Runs Step 3 in a single pass directly on top of a Step 2 MP4 file:
  * - Fast path (`-c:v copy`) when only audio mixing/remuxing is needed
- * - Full single-pass `xfade` + live RGBA overlay pipe + 3-track audio mix with zero temp PNGs
+ * - Native FFmpeg `xfade` + live RGBA overlay pipe when no custom transitions are configured
+ * - Streaming in-memory RGB24 custom transition + overlay compositor when any shot uses a
+ *   custom v3 transition (`shape_portal`, `circle_iris_out`, `circle_iris_in`, `whip_zoom`, `whip_pan`)
+ * with zero temporary PNGs written to disk.
  */
 export async function runStep3FromStep2File(params: Step3FromFileParams): Promise<Step3RunResult> {
   const t0 = performance.now();
   const hasOverlays = params.timeline.overlays.length > 0 || params.timeline.edgeScrims.length > 0;
-  const hasCrossfade = params.timeline.shots.some(
+  const hasTransitions = params.timeline.shots.some(
     (shot) => shot.transitionIn.type !== "cut" && shot.transitionIn.overlapFrames > 0,
   );
+  const hasCustomTransitions = params.timeline.shots.some(
+    (shot) => isCustomTransitionType(shot.transitionIn.type) && shot.transitionIn.overlapFrames > 0,
+  );
+  const hasPreTransitionOverlays = params.timeline.overlays.some(
+    (overlay) => overlay.clipToShotTransition === true && overlay.shotId !== undefined,
+  );
+  const footageAudioOpt =
+    params.footageAudioSources && params.footageAudioSources.length > 0
+      ? { footageAudioSources: params.footageAudioSources }
+      : {};
+
+  if (!hasOverlays && !hasTransitions) {
+    const audioGraph = buildAudioFilterGraph({
+      outputDurationSec: params.timeline.outputDurationSec,
+      ...(params.clipAudioSource ? { clipAudioSource: params.clipAudioSource } : {}),
+      ...(params.timeline.audio ? { audioConfig: params.timeline.audio } : {}),
+      ...footageAudioOpt,
+      baseInputIndex: 1,
+    });
+    await runAudioOnlyCopyStep3(params.step2VideoPath, params.outputPath, audioGraph);
+    return {
+      step3Applied: hasStep3Work(params.timeline) || audioGraph.activeTracks.length > 0,
+      step3Ms: performance.now() - t0,
+    };
+  }
+
+  if (hasCustomTransitions || (hasTransitions && hasPreTransitionOverlays)) {
+    const audioGraph = buildAudioFilterGraph({
+      outputDurationSec: params.timeline.outputDurationSec,
+      ...(params.clipAudioSource ? { clipAudioSource: params.clipAudioSource } : {}),
+      ...(params.timeline.audio ? { audioConfig: params.timeline.audio } : {}),
+      ...footageAudioOpt,
+      baseInputIndex: 1,
+    });
+    await runStep3StreamingCustomTransitions({
+      step2VideoPath: params.step2VideoPath,
+      outputPath: params.outputPath,
+      timeline: params.timeline,
+      runtime: params.runtime,
+      audioGraph,
+    });
+    return { step3Applied: true, step3Ms: performance.now() - t0 };
+  }
+
   const baseAudioIdx = hasOverlays ? 2 : 1;
   const audioGraph = buildAudioFilterGraph({
     outputDurationSec: params.timeline.outputDurationSec,
     ...(params.clipAudioSource ? { clipAudioSource: params.clipAudioSource } : {}),
     ...(params.timeline.audio ? { audioConfig: params.timeline.audio } : {}),
+    ...footageAudioOpt,
     baseInputIndex: baseAudioIdx,
   });
-  if (!hasOverlays && !hasCrossfade) {
-    await runAudioOnlyCopyStep3(params.step2VideoPath, params.outputPath, audioGraph);
-    return { step3Applied: hasStep3Work(params.timeline), step3Ms: performance.now() - t0 };
-  }
   const overlaySession = hasOverlays
     ? await createOverlaySession({
         width: params.timeline.resolution.width,
@@ -277,6 +412,10 @@ export async function runStep3FromStep2File(params: Step3FromFileParams): Promis
   return { step3Applied: true, step3Ms: performance.now() - t0 };
 }
 
+function clamp01(value: number): number {
+  return value <= 0 ? 0 : value >= 1 ? 1 : value;
+}
+
 function blendRgb24Linear(fromFrame: Uint8Array, toFrame: Uint8Array, weightTo: number): Uint8Array {
   const out = new Uint8Array(fromFrame.byteLength);
   const weightFrom = 1 - weightTo;
@@ -286,57 +425,280 @@ function blendRgb24Linear(fromFrame: Uint8Array, toFrame: Uint8Array, weightTo: 
   return out;
 }
 
-function applyInlineCrossfadeAndOverlay(
-  shotIndex: number,
-  localFrameIndex: number,
-  rgb24: Uint8Array,
-  inOverlap: number,
-  tailBuffers: Map<number, Uint8Array[]>,
-  overlaySession: OverlaySession | null,
-  timeSec: number,
+function renderBuiltinInMemoryTransition(
+  fromFrame: Uint8Array,
+  toFrame: Uint8Array,
+  width: number,
+  height: number,
+  progress: number,
+  type: ShotTransitionType,
 ): Uint8Array {
-  let frameRgb = rgb24;
-  if (inOverlap > 0 && localFrameIndex < inOverlap) {
-    const prevTail = tailBuffers.get(shotIndex - 1)?.[localFrameIndex];
-    if (prevTail) frameRgb = blendRgb24Linear(prevTail, rgb24, (localFrameIndex + 1) / (inOverlap + 1));
-    if (localFrameIndex === inOverlap - 1) tailBuffers.delete(shotIndex - 1);
+  const p = clamp01(progress);
+  if (type === "crossfade") {
+    return blendRgb24Linear(fromFrame, toFrame, p);
   }
-  const overlayRgba = overlaySession?.renderFrameRgba(timeSec);
-  if (overlayRgba) {
-    if (frameRgb === rgb24) frameRgb = Uint8Array.from(rgb24);
-    blendRgbaOverRgb24(frameRgb, overlayRgba);
+  const out = new Uint8Array(fromFrame.byteLength);
+  const rowBytes = width * 3;
+  if (type === "slide_up") {
+    const splitY = Math.max(0, Math.min(height, Math.round((1 - p) * height)));
+    for (let y = 0; y < height; y++) {
+      const dstOff = y * rowBytes;
+      if (y < splitY) {
+        out.set(fromFrame.subarray(dstOff, dstOff + rowBytes), dstOff);
+      } else {
+        const srcOff = (y - splitY) * rowBytes;
+        out.set(toFrame.subarray(srcOff, srcOff + rowBytes), dstOff);
+      }
+    }
+    return out;
+  }
+  if (type === "slide_down") {
+    const splitY = Math.max(0, Math.min(height, Math.round(p * height)));
+    for (let y = 0; y < height; y++) {
+      const dstOff = y * rowBytes;
+      if (y < splitY) {
+        const srcOff = (height - splitY + y) * rowBytes;
+        out.set(toFrame.subarray(srcOff, srcOff + rowBytes), dstOff);
+      } else {
+        out.set(fromFrame.subarray(dstOff, dstOff + rowBytes), dstOff);
+      }
+    }
+    return out;
+  }
+  if (type === "smooth_left" || type === "smooth_right") {
+    const fw = Math.max(4, Math.round(width * 0.12));
+    const edgeX = type === "smooth_left" ? (1 - p) * (width + fw) - fw : p * (width + fw);
+    const invFw = 1 / fw;
+    for (let y = 0; y < height; y++) {
+      const rowOff = y * rowBytes;
+      for (let x = 0; x < width; x++) {
+        const wTo = type === "smooth_left" ? clamp01((x - edgeX) * invFw) : clamp01((edgeX - x) * invFw);
+        const wFrom = 1 - wTo;
+        const off = rowOff + x * 3;
+        out[off] = Math.round(fromFrame[off]! * wFrom + toFrame[off]! * wTo);
+        out[off + 1] = Math.round(fromFrame[off + 1]! * wFrom + toFrame[off + 1]! * wTo);
+        out[off + 2] = Math.round(fromFrame[off + 2]! * wFrom + toFrame[off + 2]! * wTo);
+      }
+    }
+    return out;
+  }
+  if (type === "zoom_in") {
+    const invZoom = 1 / (1 + 0.5 * p);
+    const cx = (width - 1) * 0.5;
+    const cy = (height - 1) * 0.5;
+    const wFrom = 1 - p;
+    for (let y = 0; y < height; y++) {
+      const sy = Math.max(0, Math.min(height - 1, Math.round(cy + (y - cy) * invZoom)));
+      const srcRow = sy * rowBytes;
+      const dstRow = y * rowBytes;
+      for (let x = 0; x < width; x++) {
+        const sx = Math.max(0, Math.min(width - 1, Math.round(cx + (x - cx) * invZoom)));
+        const sOff = srcRow + sx * 3;
+        const dOff = dstRow + x * 3;
+        out[dOff] = Math.round(fromFrame[sOff]! * wFrom + toFrame[dOff]! * p);
+        out[dOff + 1] = Math.round(fromFrame[sOff + 1]! * wFrom + toFrame[dOff + 1]! * p);
+        out[dOff + 2] = Math.round(fromFrame[sOff + 2]! * wFrom + toFrame[dOff + 2]! * p);
+      }
+    }
+    return out;
+  }
+  return blendRgb24Linear(fromFrame, toFrame, p);
+}
+
+interface BufferedTailFrame {
+  rgb24: Uint8Array;
+  screenContexts?: readonly OverlayScreenContext[];
+}
+
+function renderInMemoryTransitionFrame(params: {
+  fromRgb24: Uint8Array;
+  toRgb24: Uint8Array;
+  width: number;
+  height: number;
+  progress: number;
+  transition: ResolvedTransition;
+}): Uint8Array {
+  const customCfg = toCustomTransitionConfig(params.transition);
+  if (customCfg) {
+    return renderCustomTransitionFrame({
+      fromRgb24: params.fromRgb24,
+      toRgb24: params.toRgb24,
+      width: params.width,
+      height: params.height,
+      progress: params.progress,
+      config: customCfg,
+    });
+  }
+  return renderBuiltinInMemoryTransition(
+    params.fromRgb24,
+    params.toRgb24,
+    params.width,
+    params.height,
+    params.progress,
+    params.transition.type,
+  );
+}
+
+function applyInlineTransitionAndOverlay(params: {
+  shotIndex: number;
+  localFrameIndex: number;
+  rgb24: Uint8Array;
+  width: number;
+  height: number;
+  transition: ResolvedTransition;
+  inOverlap: number;
+  tailBuffers: Map<number, BufferedTailFrame[]>;
+  renderOverlay: ScreenAwareOverlayRenderFn | null;
+  timeSec: number;
+  screenContexts?: readonly OverlayScreenContext[];
+}): Uint8Array {
+  let frameRgb = params.rgb24;
+  let effectiveContexts = params.screenContexts;
+  if (params.inOverlap > 0 && params.localFrameIndex < params.inOverlap) {
+    const prevTail = params.tailBuffers.get(params.shotIndex - 1)?.[params.localFrameIndex];
+    if (prevTail) {
+      const progress = (params.localFrameIndex + 1) / (params.inOverlap + 1);
+      frameRgb = renderInMemoryTransitionFrame({
+        fromRgb24: prevTail.rgb24,
+        toRgb24: params.rgb24,
+        width: params.width,
+        height: params.height,
+        progress,
+        transition: params.transition,
+      });
+      if ((!effectiveContexts || effectiveContexts.length === 0) && prevTail.screenContexts) {
+        effectiveContexts = prevTail.screenContexts;
+      }
+    }
+    if (params.localFrameIndex === params.inOverlap - 1) {
+      params.tailBuffers.delete(params.shotIndex - 1);
+    }
+  }
+  if (params.renderOverlay) {
+    const overlayRgba =
+      effectiveContexts && effectiveContexts.length > 0
+        ? params.renderOverlay(params.timeSec, effectiveContexts)
+        : params.renderOverlay(params.timeSec);
+    if (overlayRgba) {
+      if (frameRgb === params.rgb24) frameRgb = Uint8Array.from(params.rgb24);
+      blendRgbaOverRgb24(frameRgb, overlayRgba);
+    }
   }
   return frameRgb;
 }
 
 /**
- * In-memory Step 3 compositor used when `enableStep2Cache === false`:
- * handles crossfade tail buffering and live Canvas RGBA alpha blending before piping to FFmpeg.
+ * In-memory Step 3 compositor used when `enableStep2Cache === false`, when screen-aware overlays
+ * (`ui_popout` / `screenUv`) need per-frame homography + unblurred screen RGB, or when streaming
+ * Step 2 frames through custom v3 transitions:
+ * handles tail buffering, custom/built-in transitions, and live Canvas RGBA alpha blending
+ * before piping directly to FFmpeg with zero temp PNGs on disk.
  */
 export async function createInlineStep3Compositor(params: {
   timeline: NormalizedTimeline;
   encoder: VideoEncoderPipe;
+  overlaySession?: OverlaySession;
 }): Promise<InlineStep3Compositor> {
-  const overlaySession = params.timeline.overlays.length > 0 || params.timeline.edgeScrims.length > 0
-    ? await createOverlaySession({ width: params.timeline.resolution.width, height: params.timeline.resolution.height, overlays: params.timeline.overlays, edgeScrims: params.timeline.edgeScrims, layoutSafeZone: params.timeline.safeZone })
-    : null;
-  const tailBuffers = new Map<number, Uint8Array[]>();
+  const { width, height } = params.timeline.resolution;
+  const preTransitionShotIds = new Set<string>();
+  for (const overlay of params.timeline.overlays) {
+    if (overlay.clipToShotTransition === true && overlay.shotId !== undefined) {
+      preTransitionShotIds.add(overlay.shotId);
+    }
+  }
+  const hasPreTransitionOverlays = preTransitionShotIds.size > 0;
+  const preTransitionRenders = new Map<string, ScreenAwareOverlayRenderFn>();
+  if (hasPreTransitionOverlays) {
+    for (const targetShotId of preTransitionShotIds) {
+      const preSession = await createOverlaySession({
+        width,
+        height,
+        overlays: params.timeline.overlays,
+        edgeScrims: [],
+        layoutSafeZone: params.timeline.safeZone,
+        filter: (o) => o.clipToShotTransition === true && o.shotId === targetShotId,
+      });
+      const preRender = bindScreenAwareOverlayRender(preSession);
+      if (preRender) {
+        preTransitionRenders.set(targetShotId, preRender);
+      }
+    }
+  }
+  const hasPostOverlays = hasPreTransitionOverlays
+    ? params.timeline.overlays.some((o) => !(o.clipToShotTransition === true && o.shotId !== undefined))
+    : params.timeline.overlays.length > 0;
+  const overlaySession =
+    params.overlaySession ??
+    (hasPostOverlays || params.timeline.edgeScrims.length > 0
+      ? await createOverlaySession({
+          width,
+          height,
+          overlays: params.timeline.overlays,
+          edgeScrims: params.timeline.edgeScrims,
+          layoutSafeZone: params.timeline.safeZone,
+          ...(hasPreTransitionOverlays
+            ? { filter: (o) => !(o.clipToShotTransition === true && o.shotId !== undefined) }
+            : {}),
+        })
+      : null);
+  const renderOverlay = bindScreenAwareOverlayRender(overlaySession);
+  const tailBuffers = new Map<number, BufferedTailFrame[]>();
   let outputFramesWritten = 0;
   return {
     get outputFramesWritten(): number {
       return outputFramesWritten;
     },
-    async pushShotFrame(shotIndex: number, localFrameIndex: number, rgb24: Uint8Array): Promise<void> {
+    async pushShotFrame(
+      shotIndex: number,
+      localFrameIndex: number,
+      rgb24: Uint8Array,
+      screenContexts?: readonly OverlayScreenContext[],
+    ): Promise<void> {
       const shot = params.timeline.shots[shotIndex]!;
-      const nextOverlap = params.timeline.shots[shotIndex + 1]?.transitionIn.type !== "cut" ? (params.timeline.shots[shotIndex + 1]?.transitionIn.overlapFrames ?? 0) : 0;
+      let shotRgb = rgb24;
+      const preRender = preTransitionRenders.get(shot.id);
+      if (preRender) {
+        const shotOutputTimeSec = (shot.outputStartFrame + localFrameIndex) / params.timeline.fps;
+        const preRgba =
+          screenContexts && screenContexts.length > 0
+            ? preRender(shotOutputTimeSec, screenContexts)
+            : preRender(shotOutputTimeSec);
+        if (preRgba) {
+          shotRgb = Uint8Array.from(rgb24);
+          blendRgbaOverRgb24(shotRgb, preRgba);
+        }
+      }
+      const nextShot = params.timeline.shots[shotIndex + 1];
+      const nextOverlap =
+        nextShot && nextShot.transitionIn.type !== "cut" && nextShot.transitionIn.overlapFrames > 0
+          ? nextShot.transitionIn.overlapFrames
+          : 0;
       if (nextOverlap > 0 && localFrameIndex >= shot.frameCount - nextOverlap) {
         const list = tailBuffers.get(shotIndex) ?? [];
-        list.push(Uint8Array.from(rgb24));
+        list.push({
+          rgb24: shotRgb === rgb24 ? Uint8Array.from(rgb24) : shotRgb,
+          ...(screenContexts && screenContexts.length > 0 ? { screenContexts } : {}),
+        });
         tailBuffers.set(shotIndex, list);
         return;
       }
-      const inOverlap = shot.transitionIn.type !== "cut" ? shot.transitionIn.overlapFrames : 0;
-      const frameRgb = applyInlineCrossfadeAndOverlay(shotIndex, localFrameIndex, rgb24, inOverlap, tailBuffers, overlaySession, outputFramesWritten / params.timeline.fps);
+      const inOverlap =
+        shot.transitionIn.type !== "cut" && shot.transitionIn.overlapFrames > 0
+          ? shot.transitionIn.overlapFrames
+          : 0;
+      const frameRgb = applyInlineTransitionAndOverlay({
+        shotIndex,
+        localFrameIndex,
+        rgb24: shotRgb,
+        width,
+        height,
+        transition: shot.transitionIn,
+        inOverlap,
+        tailBuffers,
+        renderOverlay,
+        timeSec: outputFramesWritten / params.timeline.fps,
+        ...(screenContexts && screenContexts.length > 0 ? { screenContexts } : {}),
+      });
       await params.encoder.writeFrame(frameRgb);
       outputFramesWritten += 1;
     },
