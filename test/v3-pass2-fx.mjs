@@ -560,11 +560,237 @@ function testRealGlbPass1Isolation() {
       `Expected >90% of real screen pixels to change under FX, got ${changedScreenPixels}/${screenOffsets.length}`,
     );
 
+    // Real iPhone 15 Pro Max body/bezel/Dynamic Island pixels also stay bit-for-bit identical under perceptual scrim.
+    const scrimOut = wasm.composite_pass2_frame_v2(
+      metaJson, bodyRgba, screenAlpha, glassSpec,
+      screenRgb, 120, 260, undefined, JSON.stringify({
+        ...baseParams,
+        screenScrimOpacity: 0.55,
+        screenScrimRgb: [0, 0, 0],
+      }),
+    );
+    assertOffsetsBitIdentical(sharp, scrimOut, bodyOffsets, "Real iPhone 15 Pro Max body/bezel/Dynamic Island under perceptual scrim");
+
     return { bodyPixelsVerified: bodyOffsets.length, screenPixelsVerified: screenOffsets.length };
   } finally {
     if (pass1) pass1.free();
     session.free();
   }
+}
+
+function testPerceptualScreenScrim(fix) {
+  const whiteRgb = makeSolidScreenRgb(96, 96, [255, 255, 255]);
+  const midtoneRgb = makeSolidScreenRgb(96, 96, [180, 120, 60]);
+  const blackRgb = makeSolidScreenRgb(96, 96, [0, 0, 0]);
+  const checkerRgb = makeCheckerboardScreenRgb(96, 96, 4);
+  const baseParams = {
+    anisoMaxTaps: 8,
+    glassReflectionIntensity: 0.0,
+    background: { type: "solid", rgb: [14, 18, 26] },
+    rgbaOutput: false,
+  };
+
+  // 1. Default omitted screenScrimOpacity and explicit 0.0 are bit-for-bit no-ops.
+  const whiteBase = wasm.composite_pass2_frame_v2(
+    fix.metaJson, fix.bodyRgba, fix.screenAlpha, fix.glassSpec,
+    whiteRgb, 96, 96, undefined, JSON.stringify(baseParams),
+  );
+  const whiteZeroScrim = wasm.composite_pass2_frame_v2(
+    fix.metaJson, fix.bodyRgba, fix.screenAlpha, fix.glassSpec,
+    whiteRgb, 96, 96, undefined, JSON.stringify({ ...baseParams, screenScrimOpacity: 0.0, screenScrimRgb: [20, 40, 80] }),
+  );
+  assertBuffersExactEqual(whiteBase, whiteZeroScrim, "screenScrimOpacity=0.0 is an exact no-op");
+
+  // 2. Perceptual black scrim: opacity 0.55 with [0, 0, 0] dims white [255,255,255] to ~115 (110..120).
+  const whiteScrim = wasm.composite_pass2_frame_v2(
+    fix.metaJson, fix.bodyRgba, fix.screenAlpha, fix.glassSpec,
+    whiteRgb, 96, 96, undefined, JSON.stringify({
+      ...baseParams,
+      screenScrimOpacity: 0.55,
+      screenScrimRgb: [0, 0, 0],
+    }),
+  );
+  assertOffsetsBitIdentical(whiteBase, whiteScrim, fix.bodyOnlyFrameOffsets, "screenScrimOpacity=0.55 body pixels");
+  const whiteScrimCenter = readPixel(whiteScrim, fix.frameWidth, 80, 80);
+  for (let c = 0; c < 3; c++) {
+    assert.ok(
+      whiteScrimCenter[c] >= 110 && whiteScrimCenter[c] <= 120,
+      `Expected white + 0.55 black scrim channel ${c} in [110..120], got ${whiteScrimCenter[c]}`,
+    );
+    assert.ok(
+      Math.abs(whiteScrimCenter[c] - 115) <= 1,
+      `Expected white + 0.55 black scrim channel ${c} ~115, got ${whiteScrimCenter[c]}`,
+    );
+  }
+  const seamOff = fix.blendedEdgeFrameOffsets[10];
+  assert.ok(whiteScrim[seamOff] < whiteBase[seamOff], "Blended bezel/screen seam must also dim under perceptual scrim");
+
+  // 3. Non-black scrim tint [20, 40, 80] blends accurately on both white and colored UI.
+  const tintedWhite = wasm.composite_pass2_frame_v2(
+    fix.metaJson, fix.bodyRgba, fix.screenAlpha, fix.glassSpec,
+    whiteRgb, 96, 96, undefined, JSON.stringify({
+      ...baseParams,
+      screenScrimOpacity: 0.6,
+      screenScrimRgb: [20, 40, 80],
+    }),
+  );
+  assertOffsetsBitIdentical(whiteBase, tintedWhite, fix.bodyOnlyFrameOffsets, "tinted scrim body pixels");
+  const tintedWhiteCenter = readPixel(tintedWhite, fix.frameWidth, 80, 80);
+  const expectedTintedWhite = [
+    Math.round(255 * 0.4 + 20 * 0.6),
+    Math.round(255 * 0.4 + 40 * 0.6),
+    Math.round(255 * 0.4 + 80 * 0.6),
+  ];
+  for (let c = 0; c < 3; c++) {
+    assert.ok(
+      Math.abs(tintedWhiteCenter[c] - expectedTintedWhite[c]) <= 1,
+      `Tinted white channel ${c} mismatch: got ${tintedWhiteCenter[c]}, expected ${expectedTintedWhite[c]}`,
+    );
+  }
+
+  const tintedMid = wasm.composite_pass2_frame_v2(
+    fix.metaJson, fix.bodyRgba, fix.screenAlpha, fix.glassSpec,
+    midtoneRgb, 96, 96, undefined, JSON.stringify({
+      ...baseParams,
+      screenScrimOpacity: 0.5,
+      screenScrimRgb: [20, 40, 80],
+    }),
+  );
+  const tintedMidCenter = readPixel(tintedMid, fix.frameWidth, 80, 80);
+  const expectedTintedMid = [
+    Math.round(180 * 0.5 + 20 * 0.5),
+    Math.round(120 * 0.5 + 40 * 0.5),
+    Math.round(60 * 0.5 + 80 * 0.5),
+  ];
+  for (let c = 0; c < 3; c++) {
+    assert.ok(
+      Math.abs(tintedMidCenter[c] - expectedTintedMid[c]) <= 1,
+      `Tinted midtone channel ${c} mismatch: got ${tintedMidCenter[c]}, expected ${expectedTintedMid[c]}`,
+    );
+  }
+
+  // 4. glass_spec wash is attenuated proportionally by (1 - scrim_op * 0.75) BEFORE sRGB encoding.
+  const specParams = { ...baseParams, glassReflectionIntensity: 0.5 };
+  const specNoScrim = wasm.composite_pass2_frame_v2(
+    fix.metaJson, fix.bodyRgba, fix.screenAlpha, fix.glassSpec,
+    blackRgb, 96, 96, undefined, JSON.stringify({ ...specParams, screenScrimOpacity: 0.0 }),
+  );
+  const specScrim03 = wasm.composite_pass2_frame_v2(
+    fix.metaJson, fix.bodyRgba, fix.screenAlpha, fix.glassSpec,
+    blackRgb, 96, 96, undefined, JSON.stringify({ ...specParams, screenScrimOpacity: 0.3, screenScrimRgb: [0, 0, 0] }),
+  );
+  const specScrim07 = wasm.composite_pass2_frame_v2(
+    fix.metaJson, fix.bodyRgba, fix.screenAlpha, fix.glassSpec,
+    blackRgb, 96, 96, undefined, JSON.stringify({ ...specParams, screenScrimOpacity: 0.7, screenScrimRgb: [0, 0, 0] }),
+  );
+  assertOffsetsBitIdentical(specNoScrim, specScrim07, fix.bodyOnlyFrameOffsets, "glass_spec scrim body pixels");
+
+  const specBaseVal = readPixel(specNoScrim, fix.frameWidth, 80, 80)[0];
+  const spec03Val = readPixel(specScrim03, fix.frameWidth, 80, 80)[0];
+  const spec07Val = readPixel(specScrim07, fix.frameWidth, 80, 80)[0];
+  const unattenuated03 = Math.round(specBaseVal * 0.7);
+  const unattenuated07 = Math.round(specBaseVal * 0.3);
+  assert.ok(specBaseVal > 110, `Expected visible baseline glass_spec > 110, got ${specBaseVal}`);
+  assert.ok(
+    spec03Val + 5 < unattenuated03,
+    `scrim=0.3 must attenuate glass_spec before sRGB blend: got ${spec03Val}, unattenuated=${unattenuated03}`,
+  );
+  assert.ok(
+    spec07Val + 5 < unattenuated07,
+    `scrim=0.7 must attenuate glass_spec before sRGB blend: got ${spec07Val}, unattenuated=${unattenuated07}`,
+  );
+  assert.ok(
+    spec07Val / unattenuated07 < spec03Val / unattenuated03,
+    `Expected stronger relative specular attenuation at higher scrim opacity (${(spec07Val / unattenuated07).toFixed(3)} vs ${(spec03Val / unattenuated03).toFixed(3)})`,
+  );
+
+  // 5. VideoCompositor.set_screen_scrim matches stateless composite_pass2_frame_v2 bit-for-bit with zero re-upload.
+  const compParams = { ...baseParams, glassReflectionIntensity: 0.05 };
+  const comp = new wasm.VideoCompositor(fix.frameWidth, fix.frameHeight, JSON.stringify(compParams), undefined);
+  try {
+    comp.update_screen(checkerRgb, 96, 96);
+    const frameInitial = comp.composite_frame(fix.metaJson, fix.bodyRgba, fix.screenAlpha, fix.glassSpec);
+
+    // Apply black scrim 0.55 without re-uploading screen bytes.
+    comp.set_screen_scrim(0.55, 0, 0, 0);
+    const frameScrimBlack = comp.composite_frame(fix.metaJson, fix.bodyRgba, fix.screenAlpha, fix.glassSpec);
+    const statelessScrimBlack = wasm.composite_pass2_frame_v2(
+      fix.metaJson, fix.bodyRgba, fix.screenAlpha, fix.glassSpec,
+      checkerRgb, 96, 96, undefined, JSON.stringify({
+        ...compParams,
+        screenScrimOpacity: 0.55,
+        screenScrimRgb: [0, 0, 0],
+      }),
+    );
+    assertBuffersExactEqual(frameScrimBlack, statelessScrimBlack, "Parity: VideoCompositor.set_screen_scrim(0.55, 0,0,0)");
+    assertOffsetsBitIdentical(frameInitial, frameScrimBlack, fix.bodyOnlyFrameOffsets, "Stateful set_screen_scrim body pixels");
+
+    // Switch to tinted scrim without re-uploading screen bytes.
+    comp.set_screen_scrim(0.6, 20, 40, 80);
+    const frameScrimTint = comp.composite_frame(fix.metaJson, fix.bodyRgba, fix.screenAlpha, fix.glassSpec);
+    const statelessScrimTint = wasm.composite_pass2_frame_v2(
+      fix.metaJson, fix.bodyRgba, fix.screenAlpha, fix.glassSpec,
+      checkerRgb, 96, 96, undefined, JSON.stringify({
+        ...compParams,
+        screenScrimOpacity: 0.6,
+        screenScrimRgb: [20, 40, 80],
+      }),
+    );
+    assertBuffersExactEqual(frameScrimTint, statelessScrimTint, "Parity: VideoCompositor.set_screen_scrim(0.6, 20,40,80)");
+
+    // Combine with set_screen_fx (blur + dim) to verify both stay independent & match stateless bit-for-bit.
+    comp.set_screen_fx(0.2, 8.0, undefined);
+    const frameScrimAndFx = comp.composite_frame(fix.metaJson, fix.bodyRgba, fix.screenAlpha, fix.glassSpec);
+    const statelessScrimAndFx = wasm.composite_pass2_frame_v2(
+      fix.metaJson, fix.bodyRgba, fix.screenAlpha, fix.glassSpec,
+      checkerRgb, 96, 96, undefined, JSON.stringify({
+        ...compParams,
+        screenDim: 0.2,
+        screenBlurPx: 8.0,
+        screenScrimOpacity: 0.6,
+        screenScrimRgb: [20, 40, 80],
+      }),
+    );
+    assertBuffersExactEqual(frameScrimAndFx, statelessScrimAndFx, "Parity: set_screen_scrim + set_screen_fx combined");
+
+    // Reset both to zero without re-uploading screen -> exact initial sharp frame restored.
+    comp.set_screen_scrim(0.0, 0, 0, 0);
+    comp.set_screen_fx(0.0, 0.0, undefined);
+    const frameRestored = comp.composite_frame(fix.metaJson, fix.bodyRgba, fix.screenAlpha, fix.glassSpec);
+    assertBuffersExactEqual(frameRestored, frameInitial, "Stateful set_screen_scrim OFF restores exact initial frame");
+  } finally {
+    comp.free();
+  }
+
+  // Constructor-initialized scrim parity with stateless composite_pass2_frame_v2.
+  const initScrimComp = new wasm.VideoCompositor(
+    fix.frameWidth,
+    fix.frameHeight,
+    JSON.stringify({ ...compParams, screenScrimOpacity: 0.55, screenScrimRgb: [20, 40, 80] }),
+    undefined,
+  );
+  try {
+    initScrimComp.update_screen(checkerRgb, 96, 96);
+    const initScrimFrame = initScrimComp.composite_frame(fix.metaJson, fix.bodyRgba, fix.screenAlpha, fix.glassSpec);
+    const statelessInitScrim = wasm.composite_pass2_frame_v2(
+      fix.metaJson, fix.bodyRgba, fix.screenAlpha, fix.glassSpec,
+      checkerRgb, 96, 96, undefined, JSON.stringify({
+        ...compParams,
+        screenScrimOpacity: 0.55,
+        screenScrimRgb: [20, 40, 80],
+      }),
+    );
+    assertBuffersExactEqual(initScrimFrame, statelessInitScrim, "Parity: constructor-initialized screenScrim");
+  } finally {
+    initScrimComp.free();
+  }
+
+  return {
+    whiteScrimCenter,
+    tintedWhiteCenter,
+    tintedMidCenter,
+    specAttenuation: { specBaseVal, spec03Val, unattenuated03, spec07Val, unattenuated07 },
+  };
 }
 
 function main() {
@@ -573,6 +799,7 @@ function main() {
   const blurReport = testScreenBlurCheckerboardAndSharpBezel(fixture);
   const redactReport = testScreenRedactRectsUv(fixture);
   testVideoCompositorStatefulTransitionsAndParity(fixture);
+  const scrimReport = testPerceptualScreenScrim(fixture);
   const realGlbReport = testRealGlbPass1Isolation();
 
   console.log(JSON.stringify({
@@ -585,6 +812,7 @@ function main() {
       blurEdgeGradient: Number(blurReport.blurStats.meanEdgeGradient.toFixed(2)),
     },
     redactReport,
+    scrimReport,
     realGlbReport,
   }, null, 2));
 }
