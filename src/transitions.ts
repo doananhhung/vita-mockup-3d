@@ -21,16 +21,23 @@ export interface CustomTransitionConfig {
   centerY?: number;
   direction?: "left" | "right" | "up" | "down";
   iconStyle?: "none" | "check" | "sparkle_check";
+  portalStyle?: "clean_cutout" | "framed";
+  ringWidthPx?: number;
+}
+
+interface CanvasGradientLike {
+  addColorStop(offset: number, color: string): void;
 }
 
 interface CanvasContext2DLike {
-  fillStyle: string;
+  fillStyle: string | CanvasGradientLike;
   strokeStyle: string;
   lineWidth: number;
   lineCap: "butt" | "round" | "square";
   lineJoin: "miter" | "round" | "bevel";
   globalAlpha: number;
   globalCompositeOperation: string;
+  createLinearGradient(x0: number, y0: number, x1: number, y1: number): CanvasGradientLike;
   clearRect(x: number, y: number, w: number, h: number): void;
   save(): void;
   restore(): void;
@@ -177,6 +184,19 @@ function formatRgb(rgb: [number, number, number]): string {
   return `rgb(${clampByte(rgb[0])}, ${clampByte(rgb[1])}, ${clampByte(rgb[2])})`;
 }
 
+function lerpRgb(
+  a: [number, number, number],
+  b: [number, number, number],
+  t: number,
+): [number, number, number] {
+  const c = clamp01(t);
+  return [
+    a[0] + (b[0] - a[0]) * c,
+    a[1] + (b[1] - a[1]) * c,
+    a[2] + (b[2] - a[2]) * c,
+  ];
+}
+
 function smoothstep(edge0: number, edge1: number, x: number): number {
   if (edge0 === edge1) return x < edge0 ? 0 : 1;
   const t = clamp01((x - edge0) / (edge1 - edge0));
@@ -196,6 +216,11 @@ function easeInCubic(t: number): number {
 function easeInOutCubic(t: number): number {
   const c = clamp01(t);
   return c < 0.5 ? 4 * c * c * c : 1 - ((-2 * c + 2) ** 3) / 2;
+}
+
+function easeOutQuart(t: number): number {
+  const c = clamp01(t);
+  return 1 - (1 - c) ** 4;
 }
 
 function easeInOutQuart(t: number): number {
@@ -556,12 +581,13 @@ function drawPortalIcon(
   size: number,
   alpha: number,
   accentRgb: [number, number, number] | undefined,
+  singleSparkle: boolean,
 ): void {
   if (alpha <= 1e-3 || size <= 2) return;
   ctx.save();
   ctx.globalAlpha = clamp01(alpha);
   ctx.strokeStyle = "rgb(255, 255, 255)";
-  ctx.lineWidth = Math.max(2, size * 0.085);
+  ctx.lineWidth = Math.max(2, size * (singleSparkle ? 0.09 : 0.085));
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
 
@@ -572,10 +598,15 @@ function drawPortalIcon(
   ctx.stroke();
 
   if (iconStyle === "sparkle_check") {
-    ctx.fillStyle = accentRgb ? formatRgb(accentRgb) : "rgb(255, 255, 255)";
-    drawFourPointSparkle(ctx, cx + size * 0.24, cy - size * 0.22, size * 0.085);
-    drawFourPointSparkle(ctx, cx - size * 0.24, cy - size * 0.19, size * 0.055);
-    drawFourPointSparkle(ctx, cx + size * 0.21, cy + size * 0.21, size * 0.05);
+    if (singleSparkle) {
+      ctx.fillStyle = "rgb(255, 255, 255)";
+      drawFourPointSparkle(ctx, cx + size * 0.26, cy - size * 0.23, size * 0.09);
+    } else {
+      ctx.fillStyle = accentRgb ? formatRgb(accentRgb) : "rgb(255, 255, 255)";
+      drawFourPointSparkle(ctx, cx + size * 0.24, cy - size * 0.22, size * 0.085);
+      drawFourPointSparkle(ctx, cx - size * 0.24, cy - size * 0.19, size * 0.055);
+      drawFourPointSparkle(ctx, cx + size * 0.21, cy + size * 0.21, size * 0.05);
+    }
   }
   ctx.restore();
 }
@@ -598,18 +629,59 @@ function renderShapePortal(params: {
 
   const iconStyle = config.iconStyle ?? "none";
   const hasBadgeStage = config.colorRgb !== undefined || iconStyle !== "none";
+  const portalStyle = config.portalStyle ?? "clean_cutout";
+  const isCleanCutout = portalStyle === "clean_cutout";
   const surface = getCachedSurface(width, height, hasBadgeStage);
   const maskCtx = surface.maskCtx;
 
   let innerScale = 0;
   let outerScale = 0;
+  let overlayAlpha = 0;
   let iconAlpha = 0;
   let iconScale = 0;
+  let cutInnerFromOverlay = false;
 
   if (!hasBadgeStage) {
     const ramp = expZoomRamp(progress / 0.96, hasCustomSvg ? 3.5 : 3.2);
     innerScale = ramp * maxScale;
+  } else if (isCleanCutout) {
+    // Phase 1 (0.00..0.34): solid colored shape badge pops in cleanly centered on fromRgb24 (zero cutout).
+    // Phase 2 (0.34..0.58): clean cutout opens directly revealing toRgb24 with ZERO outer colored frame,
+    //                       while the badge + icon rapidly shrink straight inward to 0 and vanish.
+    // Phase 3 (0.58..1.00): razor-sharp pure cutout expands smoothly (expZoomRamp) to 100% of frame.
+    const badgeScale = shortEdge * 0.44;
+    const popIn = easeOutCubic(progress / 0.18);
+    const phase1End = 0.34;
+    const shrinkEnd = 0.49;
+    const openEnd = 0.96;
+
+    if (progress <= phase1End) {
+      innerScale = 0;
+      outerScale = badgeScale * popIn;
+      overlayAlpha = 1;
+      if (iconStyle !== "none") {
+        iconAlpha = smoothstep(0.02, 0.08, progress);
+        iconScale = outerScale;
+      }
+    } else {
+      const openT = clamp01((progress - phase1End) / (openEnd - phase1End));
+      const ramp = expZoomRamp(openT, hasCustomSvg ? 3.2 : 2.9);
+      innerScale = badgeScale + (maxScale - badgeScale) * ramp;
+
+      if (progress < shrinkEnd) {
+        const shrinkT = clamp01((progress - phase1End) / (shrinkEnd - phase1End));
+        const shrinkScale = (1 - shrinkT) ** 1.4;
+        const shrinkFade = 1 - smoothstep(0.65, 1.0, shrinkT);
+        outerScale = badgeScale * shrinkScale;
+        overlayAlpha = shrinkFade;
+        if (iconStyle !== "none") {
+          iconAlpha = shrinkFade;
+          iconScale = outerScale;
+        }
+      }
+    }
   } else {
+    // Explicit "framed" mode: expanding colored border frame around the opening portal.
     const badgeScale = shortEdge * 0.44;
     const popIn = easeOutCubic(progress / 0.18);
     const openStart = 0.2;
@@ -620,6 +692,8 @@ function renderShapePortal(params: {
     }
     const rimThickness = shortEdge * 0.045 * popIn;
     outerScale = Math.max(badgeScale * popIn, innerScale * 1.18 + rimThickness);
+    overlayAlpha = 1 - smoothstep(0.92, 0.98, progress);
+    cutInnerFromOverlay = true;
 
     if (iconStyle !== "none") {
       const fadeIn = smoothstep(0.02, 0.08, progress);
@@ -640,16 +714,30 @@ function renderShapePortal(params: {
 
   // 2. Optionally render parameterized solid badge / portal rim + icon onto cached overlay canvas.
   let overlayData: Uint8ClampedArray | null = null;
-  const overlayFadeOut = 1 - smoothstep(0.92, 0.98, progress);
-  if (hasBadgeStage && surface.overlayCtx && outerScale > 0.25 && overlayFadeOut > 1e-3) {
+  if (hasBadgeStage && surface.overlayCtx && outerScale > 0.25 && overlayAlpha > 1e-3) {
     const overlayCtx = surface.overlayCtx;
     overlayCtx.clearRect(0, 0, width, height);
     const badgeRgb: [number, number, number] =
       config.colorRgb ?? config.accentRgb ?? [236, 240, 246];
     overlayCtx.save();
     overlayCtx.globalCompositeOperation = "source-over";
-    overlayCtx.globalAlpha = overlayFadeOut;
-    overlayCtx.fillStyle = formatRgb(badgeRgb);
+    overlayCtx.globalAlpha = overlayAlpha;
+    if (isCleanCutout) {
+      const endRgb: [number, number, number] =
+        config.accentRgb ?? lerpRgb(badgeRgb, [255, 255, 255], 0.16);
+      const grad = overlayCtx.createLinearGradient(
+        cx - outerScale * 0.38,
+        cy - outerScale * 0.46,
+        cx + outerScale * 0.38,
+        cy + outerScale * 0.48,
+      );
+      grad.addColorStop(0, formatRgb(badgeRgb));
+      grad.addColorStop(0.45, formatRgb(badgeRgb));
+      grad.addColorStop(1, formatRgb(endRgb));
+      overlayCtx.fillStyle = grad;
+    } else {
+      overlayCtx.fillStyle = formatRgb(badgeRgb);
+    }
     tracePortalShape(overlayCtx, config, cx, cy, outerScale);
     overlayCtx.fill();
 
@@ -660,12 +748,13 @@ function renderShapePortal(params: {
         cx,
         cy,
         iconScale,
-        iconAlpha * overlayFadeOut,
+        iconAlpha * overlayAlpha,
         config.accentRgb,
+        isCleanCutout,
       );
     }
 
-    if (innerScale > 0.25) {
+    if (cutInnerFromOverlay && innerScale > 0.25) {
       overlayCtx.globalCompositeOperation = "destination-out";
       overlayCtx.globalAlpha = 1;
       overlayCtx.fillStyle = "rgb(255, 255, 255)";
@@ -743,18 +832,27 @@ function renderCircleIris(params: {
   const maxRadius =
     Math.hypot(Math.max(cx, width - cx), Math.max(cy, height - cy)) + aaWidth;
 
-  const eased = easeInOutCubic(progress);
+  // Snappy smooth curve: starts as a crisp small dot near t=0.08..0.15 and covers full corners by t=0.95.
+  const u = clamp01(progress / 0.95);
+  const eased = 0.08 * easeOutQuart(u) + 0.92 * easeInOutQuart(u);
   const radius = mode === "out" ? eased * maxRadius : (1 - eased) * maxRadius;
 
   const ringColor = config.colorRgb;
-  const ringHalfWidth = Math.max(2, Math.min(width, height) * 0.018);
-  const ringPeak = ringColor ? Math.sin(Math.PI * progress) * 0.85 : 0;
+  const rawRingWidthPx = config.ringWidthPx;
+  const effectiveRingWidthPx =
+    rawRingWidthPx !== undefined
+      ? Math.max(0, Number.isFinite(rawRingWidthPx) ? rawRingWidthPx : 0)
+      : Math.max(2, Math.min(width, height) * 0.018);
+  const ringEnabled = ringColor !== undefined && effectiveRingWidthPx > 0;
+  const ringHalfWidth = effectiveRingWidthPx * 0.5;
+  const ringPeak = ringEnabled ? Math.sin(Math.PI * progress) * 0.85 : 0;
   const ringR = ringColor ? clampByte(ringColor[0]) : 0;
   const ringG = ringColor ? clampByte(ringColor[1]) : 0;
   const ringB = ringColor ? clampByte(ringColor[2]) : 0;
 
   const out = new Uint8Array(width * height * 3);
   const halfAa = aaWidth * 0.5;
+  const ringReach = ringHalfWidth + halfAa;
 
   for (let y = 0; y < height; y++) {
     const dy = y + 0.5 - cy;
@@ -775,9 +873,10 @@ function renderCircleIris(params: {
       let b = fromRgb24[p3 + 2]! * fromWeight + toRgb24[p3 + 2]! * toWeight;
 
       if (ringPeak > 1e-4) {
-        const ringDelta = (dist - radius) / ringHalfWidth;
-        if (Math.abs(ringDelta) < 3.2) {
-          const ringAlpha = ringPeak * Math.exp(-ringDelta * ringDelta);
+        const ringDist = Math.abs(dist - radius);
+        if (ringDist < ringReach) {
+          const ringCov = clamp01((ringReach - ringDist) / aaWidth);
+          const ringAlpha = ringPeak * ringCov;
           const invRing = 1 - ringAlpha;
           r = r * invRing + ringR * ringAlpha;
           g = g * invRing + ringG * ringAlpha;
