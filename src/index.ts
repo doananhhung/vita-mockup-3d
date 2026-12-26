@@ -448,10 +448,29 @@ export {
 } from "./bench.js";
 export {
   composeDirectorTemplate,
+  DIRECTOR_WORKFLOW_TRACKS,
   listDirectorTemplates,
   type ComposeDirectorOptions,
   type DirectorTemplateEntry,
+  type DirectorWorkflowTrack,
 } from "./director.js";
+export {
+  CAMERA_PACK_IDS,
+  composeFromApp,
+  FX_PACK_IDS,
+  listStoryGrammars,
+  STORY_STYLE_IDS,
+  TEXT_PACK_IDS,
+  type CameraPackId,
+  type ComposeFromAppOptions,
+  type FxPackId,
+  type StoryCopyOverrides,
+  type StoryGrammarAxisOption,
+  type StoryGrammarCatalog,
+  type StoryGrammarStarterCombo,
+  type StoryStyleId,
+  type TextPackId,
+} from "./story-grammar.js";
 export {
   analyzeAppDeep,
   clampUvRect,

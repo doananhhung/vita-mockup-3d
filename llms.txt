@@ -1,14 +1,16 @@
-# vita-mockup-3d v2.6.0
+# vita-mockup-3d v3.1.0
 
-> CPU-only 3-step 3D device mockup video renderer (WASM SIMD + Canvas Vietnamese typography + 3-track FFmpeg audio).
+> CPU-only 3-step 3D device mockup video renderer (WASM SIMD + Canvas Vietnamese kinetic typography + 3-track FFmpeg audio + deep UI event analyzer + 4-axis Story Grammar).
 
-- **Track A (App video `.mp4`/`.mov` commercial):** `preflight` -> `inspect` -> `analyze-app clip.mp4 --out app-map.png` -> `guide storytelling-and-copy` -> `compose --theme <recommendedTheme> --blueprint launch_multi_act --aspect 9:16 --out scene.v1.json` -> `validate --critique` -> `contact-sheet` -> `render`.
+- **Track D (Recommended for app screen recordings `.mp4`/`.mov`, v3.1 UI-Driven Story Grammar):** `preflight` -> `grammars` -> `analyze-app clip.mp4 --deep --heatmap ui-heatmap.png` -> `compose-from-app clip.mp4 --style kinetic_mobility --camera-pack dynamic_whip --text-pack highlight_editorial --fx-pack diagonal_loupe --aspect 9:16 --out scene.v1.json` -> `critique scene.v1.json --strict` -> `contact-sheet` -> `render`. Automatically trims trailing OS artifacts (`cleanEndSec`), patches red status-bar recording pills via `screenPatchRects` (`mode: "edge_sample"`), and binds `focusRect` / `lens_magnifier` / `callout_pointer` / `pulse_beacon` / `route_trace` directly to measured `hotspotUvRect` coordinates.
+- **Track A (Manual multi-act app commercial):** `preflight` -> `inspect` -> `analyze-app clip.mp4 --out app-map.png` -> `guide storytelling-and-copy` -> `compose --theme <recommendedTheme> --blueprint launch_multi_act --aspect 9:16 --out scene.v1.json` -> `validate --critique --strict` -> `contact-sheet` -> `render`.
 - **Track B (Static screenshots `.png`/`.jpg` or fast 8s `--eco` promo):** `preflight` -> `templates --query "notes"` -> `story --template notes --screen shot.png --eco --out scene.v1.json` -> `validate --critique` -> `contact-sheet` -> `render`.
+- **Track C (Hybrid Diffusion footage + voice-synced 3D mastering):** `generate_speech` + `transcribe_audio` -> `kind: "footage"` + `kind: "device"` with `probe --uv-grid`, Pass-2 `screenPatchRects` / `screenDimKeyframes` / `screenRedactRects`, `ui_popout` / `lens_magnifier` / `route_trace` / `pulse_beacon` / `callout_pointer`, v3.1 transitions (`diagonal_wipe`, `split_curtain_h`, `split_curtain_v`, `light_sweep`, `parallax_push`), v3.1 camera motions (`whip_orbit_reveal`, `dolly_hotspot_zoom`, `flat_lay_glide`, `parallax_duo_stack`), `align-voice` -> `validate --critique --strict` -> `render`.
 
 ## References
 
-- [Unified 2-Track Skill](skills/vita-video-director/SKILL.md)
+- [Unified 4-Track Video Director Skill](skills/vita-video-director/SKILL.md)
+- [Full CLI & v3.1 Primitives Reference](AGENT_GUIDE.md)
 - [15 AI Director storyboards](assets/director/gallery.jpg)
 - [Example scene](assets/director/notes.json)
 - [Storytelling & anti-monotony guide](assets/guides/storytelling-and-copy.md)
-- [Full CLI reference](AGENT_GUIDE.md)

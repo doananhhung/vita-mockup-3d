@@ -51,6 +51,44 @@ export interface ComposeDirectorOptions {
   demo?: boolean;
 }
 
+export interface DirectorWorkflowTrack {
+  id: "track_a" | "track_b" | "track_c" | "track_d";
+  title: string;
+  inputMedia: string;
+  entrypoint: string;
+}
+
+/**
+ * Routing catalog across all 4 production tracks, including v3.1 Track D
+ * UI-driven 4-axis Story Grammar (`analyze-app --deep` + `grammars` + `compose-from-app`).
+ */
+export const DIRECTOR_WORKFLOW_TRACKS: readonly DirectorWorkflowTrack[] = [
+  {
+    id: "track_a",
+    title: "App Recording Multi-Act",
+    inputMedia: "Screen recording (.mp4/.mov)",
+    entrypoint: "analyze-app <clip.mp4> -> compose --theme ... --blueprint launch_multi_act",
+  },
+  {
+    id: "track_b",
+    title: "Static Screenshot & Eco Storyboards",
+    inputMedia: "Static screenshots (.png/.jpg)",
+    entrypoint: "templates --query <topic> -> story --template <id> --screen <img.png> [--eco]",
+  },
+  {
+    id: "track_c",
+    title: "Hybrid Footage + Voice-Synced 3D Mastering",
+    inputMedia: "Diffusion/live footage + voiceover + 3D UI",
+    entrypoint: "align-voice <transcript.json> --scene <s.json> + probe --uv-grid",
+  },
+  {
+    id: "track_d",
+    title: "v3.1 UI-Driven Composable Story Grammar",
+    inputMedia: "Raw app screen recording (.mp4/.mov) with auto hotspot + OS-artifact filtering",
+    entrypoint: "grammars -> compose-from-app <clip.mp4> --style ... --camera-pack ... --text-pack ... --fx-pack ...",
+  },
+] as const;
+
 export function listDirectorTemplates(query = ""): DirectorTemplateEntry[] {
   const words = new Set(normalize(query).split(/[^a-z0-9]+/).filter(Boolean));
   return stories.map(([id,tags,theme,,hook,beats]) => {

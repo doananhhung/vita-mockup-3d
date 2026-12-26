@@ -6,6 +6,7 @@ import {
   analyzeAppRecording,
   analyzeReferenceVideo,
   compareVideos,
+  composeFromApp,
   composeSceneBlueprint,
   composeDirectorTemplate, listDirectorTemplates,
   critiqueScene,
@@ -20,6 +21,7 @@ import {
   listMotionPresets,
   listPacingBlueprints,
   listRecipeTemplates,
+  listStoryGrammars,
   listThemePresets,
   listTypographyPresets,
   preflight,
@@ -34,9 +36,13 @@ import {
   validateSceneAny,
   type AnySceneConfig,
   type AspectRatioId,
+  type CameraPackId,
+  type FxPackId,
   type PacingBlueprintId,
   type SafeZonePresetId,
   type SchemaSectionId,
+  type StoryStyleId,
+  type TextPackId,
   type ThemePresetId,
 } from "./index.js";
 import { alignVoiceToScene, probeImageUvGrid } from "./visual.js";
@@ -90,7 +96,7 @@ async function handlePreflight(rest: string[]): Promise<void> {
     JSON.stringify(
       {
         ...report,
-        nextStep: "Run `vita-mockup-3d schema` for compact JSON fields, `analyze-app <clip.mp4>` to map app UI segments/colors/activity, `analyze-ref <ref.mp4>` if matching a reference, or `compose` to scaffold a scene.",
+        nextStep: "Run `vita-mockup-3d schema` for compact JSON fields, `grammars` to inspect v3.1 4-axis Story Grammars, `analyze-app <clip.mp4> --deep` or `compose-from-app <clip.mp4>` for UI-driven commercials, or `compose` to scaffold a scene.",
       },
       null,
       2,
@@ -119,6 +125,7 @@ async function handleDevices(): Promise<void> {
         themes: listThemePresets().map((t) => ({ id: t.id, displayName: t.displayName })),
         blueprints: listPacingBlueprints(),
         recipes: listRecipeTemplates(),
+        storyGrammars: listStoryGrammars(),
         guideTopics: listGuideTopics().map((topic) => topic.id),
         safeZonePresets: ["none", "tiktok", "reels", "shorts"],
       },
@@ -475,6 +482,100 @@ async function handleDiffScene(rest: string[]): Promise<void> {
   console.log(JSON.stringify(diffScenes(beforeScene, afterScene), null, 2));
 }
 
+async function handleGrammars(): Promise<void> {
+  console.log(JSON.stringify(listStoryGrammars(), null, 2));
+}
+
+const COMPOSE_FROM_APP_VALUE_FLAGS: ReadonlySet<string> = new Set([
+  "--style",
+  "--camera-pack",
+  "--text-pack",
+  "--fx-pack",
+  "--aspect",
+  "--brand",
+  "--cta",
+  "--logo",
+  "--diffusion-hook",
+  "--voiceover",
+  "--bgm",
+  "--safe-zone",
+  "--fps",
+  "--interval",
+  "--out",
+]);
+
+async function handleComposeFromApp(rest: string[]): Promise<void> {
+  const videoPath = findPositionalArg(rest, COMPOSE_FROM_APP_VALUE_FLAGS);
+  if (!videoPath) {
+    throw new Error(
+      "Usage: vita-mockup-3d compose-from-app <clip.mp4> [--style kinetic_mobility|minimal_swiss|dark_neon_pulse|tactile_loupe|editorial_warm] [--camera-pack dynamic_whip|precision_dolly|isometric_editorial|cinema_macro] [--text-pack highlight_editorial|split_bold|pointer_annotated|minimal_kinetic] [--fx-pack diagonal_loupe|curtain_beacon|light_trace|whip_clean] [--aspect 9:16|4:5|1:1|16:9] [--brand <name>] [--cta <label>] [--logo <png>] [--diffusion-hook <mp4>] [--voiceover <audio>] [--bgm <audio>] [--safe-zone none|tiktok|reels|shorts] [--fps 30] [--interval 0.25] [--out scene.json]",
+    );
+  }
+  const style = parseFlag(rest, "--style") as StoryStyleId | undefined;
+  const cameraPack = parseFlag(rest, "--camera-pack") as CameraPackId | undefined;
+  const textPack = parseFlag(rest, "--text-pack") as TextPackId | undefined;
+  const fxPack = parseFlag(rest, "--fx-pack") as FxPackId | undefined;
+  const aspectRatio = parseFlag(rest, "--aspect") as AspectRatioId | undefined;
+  const brand = parseFlag(rest, "--brand");
+  const cta = parseFlag(rest, "--cta");
+  const logoPath = parseFlag(rest, "--logo");
+  const diffusionHookPath = parseFlag(rest, "--diffusion-hook");
+  const voiceoverPath = parseFlag(rest, "--voiceover");
+  const bgmPath = parseFlag(rest, "--bgm");
+  const safeZone = parseSafeZoneFlag(rest);
+  const fps = parseFiniteNumberFlag(rest, "--fps");
+  const sampleIntervalSec = parseFiniteNumberFlag(rest, "--interval");
+  const outFile = parseFlag(rest, "--out");
+
+  const uiMap = await analyzeAppDeep({
+    videoPath,
+    ...(sampleIntervalSec !== undefined ? { sampleIntervalSec } : {}),
+  });
+  const scene = composeFromApp({
+    uiMap,
+    ...(style ? { style } : {}),
+    ...(cameraPack ? { cameraPack } : {}),
+    ...(textPack ? { textPack } : {}),
+    ...(fxPack ? { fxPack } : {}),
+    ...(aspectRatio ? { aspectRatio } : {}),
+    ...(brand ? { brand } : {}),
+    ...(cta ? { cta } : {}),
+    ...(logoPath ? { logoPath } : {}),
+    ...(diffusionHookPath ? { diffusionHookPath } : {}),
+    ...(voiceoverPath ? { voiceoverPath } : {}),
+    ...(bgmPath ? { bgmPath } : {}),
+    ...(safeZone ? { safeZone } : {}),
+    ...(fps !== undefined ? { fps } : {}),
+  });
+
+  if (outFile) {
+    await mkdir(path.dirname(path.resolve(outFile)), { recursive: true });
+    await writeFile(outFile, JSON.stringify(scene, null, 2), "utf8");
+    console.log(
+      JSON.stringify(
+        {
+          ok: true,
+          outputPath: outFile,
+          style: style ?? "kinetic_mobility",
+          cameraPack: cameraPack ?? "dynamic_whip",
+          textPack: textPack ?? "highlight_editorial",
+          fxPack: fxPack ?? "diagonal_loupe",
+          aspectRatio: aspectRatio ?? "9:16",
+          cleanStartSec: uiMap.cleanStartSec,
+          cleanEndSec: uiMap.cleanEndSec,
+          statusBarPatches: uiMap.detectedStatusBarArtifacts.length,
+          shots: scene.shots.length,
+          overlays: scene.overlays?.length ?? 0,
+        },
+        null,
+        2,
+      ),
+    );
+    return;
+  }
+  console.log(JSON.stringify(scene, null, 2));
+}
+
 async function handleCompose(rest: string[]): Promise<void> {
   const theme = (parseFlag(rest, "--theme") ?? "apple_light") as ThemePresetId;
   const blueprint = (parseFlag(rest, "--blueprint") ?? "launch_multi_act") as PacingBlueprintId;
@@ -580,13 +681,17 @@ async function main(): Promise<void> {
       }
       return;
     }
+    case "grammars":
+      return handleGrammars();
+    case "compose-from-app":
+      return handleComposeFromApp(rest);
     case "compose":
       return handleCompose(rest);
     case "bench":
       return handleBench(rest);
     default:
       console.error(
-        "Commands: preflight | schema [scene|shot|overlay|audio] | devices | guide [topic] [--json] | analyze-app <clip.mp4> [--deep [--heatmap <png>]] [--out <png>] | analyze-ref <ref.mp4> [--out <png>] | compose [--theme ...] [--blueprint ...] [--aspect ...] [--out <f>] | templates [--query words] | story --template ID (--demo | --screen path ...) [--eco] [--brand name] [--cta label] [--out file] | inspect <file> | compare <a.mp4> <b.mp4> --out <png> [--times ...] [--diff-mask] | probe (--scene <f> [--time N | --shot id] [--uv-grid] | --image <png> --uv-grid) --out <png> | align-voice <transcript.json> --scene <f> [--out <f>] | diff-scene <v1.json> <v2.json> | validate <scene.json> [--critique] | critique <scene.json> | preview --scene <f> --out <png> | contact-sheet --scene <f> --out <png> | render --scene <f> --out <mp4> [--draft] [--skip-critique] | bench [--v2]",
+        "Commands: preflight | schema [scene|shot|overlay|audio] | devices | grammars | guide [topic] [--json] | analyze-app <clip.mp4> [--deep [--heatmap <png>]] [--out <png>] | compose-from-app <clip.mp4> [--style ...] [--camera-pack ...] [--text-pack ...] [--fx-pack ...] [--aspect ...] [--brand ...] [--cta ...] [--out <f>] | analyze-ref <ref.mp4> [--out <png>] | compose [--theme ...] [--blueprint ...] [--aspect ...] [--out <f>] | templates [--query words] | story --template ID (--demo | --screen path ...) [--eco] [--brand name] [--cta label] [--out file] | inspect <file> | compare <a.mp4> <b.mp4> --out <png> [--times ...] [--diff-mask] | probe (--scene <f> [--time N | --shot id] [--uv-grid] | --image <png> --uv-grid) --out <png> | align-voice <transcript.json> --scene <f> [--out <f>] | diff-scene <v1.json> <v2.json> | validate <scene.json> [--critique] | critique <scene.json> | preview --scene <f> --out <png> | contact-sheet --scene <f> --out <png> | render --scene <f> --out <mp4> [--draft] [--skip-critique] | bench [--v2]",
       );
       process.exitCode = 1;
   }
