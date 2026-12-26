@@ -23,7 +23,7 @@ export const SCREEN_H = 1170;
 export const SCREEN_FPS = 25;
 
 // Exact UV rects matching the drawn layout for ui_popout & tap_ripple bindings.
-export const ACT3_POPOUT_UV = [0.49, 0.455, 0.255, 0.205];
+export const ACT3_POPOUT_UV = [0.49, 0.455, 0.255, 0.145];
 export const ACT4_ROW6_UV = [0.04, 0.676, 0.92, 0.068];
 export const ACT5_ROW1_UV = [0.05, 0.252, 0.90, 0.080];
 export const ACT5_ROW7_UV = [0.05, 0.734, 0.90, 0.080];
@@ -314,9 +314,9 @@ function renderAct3SecurityHubFrame(ctx, timeSec) {
   ctx.font = `400 19px ${FONT_FAMILY}`;
   ctx.fillText("Bạn được MoMo bảo vệ khi sử dụng", 28, 464);
 
-  // 4-column feature icons row (Col 3 is exactly ACT3_POPOUT_UV = [0.49, 0.455, 0.255, 0.205])
+  // 4-column feature icons row (Col 3 is exactly ACT3_POPOUT_UV = [0.49, 0.455, 0.255, 0.145], ~138x170 compact squircle)
   const tileY = Math.round(SCREEN_H * ACT3_POPOUT_UV[1]); // 532
-  const tileH = Math.round(SCREEN_H * ACT3_POPOUT_UV[3]); // 240
+  const tileH = Math.round(SCREEN_H * ACT3_POPOUT_UV[3]); // 170
   const labels = [
     ["Cài đặt", "tài khoản"],
     ["Thanh toán", "và liên kết"],
@@ -332,44 +332,44 @@ function renderAct3SecurityHubFrame(ctx, timeSec) {
     const w = colWidths[i];
     const cx = x + w * 0.5;
     if (i === 2) {
-      // Crisp white rounded card backing on Col 3 so perspective_match popout extracts cleanly
+      // Crisp white compact squircle card backing on Col 3 so perspective_match popout extracts cleanly
       fillRoundRect(ctx, x, tileY, w, tileH, 22, "#FFFFFF");
       strokeRoundRect(ctx, x + 1, tileY + 1, w - 2, tileH - 2, 21, "#ECEEF3", 1.5);
     }
-    fillRoundRect(ctx, cx - 34, tileY + 34, 68, 68, 20, i === 2 ? `rgba(255, 240, 247, ${(0.88 + highlightPulse).toFixed(2)})` : "#F5F6FA");
-    drawSecurityIcon(ctx, i, cx, tileY + 68);
+    fillRoundRect(ctx, cx - 30, tileY + 20, 60, 60, 18, i === 2 ? `rgba(255, 240, 247, ${(0.88 + highlightPulse).toFixed(2)})` : "#F5F6FA");
+    drawSecurityIcon(ctx, i, cx, tileY + 50);
 
     ctx.fillStyle = INK_DARK;
-    ctx.font = `${i === 2 ? 600 : 500} 18px ${FONT_FAMILY}`;
+    ctx.font = `${i === 2 ? 600 : 500} 17px ${FONT_FAMILY}`;
     ctx.textAlign = "center";
     ctx.textBaseline = "top";
-    ctx.fillText(labels[i][0], cx, tileY + 124);
-    ctx.fillText(labels[i][1], cx, tileY + 150);
+    ctx.fillText(labels[i][0], cx, tileY + 96);
+    ctx.fillText(labels[i][1], cx, tileY + 120);
   }
 
-  // Info banner card: "An toàn khi dùng MoMo"
-  fillRoundRect(ctx, 26, 818, 488, 198, 22, "#EEF4FF");
-  strokeRoundRect(ctx, 26, 818, 488, 198, 22, "#DCE7FC", 1.5);
+  // Info banner card: "An toàn khi dùng MoMo" (sits cleanly below compact tileY + tileH = 702)
+  fillRoundRect(ctx, 26, 748, 488, 198, 22, "#EEF4FF");
+  strokeRoundRect(ctx, 26, 748, 488, 198, 22, "#DCE7FC", 1.5);
   ctx.fillStyle = INK_DARK;
   ctx.font = `700 22px ${FONT_FAMILY}`;
   ctx.textAlign = "left";
   ctx.textBaseline = "top";
-  ctx.fillText("An toàn khi dùng MoMo", 50, 846);
+  ctx.fillText("An toàn khi dùng MoMo", 50, 776);
 
   ctx.fillStyle = "#4B5563";
   ctx.font = `400 18px ${FONT_FAMILY}`;
-  ctx.fillText("MoMo với nhiều công cụ bảo mật đang nỗ lực để bảo", 50, 886);
-  ctx.fillText("vệ bạn.", 50, 916);
+  ctx.fillText("MoMo với nhiều công cụ bảo mật đang nỗ lực để bảo", 50, 816);
+  ctx.fillText("vệ bạn.", 50, 846);
 
   ctx.fillStyle = "#2563EB";
   ctx.font = `700 20px ${FONT_FAMILY}`;
   ctx.textAlign = "right";
-  ctx.fillText("Tìm hiểu", 490, 964);
+  ctx.fillText("Tìm hiểu", 490, 894);
 
   // Subtle bottom skeleton hint
-  fillRoundRect(ctx, 28, 1046, 484, 82, 18, "#F5F6FA");
-  fillRoundRect(ctx, 48, 1068, 220, 16, 6, SKELETON_GRAY);
-  fillRoundRect(ctx, 48, 1094, 340, 14, 6, SKELETON_LIGHT);
+  fillRoundRect(ctx, 28, 976, 484, 82, 18, "#F5F6FA");
+  fillRoundRect(ctx, 48, 998, 220, 16, 6, SKELETON_GRAY);
+  fillRoundRect(ctx, 48, 1024, 340, 14, 6, SKELETON_LIGHT);
 }
 
 function renderAct4DataCenterFrame(ctx, timeSec) {

@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
  * Prepares local fixtures for the 1:1 MoMo commercial reproduction demo:
- * - Cuts Act 2 (02.60s-11.00s, 8.40s, 720x1280, 25fps) simulating Diffusion footage
+ * - Cuts Act 2 (02.08s-11.00s, 8.92s, 720x1280, 25fps) simulating Diffusion footage
+ *   so the 02.08s-02.60s shield portal transition matches reference timing seamlessly
  * - Extracts 30.00s reference audio track (AAC M4A)
  *
  * Fails cleanly if the reference video is missing. Zero temp PNG files.
@@ -61,14 +62,14 @@ export async function prepareFixtures(options = {}) {
   const act2Path = path.join(outDir, "act2-diffusion-sim.mp4");
   const audioPath = path.join(outDir, "ref-audio.m4a");
 
-  // Output-side accurate seek for frame-exact 02.60s-11.00s (8.40s = 210 frames at 25fps).
+  // Output-side accurate seek for frame-exact 02.08s-11.00s (8.92s = 223 frames at 25fps).
   runFfmpeg(
     [
       "-y",
       "-v", "error",
       "-i", refVideo,
-      "-ss", "2.60",
-      "-t", "8.40",
+      "-ss", "2.08",
+      "-t", "8.92",
       "-vf", "fps=25,scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280,setsar=1",
       "-an",
       "-c:v", "libx264",
