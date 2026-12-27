@@ -108,6 +108,8 @@ export async function prepare(input: unknown, root: string) {
     const end = m.startSec + shot.durationSec * m.playbackRate;
     if (!Number.isFinite(duration) || end > duration + 0.001)
       throw Error(shot.id + ": source too short or duration unknown");
+    // Resolve the implicit trim before passing the clip to the scene renderer.
+    m.endSec ??= end;
     if (m.keepAudio && !a) throw Error(shot.id + ": requested audio missing");
     if (
       ![undefined, "unknown", "bt709", "bt470bg", "smpte170m"].includes(v.color_space) ||
