@@ -4,6 +4,8 @@ Cinema-first hybrid commercial video engine combining multiple AI Video Diffusio
 
 ## Quick Links
 
+> **Vita Dream Sandbox tip:** Bash stdout caps around `4 KB`, so copy `node_modules/vita-mockup-3d/AGENT_GUIDE.md` to `/workspace/guide.md` and read it via your file-read tool instead of `cat`.
+
 [Compact Agent Guide](./AGENT_GUIDE.md) | [Director Skill](./skills/vita-video-director/SKILL.md) | [Text Index](./llms.txt)
 
 ## Cinema-First Hybrid Architecture (`v5.0.0`)
@@ -23,7 +25,7 @@ Cinema-first hybrid commercial video engine combining multiple AI Video Diffusio
 Restricted sandboxes (`EALLOWREMOTE` requires `curl` -> local `.tgz`; never run bare `npm install https://...`):
 
 ```bash
-curl -fsSL -o vita-mockup-3d.tgz https://github.com/doananhhung/vita-mockup-3d/releases/download/v5.0.0-rc.1/vita-mockup-3d-5.0.0-rc.1.tgz
+curl -fsSL -o vita-mockup-3d.tgz https://github.com/doananhhung/vita-mockup-3d/releases/download/v5.0.0-rc.2/vita-mockup-3d-5.0.0-rc.2.tgz
 npm install --no-audit --no-fund ./vita-mockup-3d.tgz
 rm -f ./vita-mockup-3d.tgz
 ```
@@ -35,7 +37,7 @@ rm -f ./vita-mockup-3d.tgz
 npx vita-mockup-3d preflight
 npx vita-mockup-3d inspect ./car.jpg
 npx vita-mockup-3d inspect ./logo.png
-npx vita-mockup-3d clean-logo ./logo.png --out ./logo_rgba.png --min-width 512
+npx vita-mockup-3d clean-logo ./logo.png --out ./logo_rgba.png --min-width 1024
 
 # 2. Dissect UI recording & compose multi-clip hybrid scene
 npx vita-mockup-3d analyze-app ./recording.mp4 --deep --heatmap ./ui-heatmap.png
@@ -52,7 +54,7 @@ npx vita-mockup-3d compose-from-app ./recording.mp4 \
 
 # 3. Direct Vietnamese voice beat alignment (no transcript.json required)
 npx vita-mockup-3d analyze-voice ./vo.mp3
-npx vita-mockup-3d align-voice --text "Câu thoại..." --audio ./vo.mp3 --scene ./scene.v1.json --out ./scene.v1.aligned.json
+npx vita-mockup-3d align-voice --text "Câu thoại..." --audio ./vo.mp3 --out ./vo-aligned.json
 
 # 4. Strict critique (prints timelineSummary), render, and broadcast audit
 npx vita-mockup-3d validate ./scene.v1.aligned.json --critique --strict

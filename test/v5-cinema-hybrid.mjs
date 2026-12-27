@@ -63,9 +63,9 @@ async function run() {
     const cleanLogoPath = path.join(tmpDir, "logo_rgba.png");
     const rawLogoInfo = await inspectMedia(LOGO_REF);
     assert.equal(rawLogoInfo.cinemaRecommendation, "opaque_logo_run_clean_logo", "raw logo should recommend clean-logo");
-    const cleanRes = await cleanOpaqueLogo(LOGO_REF, cleanLogoPath, { tolerance: 32, upscaleMinWidth: 512 });
+    const cleanRes = await cleanOpaqueLogo(LOGO_REF, cleanLogoPath, { tolerance: 32 });
     assert.ok(cleanRes.strippedPixels > 0, "cleanOpaqueLogo must strip background pixels");
-    assert.ok(cleanRes.width >= 512, "cleanOpaqueLogo must upscale to >= 512px");
+    assert.ok(cleanRes.width >= 1024, "cleanOpaqueLogo must upscale to default >= 1024px");
     const cleanedInfo = await inspectMedia(cleanLogoPath);
     assert.equal(cleanedInfo.hasTransparentPixels, true, "cleaned logo must have transparent pixels");
     assert.equal(cleanedInfo.likelyOpaqueCard, false, "cleaned logo must not look opaque");
@@ -179,7 +179,21 @@ async function run() {
     const zeroJson = JSON.parse(zeroOut);
     assert.ok(typeof zeroJson.cinemaHint === "string" && zeroJson.cinemaHint.includes("generate_video"), "expected cinemaHint when no footage passed");
 
-    // CLI align-voice --text without transcript.json
+    // CLI align-voice --text standalone (NO --scene required!)
+    const standaloneAlignPath = path.join(tmpDir, "vo-aligned.json");
+    const { stdout: standaloneOut } = await runCli([
+      "align-voice",
+      "--text", "Gọi xe điện, chỉ với một chạm. Giá rõ ràng, đi xanh an tâm.",
+      "--audio", VO_MP3,
+      "--out", standaloneAlignPath,
+    ]);
+    const standaloneJson = JSON.parse(standaloneOut);
+    assert.equal(standaloneJson.ok, true, "standalone align-voice must return ok:true");
+    assert.equal(standaloneJson.alignmentSource, "audio_silencedetect");
+    assert.ok(standaloneJson.wordCount >= 10 && Array.isArray(standaloneJson.words), "standalone align-voice must return distributed words[]");
+    assert.ok(Array.isArray(standaloneJson.segments) && standaloneJson.segments.length >= 1, "standalone align-voice must return segments[]");
+
+    // CLI align-voice --text with --scene without transcript.json
     const alignedPath = path.join(tmpDir, "aligned.json");
     const { stdout: alignOut } = await runCli([
       "align-voice",

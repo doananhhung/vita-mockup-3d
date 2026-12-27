@@ -10,8 +10,9 @@ Priority #1 is **agency-grade broadcast commercial quality**, NOT credit savings
 - **HARD BAN on `ffmpeg zoompan`, pan-crop, and blurred pillarboxes:** NEVER fake cinematic motion from product/vehicle/context still photos with `ffmpeg zoompan`, horizontal pan-crops, or landscape stills centered on blurred vertical backdrops. `critique --strict` mechanically flags these via `FOOTAGE_PILLARBOX_OR_BLUR_PAD`, `FOOTAGE_LOW_RESOLUTION`, and `FOOTAGE_SUSPECTED_STATIC_PAN`.
 - **2-step pipeline for landscape or low-res reference photos (`inspect` reports `cinemaRecommendation: "landscape_or_lowres_photo_recompose_9x16_with_generate_image_then_generate_video"`):**
   1. Call `generate_image` (`aspectRatio: "9:16"`, passing the photo with `role: "subject to preserve"`) to recompose it into a crisp native `9:16` vertical cinematic keyframe preserving authentic brand/partner identity (e.g., VinFast emblem, steering wheel, center touchscreen). Inspect pixels with `view`; regenerate if identity warps.
-  2. Call `generate_video` (`aspectRatio: "9:16"`, `firstFrame` = the crisp `9:16` keyframe, `durationSeconds: 4..6`, `resolution: "720p"` or `"1080p"`). Extract 3 to 4 keyframes via `ffmpeg`, inspect with `read`, and **regenerate** if logos, hands, steering wheel, or physics distort.
-- **Reference Asset Fidelity (Reconciled With Diffusion):** Preserve authentic brand/partner logos and real vehicle/product details (for example, Green SM cars are VinFast vehicles, so keep VinFast emblems and steering wheels authentic) **by conditioning `generate_image`/`generate_video` with `firstFrame` + `role: "subject to preserve"` and regenerating flawed takes**. NEVER skip Diffusion as an excuse to protect pixels! Auto-clean ONLY OS screen-capture noise on phone recordings (`screenPatchRects` + `cleanEndSec`). For optional cosmetic items on reference stills (such as foreign license plates or editorial watermarks), keep them authentic and add a concise post-delivery optional suggestion.
+  2. Call `generate_video` (`aspectRatio: "9:16"`, `firstFrame` = the crisp `9:16` keyframe, `durationSeconds: 4..6`, `resolution: "720p"` or `"1080p"`). Extract keyframes via `ffmpeg`, inspect with `read`, and **regenerate** any flawed shot.
+- **Unified Time-of-Day Continuity & AI Logic Audit:** Lock ONE shared `time_of_day + weather + color_temp` clause verbatim across ALL `generate_image`/`generate_video` prompts so exterior and cabin shots match (never dusk exterior -> sunny afternoon cabin). On `view`/`read`, audit: **gear/mode matches motion (`D`, never `P` while driving!)**, legible dashboard/AC digits (no `222`/garbled text), natural hands, crisp logos. Regenerate BEFORE animating.
+- **Reference Asset Fidelity (With Diffusion):** Keep authentic brand/partner logos (e.g., VinFast emblems on Green SM cars) by conditioning `generate_image`/`generate_video` with `firstFrame` + `role: "subject to preserve"` and regenerating bad takes. NEVER skip Diffusion! Auto-clean ONLY OS screen-capture noise (`screenPatchRects` + `cleanEndSec`) and skip raw app splash/spinner/skeleton loading frames. Preserve optional cosmetic details (foreign plates) and offer a post-delivery optional suggestion.
 
 ## 1. Creative Story Freedom (6 Archetypes: Never Clone One Formula)
 
@@ -30,7 +31,7 @@ Rule of truth: 100% of app features, prices, and proof metrics MUST come verbati
 
 1. **Install locally (`EALLOWREMOTE` rule):** Always fetch with `curl` first, never bare `npm install https://...`.
    ```bash
-   curl -fsSL -o vita-mockup-3d.tgz https://github.com/doananhhung/vita-mockup-3d/releases/download/v5.0.0-rc.1/vita-mockup-3d-5.0.0-rc.1.tgz
+   curl -fsSL -o vita-mockup-3d.tgz https://github.com/doananhhung/vita-mockup-3d/releases/download/v5.0.0-rc.2/vita-mockup-3d-5.0.0-rc.2.tgz
    npm install --no-audit --no-fund ./vita-mockup-3d.tgz
    rm -f ./vita-mockup-3d.tgz
    ```
@@ -44,7 +45,7 @@ Rule of truth: 100% of app features, prices, and proof metrics MUST come verbati
    ```
    Read `cinemaRecommendation`, `likelyOpaqueCard`, `hasTransparentPixels`, `cornerRgb`, and `recommendedLogoAction`. When `recommendedLogoAction === "strip_solid_bg_or_match_bg"` (or `cinemaRecommendation === "opaque_logo_run_clean_logo"`), run:
    ```bash
-   npx vita-mockup-3d clean-logo logo.png --out logo_rgba.png --min-width 512
+   npx vita-mockup-3d clean-logo logo.png --out logo_rgba.png --min-width 1024
    ```
 3. **Dissect UI recording:**
    ```bash
@@ -56,10 +57,9 @@ Rule of truth: 100% of app features, prices, and proof metrics MUST come verbati
    - **1 cohesive Vietnamese voiceover (`generate_speech`):** Natural, punchy commercial script matching the chosen creative archetype.
    - **1 custom instrumental BGM (`generate_music`):** Explicitly state `"Instrumental only, no vocals"` and BPM matching `beatSync`.
 5. **Align voice directly without JSON boilerplate:**
-   Because Sandbox `transcribe_audio` omits word-level `words[]`, run `analyze-voice` and `align-voice --text`:
+   Because Sandbox `transcribe_audio` omits word-level `words[]`, run standalone `align-voice` (no `--scene` required to get phrase/word timestamps; pass `--scene` only to write aligned overlays):
    ```bash
-   npx vita-mockup-3d analyze-voice vo.mp3
-   npx vita-mockup-3d align-voice --text "Câu thoại tiếng Việt đầy đủ..." --audio vo.mp3 --scene scene.v1.json --out scene.v1.aligned.json
+   npx vita-mockup-3d align-voice --text "Câu thoại tiếng Việt đầy đủ..." --audio vo.mp3 --out vo-aligned.json
    ```
 6. **Compose hybrid scene (multi-clip Diffusion + 3D primitives):**
    ```bash

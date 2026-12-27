@@ -8,7 +8,7 @@ Replace `VITA` with `npx --no-install vita-mockup-3d` (or `node dist/cli.js` in 
 **Sandbox install (`EALLOWREMOTE`):** Always fetch with `curl` first, never bare `npm install https://...`.
 
 ```bash
-curl -fsSL -o vita-mockup-3d.tgz https://github.com/doananhhung/vita-mockup-3d/releases/download/v5.0.0-rc.1/vita-mockup-3d-5.0.0-rc.1.tgz
+curl -fsSL -o vita-mockup-3d.tgz https://github.com/doananhhung/vita-mockup-3d/releases/download/v5.0.0-rc.2/vita-mockup-3d-5.0.0-rc.2.tgz
 npm install --no-audit --no-fund ./vita-mockup-3d.tgz
 rm -f ./vita-mockup-3d.tgz
 ```
@@ -18,19 +18,19 @@ rm -f ./vita-mockup-3d.tgz
 When the user supplies `[UI screen recording + real product/context photos + logo]`, prioritize **best-in-class commercial quality** over credit conservation:
 
 1. **Generate 2 to 4+ real Diffusion clips via `generate_video`:** Never substitute `ffmpeg zoompan`, pan-crop, or blurred vertical pillarboxes for real product/vehicle/context motion. `critique --strict` flags `FOOTAGE_PILLARBOX_OR_BLUR_PAD`, `FOOTAGE_LOW_RESOLUTION`, and `FOOTAGE_SUSPECTED_STATIC_PAN`.
-2. **2-step 9:16 recomposition for landscape or low-res photos:** When `VITA inspect` returns `cinemaRecommendation: "landscape_or_lowres_photo_recompose_9x16_with_generate_image_then_generate_video"`, call `generate_image` (`aspectRatio: "9:16"`, `role: "subject to preserve"`), check pixels with `view`, then animate with `generate_video` (`firstFrame`, `aspectRatio: "9:16"`, `generateAudio: false`). Extract keyframes and inspect via `read`; regenerate if logos, hands, or physics distort.
+2. **2-step 9:16 recomposition + continuity & AI logic audit:** When `VITA inspect` returns `cinemaRecommendation: "landscape_or_lowres_photo_recompose_9x16_with_generate_image_then_generate_video"`, call `generate_image` (`aspectRatio: "9:16"`, `role: "subject to preserve"`). Lock ONE shared `time_of_day + weather + color_temp` clause across ALL keyframes/clips (interior cabin windshield MUST match exterior!). On `view`/`read` verify **gear/mode indicator (`D`, not `P` while driving)**, legible dashboard numbers, natural hands, and sharp logos before calling `generate_video` (`firstFrame`, `aspectRatio: "9:16"`, `generateAudio: false`).
 3. **Reference Asset Fidelity (with Diffusion):** Keep authentic brand/partner logos (for example, VinFast emblems and steering wheel details on Green SM vehicles) intact by conditioning `generate_image`/`generate_video` with `firstFrame` + `subject to preserve` and regenerating bad takes, NEVER by skipping Diffusion. Auto-clean only OS screen-capture noise (`screenPatchRects` + `cleanEndSec`). For optional cosmetic elements (foreign license plates, corner watermarks), keep them intact and provide a concise post-delivery optional suggestion.
 4. **Creative diversity:** Pick a fresh story lens (*Sensory Arrival*, *Friction-to-Relief*, *POV Passenger Ride*, *Metric Proof Escalation*, *Visual Metaphor Match-Cut*, *Editorial Brand Film*), fresh voiceover script, and `--narrative-arc` (`hook_demo_proof`, `pov_journey`, `problem_relief`, `editorial_montage`, `feature_escalation`, or `auto`). Never clone one fixed template.
 
 ## End-to-End Pipeline (`v5.0.0`)
 
-1. **Preflight, inspect & clean logo:** Run `VITA preflight`, `VITA inspect <file>` on every input, and `VITA clean-logo logo.png --out logo_rgba.png --min-width 512` whenever `recommendedLogoAction === "strip_solid_bg_or_match_bg"` (never write ad-hoc PIL scripts).
+1. **Preflight, inspect & clean logo:** Run `VITA preflight`, `VITA inspect <file>` on every input, and `VITA clean-logo logo.png --out logo_rgba.png --min-width 1024` whenever `recommendedLogoAction === "strip_solid_bg_or_match_bg"` (never write ad-hoc PIL scripts).
 2. **Deep UI dissection:** Run `VITA analyze-app app.mp4 --deep --heatmap ui-heatmap.png` and `VITA probe --image screen.png --uv-grid --out uv.png`.
 3. **Generate fresh cinema assets in parallel:** 2 to 4 `generate_video` clips (with `generate_image` 9:16 first for landscape/low-res stills), 1 cohesive Vietnamese `generate_speech` voiceover, and 1 instrumental `generate_music` track.
 4. **Align voice & compose hybrid scene:**
    ```bash
    VITA analyze-voice vo.mp3
-   VITA align-voice --text "Lời thoại..." --audio vo.mp3 --scene scene.v1.json --out scene.v1.aligned.json
+   VITA align-voice --text "Lời thoại..." --audio vo.mp3 --out vo-aligned.json
    VITA compose-from-app app.mp4 \
      --footage-hook hook.mp4 \
      --footage-cutaway cabin.mp4 \

@@ -16,6 +16,7 @@ import {
   critiqueScene,
   DEFAULT_DEVICE_ID,
   diffScenes,
+  distributeTextAcrossVoiceBeats,
   getCompactSchemaReference,
   inspectMedia,
   listDevices,
@@ -103,7 +104,8 @@ async function handlePreflight(rest: string[]): Promise<void> {
     JSON.stringify(
       {
         ...report,
-        nextStep: "Run `vita-mockup-3d schema` for compact v4.0.0 JSON fields, `grammars` to inspect 4-axis Story Grammars, `analyze-app <clip.mp4> --deep` or `compose-from-app <clip.mp4>` for adaptive UI-driven commercials, `analyze-voice <audio>` for speech-beat timing, or `align-voice --audio <audio>` for silence-detect fallback.",
+        guideHint: "If bash stdout truncates around 4KB, copy node_modules/vita-mockup-3d/AGENT_GUIDE.md to guide.md and read it with your file-read tool instead of cat.",
+        nextStep: "Run `vita-mockup-3d schema` for compact v5.0.0 JSON fields, `inspect` on every input (cinemaRecommendation + logo hygiene), `clean-logo` for opaque logo cards, `analyze-app <clip.mp4> --deep`, `compose-from-app` with `--footage-hook/--footage-cutaway/--footage-closing/--narrative-arc`, `analyze-voice <audio>` or standalone `align-voice --audio vo.mp3 --text \"...\" --out align.json`, `validate --critique --strict`, `render`, and `audit-render`.",
       },
       null,
       2,
@@ -498,12 +500,11 @@ async function handleAlignVoice(rest: string[]): Promise<void> {
   const textArg = parseFlag(rest, "--text");
   const sceneFile = parseFlag(rest, "--scene");
   const outFile = parseFlag(rest, "--out");
-  if ((!transcriptFile && !audioPath) || !sceneFile) {
+  if (!transcriptFile && !audioPath) {
     throw new Error(
-      "Usage: vita-mockup-3d align-voice [<transcript.json>] [--transcript <f>] [--audio <file>] [--text <text-or-file>] --scene <scene.json> [--out <out.json>]",
+      "Usage: vita-mockup-3d align-voice [<transcript.json>] [--transcript <f>] [--audio <file>] [--text <text-or-file>] [--scene <scene.json>] [--out <out.json>]",
     );
   }
-  const sceneRaw = JSON.parse(await readFile(sceneFile, "utf8")) as unknown;
   let transcriptRaw: unknown;
   if (transcriptFile) {
     const rawContent = await readFile(transcriptFile, "utf8");
@@ -517,6 +518,45 @@ async function handleAlignVoice(rest: string[]): Promise<void> {
     }
   }
   const plainText = textArg !== undefined ? await resolveTextOrFile(textArg) : undefined;
+
+  // Standalone timing mode: returns phrase segments & distributed word timestamps without requiring --scene.
+  if (!sceneFile) {
+    if (!audioPath) {
+      throw new Error("Standalone align-voice (without --scene) requires --audio <file> and --text <text-or-file>.");
+    }
+    const textFromTranscript =
+      typeof transcriptRaw === "string"
+        ? transcriptRaw
+        : transcriptRaw && typeof transcriptRaw === "object" && "text" in transcriptRaw && typeof (transcriptRaw as { text?: unknown }).text === "string"
+          ? (transcriptRaw as { text: string }).text
+          : "";
+    const resolvedText = (plainText ?? textFromTranscript).trim();
+    if (!resolvedText) {
+      throw new Error("Standalone align-voice requires non-empty --text <text-or-file> (or transcript text).");
+    }
+    const voiceBeats = await analyzeVoiceAudio(audioPath);
+    const words = distributeTextAcrossVoiceBeats(resolvedText, voiceBeats.segments);
+    const payload = {
+      ok: true,
+      alignmentSource: "audio_silencedetect" as const,
+      audioPath: voiceBeats.audioPath,
+      durationSec: voiceBeats.durationSec,
+      segments: voiceBeats.segments,
+      silences: voiceBeats.silences,
+      wordCount: words.length,
+      words,
+    };
+    if (outFile) {
+      await mkdir(path.dirname(path.resolve(outFile)), { recursive: true });
+      await writeFile(outFile, JSON.stringify(payload, null, 2), "utf8");
+      console.log(JSON.stringify({ ...payload, outputPath: outFile }, null, 2));
+      return;
+    }
+    console.log(JSON.stringify(payload, null, 2));
+    return;
+  }
+
+  const sceneRaw = JSON.parse(await readFile(sceneFile, "utf8")) as unknown;
   const { updatedRawScene, report, alignmentSource, voiceBeats } = await alignVoiceWithAudioFallback({
     ...(transcriptRaw !== undefined ? { transcript: transcriptRaw } : {}),
     ...(audioPath ? { audioPath } : {}),
@@ -686,7 +726,7 @@ async function handleCleanLogo(rest: string[]): Promise<void> {
   const inputPath = findPositionalArg(rest, CLEAN_LOGO_VALUE_FLAGS);
   const outputPath = parseFlag(rest, "--out");
   if (!inputPath || !outputPath) {
-    throw new Error("Usage: vita-mockup-3d clean-logo <in.png> --out <out.png> [--tolerance 32] [--min-width 512]");
+    throw new Error("Usage: vita-mockup-3d clean-logo <in.png> --out <out.png> [--tolerance 32] [--min-width 1024]");
   }
   const tolerance = parseFiniteNumberFlag(rest, "--tolerance");
   const upscaleMinWidth = parseFiniteNumberFlag(rest, "--min-width");

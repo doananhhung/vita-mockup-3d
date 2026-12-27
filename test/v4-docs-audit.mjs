@@ -34,6 +34,7 @@ const FORBIDDEN_PATTERNS = [
   { label: "stale v3.1.0 tarball URL/name", regex: /vita-mockup-3d-3\.1\.0\.tgz/ },
   { label: "stale v2.6.0 tarball URL/name", regex: /vita-mockup-3d-2\.6\.0\.tgz/ },
   { label: "stale v4.0.0 tarball URL/name", regex: /vita-mockup-3d-4\.0\.0\.tgz/ },
+  { label: "stale v5.0.0-rc.1 tarball URL/name", regex: /vita-mockup-3d-5\.0\.0-rc\.1\.tgz/ },
   { label: "forbidden budget-conscious credit cap phrasing", regex: /budget-conscious/i },
   { label: "forbidden 1 focused Diffusion cap phrasing", regex: /1 focused Diffusion/i },
   { label: "forbidden file:/// URI inside workspace doc", regex: /file:\/\/\//i },
@@ -64,6 +65,8 @@ const REQUIRED_DOC_SET_MARKERS = [
   { label: "recommendedLogoAction hygiene field", test: (text) => text.includes("recommendedLogoAction") },
   { label: "likelyOpaqueCard hygiene field", test: (text) => text.includes("likelyOpaqueCard") },
   { label: "cinemaRecommendation hygiene field", test: (text) => text.includes("cinemaRecommendation") },
+  { label: "time_of_day lighting continuity rule", test: (text) => text.includes("time_of_day") },
+  { label: "AI gear selector audit rule", test: (text) => /gear\/mode/i.test(text) },
   { label: "resolveAdaptiveStoryAxes helper", test: (text) => text.includes("resolveAdaptiveStoryAxes") },
   { label: "VinFast reference fidelity example", test: (text) => text.includes("VinFast") },
   {
@@ -77,7 +80,7 @@ const REQUIRED_DOC_SET_MARKERS = [
 ];
 
 const VERIFY_RUNBOOK_REQUIRED = [
-  "vita-mockup-3d-5.0.0-rc.1.tgz",
+  "vita-mockup-3d-5.0.0-rc.2.tgz",
   "v4-audio-media-voice.mjs",
   "v4-text-fx.mjs",
   "v4-core-contract.mjs",

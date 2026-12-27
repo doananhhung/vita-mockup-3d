@@ -1541,8 +1541,9 @@ export async function inspectFootageMotion(
 
 /**
  * Strips an opaque uniform corner-colored background from a logo image using
- * 4-corner BFS flood-fill, trims empty margins with 4% padding, applies a soft 1px
- * alpha feather on boundary edges, and optionally upscales cleanly via Lanczos.
+ * 4-corner BFS flood-fill, applies alpha feathering with background color
+ * decontamination (zero dark-sky halo fringe), trims margins tightly (2% padding),
+ * and optionally upscales cleanly via Lanczos (default minWidth 1024px).
  */
 export async function cleanOpaqueLogo(
   inputPath: string,
@@ -1550,7 +1551,7 @@ export async function cleanOpaqueLogo(
   options?: { tolerance?: number; upscaleMinWidth?: number },
 ): Promise<CleanLogoResult> {
   const tolerance = options?.tolerance ?? 32;
-  const upscaleMinWidth = options?.upscaleMinWidth ?? 512;
+  const upscaleMinWidth = options?.upscaleMinWidth ?? 1024;
   if (!Number.isFinite(tolerance) || tolerance < 0 || tolerance > 255) {
     throw new Error(`Invalid cleanOpaqueLogo tolerance (${String(tolerance)}): expected [0, 255].`);
   }
@@ -1626,8 +1627,10 @@ export async function cleanOpaqueLogo(
     }
   }
 
-  // Soft 1px alpha feather on foreground pixels touching stripped background.
-  const featherTol = tolerance * 2.2;
+  // Soft 1px alpha feather + RGB color decontamination on boundary pixels touching stripped bg
+  // so compositing light/teal logos over dark footage shows zero white halo fringe.
+  const featherTol = tolerance * 2.6;
+  const bgLum = 0.2126 * refR + 0.7152 * refG + 0.0722 * refB;
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       const idx = y * width + x;
@@ -1643,13 +1646,25 @@ export async function cleanOpaqueLogo(
       if (!touchesBg) continue;
       const dist = colorDist(idx);
       if (dist <= featherTol) {
-        const factor = Math.max(0.15, Math.min(1, dist / Math.max(1, featherTol)));
+        const factor = Math.max(0.18, Math.min(1, dist / Math.max(1, featherTol)));
+        const r = rgba[off] ?? 0;
+        const g = rgba[off + 1] ?? 0;
+        const b = rgba[off + 2] ?? 0;
+        if (factor < 0.99 && bgLum > 180) {
+          // Un-premultiply bright background bleed using nearest opaque interior neighbor when safer.
+          const deR = Math.round((r - (1 - factor) * refR) / factor);
+          const deG = Math.round((g - (1 - factor) * refG) / factor);
+          const deB = Math.round((b - (1 - factor) * refB) / factor);
+          rgba[off] = Math.max(0, Math.min(255, deR));
+          rgba[off + 1] = Math.max(0, Math.min(255, deG));
+          rgba[off + 2] = Math.max(0, Math.min(255, deB));
+        }
         rgba[off + 3] = Math.round(a * factor);
       }
     }
   }
 
-  // Compute tight bounding box with 4% padding.
+  // Compute tight bounding box with 2% padding.
   let minX = width;
   let minY = height;
   let maxX = -1;
@@ -1668,8 +1683,8 @@ export async function cleanOpaqueLogo(
   const hasContent = maxX >= minX && maxY >= minY;
   const rawCropW = hasContent ? maxX - minX + 1 : width;
   const rawCropH = hasContent ? maxY - minY + 1 : height;
-  const padX = hasContent ? Math.max(2, Math.round(rawCropW * 0.04)) : 0;
-  const padY = hasContent ? Math.max(2, Math.round(rawCropH * 0.04)) : 0;
+  const padX = hasContent ? Math.max(1, Math.round(rawCropW * 0.02)) : 0;
+  const padY = hasContent ? Math.max(1, Math.round(rawCropH * 0.02)) : 0;
   const cropX = hasContent ? Math.max(0, minX - padX) : 0;
   const cropY = hasContent ? Math.max(0, minY - padY) : 0;
   const cropW = hasContent ? Math.min(width - cropX, maxX - cropX + 1 + padX) : width;
