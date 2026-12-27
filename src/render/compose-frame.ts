@@ -110,6 +110,7 @@ function phoneArea(frame: CachedPass1Frame): LayerArea {
 
 /** What stays the same for every frame of a shot. Plain data, so it can be sent to a worker. */
 export interface ShotFrameSetup {
+  heldLimit?: number;
   shot: ResolvedShot;
   fps: number;
   width: number;
@@ -146,6 +147,8 @@ export function createShotFrameComposer(wasm: Pass2Bindings, cache: Pass1Cache, 
       shotOrbsHaveDrift(shot) ? localFrame : 0,
       ...shot.devices.map((device, index) => [setup.devices[index]!.bodyFrames[localFrame], computeEffectiveDeviceOpacity(device, localFrame, fps), computeEffectiveDeviceBlurPx(device, localFrame, fps, width, height)]),
     ]);
+  // One body per composer for a held pose.
+  let held: { key: string; index: number; frame: CachedPass1Frame } | undefined;
   let last: { look: string; screens: readonly DeviceScreens[]; frameRgb: Uint8Array } | undefined;
   /** A frame like the one before is copied. The caller may give the copy away. */
   return async (localFrame: number, screens: readonly DeviceScreens[]): Promise<{ frameRgb: Uint8Array; readMs: number }> => {
@@ -166,9 +169,16 @@ export function createShotFrameComposer(wasm: Pass2Bindings, cache: Pass1Cache, 
       const start = performance.now();
       const key = setup.devices[index]!.step1Key;
       const bodyFrame = setup.devices[index]!.bodyFrames[localFrame]!;
+      if (held?.key === key && held.index === bodyFrame) return held.frame;
+      held = undefined;
       const loaded = await cache.get(key, bodyFrame);
       if (!loaded) throw new Error(`Missing Step 1 cache entry for key=${key} frame=${bodyFrame}`);
       readMs += performance.now() - start;
+      const poses = setup.devices[index]!.bodyFrames;
+      if (setup.devices.length === 1 && (poses[localFrame + 1] === bodyFrame || poses[localFrame - 1] === bodyFrame)
+          && loaded.frame.bodyRgba.buffer.byteLength + 2 * loaded.frame.metaJson.length <= (setup.heldLimit ?? 0)) {
+        held = { key, index: bodyFrame, frame: loaded.frame };
+      }
       return loaded.frame;
     };
     if (!setup.layered) {

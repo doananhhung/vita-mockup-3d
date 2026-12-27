@@ -235,7 +235,8 @@ impl Texture {
             .ceil()
             .clamp(1.0, max_anisotropy);
         let max_lod = (levels.len() - 1) as f32;
-        let raw_lod = (major / count).max(1e-6).log2();
+        let footprint = major / count;
+        let raw_lod = if footprint <= 1.0 { 0.0 } else { footprint.max(1e-6).log2() };
         let lod = if raw_lod.is_finite() {
             raw_lod.clamp(0.0, max_lod)
         } else {

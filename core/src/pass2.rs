@@ -136,6 +136,16 @@ fn write_opaque_pixel(buf: &mut [u8], dst: usize, rgb: [u8; 3], rgba_output: boo
 
 fn fill_solid(out: &mut [u8], rgb: [u8; 3], rgba_output: bool) {
     let ch = if rgba_output { 4 } else { 3 };
+    if !rgba_output && out.len() >= 3 {
+        out[..3].copy_from_slice(&rgb);
+        let mut n = 3;
+        while n < out.len() {
+            let m = n.min(out.len() - n);
+            out.copy_within(0..m, n);
+            n += m;
+        }
+        return;
+    }
     for px in out.chunks_exact_mut(ch) {
         write_opaque_pixel(px, 0, rgb, rgba_output);
     }
@@ -484,6 +494,17 @@ fn composite_bbox_pixels(
             let b4 = local_idx * 4;
             let sa_u8 = pass1.screen_alpha[local_idx];
             if pass1.body_rgba[b4 + 3] == 0 && sa_u8 == 0 {
+                continue;
+            }
+            // Opaque screen interior, no body contribution or background blend.
+            if sa_u8 == 255 && !rgba_output && pass1.body_rgba[b4..b4 + 4] == [0, 0, 0, 0] {
+                let fx = (bx0 + lx) as f32 + 0.5;
+                let (tex, hm) = screen_at(&pass1.screens, textures, fx, fy);
+                let rgb = sample_screen_linear(tex, hm, fx, fy, aniso_taps);
+                let dst = (y * w + bx0 + lx) * 3;
+                for k in 0..3 {
+                    out[dst + k] = encode_srgb_u8(rgb[k] + f32::from(pass1.glass_spec[local_idx * 3 + k]) * spec_scale, lut);
+                }
                 continue;
             }
             let mut fg = [

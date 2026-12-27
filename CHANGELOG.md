@@ -1,7 +1,9 @@
 # Changelog
 
-## Unreleased
+## 3.0.0-rc.1
 
+- Reuse one decoded phone body per compositor for held poses within the configured cache budget. Adapt inflation buffers to recent frames.
+- Speed up opaque screen compositing, solid backgrounds and texture sampling. Keep the existing decoder and encoder settings.
 - Softened moving reflections in Studio M and adjusted the finishes and camera optics of the three bundled phones. Screen glass and shadow formulas are unchanged.
 - Pass 1 cache format is now 9. Regenerate cached frames. Reopen older project bundles with the build that created them.
 

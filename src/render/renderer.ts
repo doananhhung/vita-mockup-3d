@@ -18,6 +18,7 @@ import {
   computeStep2CacheKey,
   explainFullDisk,
   Pass1Cache,
+  splitBodyCache,
   sha256Hex,
   Step2Cache,
   type CachedPass1Frame,
@@ -2084,6 +2085,7 @@ function shotFrameSetup(params: EncodeShotStep2Params, bgRgb: Buffer | undefined
  */
 async function* composeShotFrames(params: EncodeShotStep2Params, setup: ShotFrameSetup): AsyncGenerator<ComposedFrame> {
   const { shot, pool } = params;
+  setup.heldLimit = params.cache.heldLimit ?? 0;
   const screens = shot.devices.map((device) => {
     const clip = params.clips.get(device);
     return clip ? openScreenFrames(clip, Array.from({ length: shot.frameCount }, (_, i) => i)) : undefined;
@@ -2370,7 +2372,9 @@ async function renderSceneVideo(options: RenderVideoOptions): Promise<RenderVide
   ]);
   const screenProbe = await probeScreenClips(timeline, modelAssetsById, runtime, warnings);
   const effectiveCacheDir = options.cache ? options.cache.directory : (options.cacheDir ?? runtime.cacheDir);
-  const cache = options.cache ?? new Pass1Cache(effectiveCacheDir, runtime.maxCacheRamBytes, runtime.maxCacheDiskBytes);
+  const slots = Math.max(1, Math.min(runtime.workerCount, Math.floor(timeline.outputTotalFrames / 15)));
+  const budget = splitBodyCache(runtime.maxCacheRamBytes, slots, runtime.maxCacheDiskBytes > 0);
+  const cache = options.cache ?? new Pass1Cache(effectiveCacheDir, budget.compressed, runtime.maxCacheDiskBytes, budget.perWorker);
   const step2Cache = new Step2Cache(effectiveCacheDir, runtime.maxCacheDiskBytes);
   const { shotDeviceStep1Keys, flatStep1Keys, primaryCacheKey } = computeTimelineStep1Keys(options.scene, timeline, modelAssetsById, hdrMap, runtime, draftMode);
   const useStep2Cache = resolveStep2CacheEnabled(timeline, runtime, options.runtime?.enableStep2Cache);

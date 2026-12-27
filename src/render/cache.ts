@@ -205,14 +205,14 @@ function serializeCompressedFrame(frame: CachedPass1Frame): Buffer {
   return Buffer.concat([outerHeader, compressed]);
 }
 
-function deserializeCompressedFrame(buf: Buffer): CachedPass1Frame | null {
+function deserializeCompressedFrame(buf: Buffer, chunkSize: number): CachedPass1Frame | null {
   if (buf.byteLength < 12) return null;
   if (!buf.subarray(0, 4).equals(CACHE_MAGIC)) return null;
   if (buf.readUInt32LE(4) !== CACHE_FORMAT_VERSION) return null;
 
   let raw: Buffer;
   try {
-    raw = inflateSync(buf.subarray(8));
+    raw = inflateSync(buf.subarray(8), { chunkSize });
   } catch {
     return null;
   }
@@ -413,10 +413,26 @@ export class Step2Cache {
   }
 }
 
-/**
- * Two-tier Step 1 cache storing fast-deflated frames in both bounded RAM LRU and disk cache.
- */
+/** Budget retained buffers only. Temporary inflate and rendering workspaces are separate. */
+export function splitBodyCache(bytes: number, workers: number, disk: boolean) {
+  const total = Number.isSafeInteger(bytes) && bytes > 0 ? bytes : 0;
+  const slots = Math.max(1, workers);
+  const perWorker = disk ? Math.min(16 * 1024 * 1024, Math.floor(total / (2 * slots))) : 0;
+  return { compressed: total - perWorker * slots, perWorker };
+}
+
+/** Two-tier cache for compressed Step 1 frames in RAM and on disk. */
 export class Pass1Cache {
+  // Predict the next inflate buffer from a validated frame. Larger frames still decode in chunks.
+  private inflateChunk = 64 * 1024;
+  private decode(encoded: Buffer): CachedPass1Frame | null {
+    const frame = deserializeCompressedFrame(encoded, this.inflateChunk);
+    if (frame) {
+      const used = 16 + Buffer.byteLength(frame.metaJson) + frame.bodyRgba.byteLength + frame.screenAlpha.byteLength + frame.glassSpec.byteLength;
+      this.inflateChunk = Math.min(8 * 1024 * 1024, (Math.floor(used / 65536) + 1) * 65536);
+    }
+    return frame;
+  }
   private readonly ram = new Map<string, Buffer>();
   private ramBytes = 0;
 
@@ -424,6 +440,7 @@ export class Pass1Cache {
     private readonly diskDir: string,
     private readonly maxRamBytes: number,
     private readonly maxDiskBytes: number,
+    readonly heldLimit = 0,
   ) {}
 
   get directory(): string {
@@ -462,7 +479,7 @@ export class Pass1Cache {
     if (inRam) {
       this.ram.delete(mk);
       this.ram.set(mk, inRam);
-      const parsed = deserializeCompressedFrame(inRam);
+      const parsed = this.decode(inRam);
       if (parsed) return { frame: parsed, source: "ram" };
       this.ramBytes -= inRam.byteLength;
       this.ram.delete(mk);
@@ -476,7 +493,7 @@ export class Pass1Cache {
       if (isEnoentError(err)) return null;
       throw err;
     }
-    const parsed = deserializeCompressedFrame(raw);
+    const parsed = this.decode(raw);
     if (!parsed) {
       await rm(filePath, { force: true });
       return null;
