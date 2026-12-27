@@ -60,7 +60,7 @@ Verify the published tarball ships all required runtime artifacts and leaks zero
    Note for junctioned worktrees: `npm pack` (`npm-packlist`) skips directory junctions/symlinks, so if `pkg/` is a Windows junction in an isolated worktree, stage a clean read-only copy of the package files with `pkg/` copied as a real directory inside `$TEMP_DIR\pack-stage` and run `npm pack` there (never replace the worktree's `pkg/` junction).
    ```powershell
    npm pack --pack-destination "$TEMP_DIR"
-   $tgz = Join-Path $TEMP_DIR "vita-mockup-3d-5.0.0-rc.2.tgz"
+   $tgz = Join-Path $TEMP_DIR "vita-mockup-3d-5.0.0.tgz"
    $entries = tar -tzf $tgz
    $entries
    $legacyAssets = '^package/assets/' + 'director/'

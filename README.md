@@ -25,7 +25,7 @@ Cinema-first hybrid commercial video engine combining multiple AI Video Diffusio
 Restricted sandboxes (`EALLOWREMOTE` requires `curl` -> local `.tgz`; never run bare `npm install https://...`):
 
 ```bash
-curl -fsSL -o vita-mockup-3d.tgz https://github.com/doananhhung/vita-mockup-3d/releases/download/v5.0.0-rc.2/vita-mockup-3d-5.0.0-rc.2.tgz
+curl -fsSL -o vita-mockup-3d.tgz https://github.com/doananhhung/vita-mockup-3d/releases/download/v5.0.0/vita-mockup-3d-5.0.0.tgz
 npm install --no-audit --no-fund ./vita-mockup-3d.tgz
 rm -f ./vita-mockup-3d.tgz
 ```

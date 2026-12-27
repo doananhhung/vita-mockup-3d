@@ -31,7 +31,7 @@ Rule of truth: 100% of app features, prices, and proof metrics MUST come verbati
 
 1. **Install locally (`EALLOWREMOTE` rule):** Always fetch with `curl` first, never bare `npm install https://...`.
    ```bash
-   curl -fsSL -o vita-mockup-3d.tgz https://github.com/doananhhung/vita-mockup-3d/releases/download/v5.0.0-rc.2/vita-mockup-3d-5.0.0-rc.2.tgz
+   curl -fsSL -o vita-mockup-3d.tgz https://github.com/doananhhung/vita-mockup-3d/releases/download/v5.0.0/vita-mockup-3d-5.0.0.tgz
    npm install --no-audit --no-fund ./vita-mockup-3d.tgz
    rm -f ./vita-mockup-3d.tgz
    ```

@@ -35,6 +35,7 @@ const FORBIDDEN_PATTERNS = [
   { label: "stale v2.6.0 tarball URL/name", regex: /vita-mockup-3d-2\.6\.0\.tgz/ },
   { label: "stale v4.0.0 tarball URL/name", regex: /vita-mockup-3d-4\.0\.0\.tgz/ },
   { label: "stale v5.0.0-rc.1 tarball URL/name", regex: /vita-mockup-3d-5\.0\.0-rc\.1\.tgz/ },
+  { label: "stale v5.0.0-rc.2 tarball URL/name", regex: /vita-mockup-3d-5\.0\.0-rc\.2\.tgz/ },
   { label: "forbidden budget-conscious credit cap phrasing", regex: /budget-conscious/i },
   { label: "forbidden 1 focused Diffusion cap phrasing", regex: /1 focused Diffusion/i },
   { label: "forbidden file:/// URI inside workspace doc", regex: /file:\/\/\//i },
@@ -80,7 +81,7 @@ const REQUIRED_DOC_SET_MARKERS = [
 ];
 
 const VERIFY_RUNBOOK_REQUIRED = [
-  "vita-mockup-3d-5.0.0-rc.2.tgz",
+  "vita-mockup-3d-5.0.0.tgz",
   "v4-audio-media-voice.mjs",
   "v4-text-fx.mjs",
   "v4-core-contract.mjs",
