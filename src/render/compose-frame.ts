@@ -109,7 +109,9 @@ function phoneArea(frame: CachedPass1Frame): LayerArea {
 }
 
 /** What stays the same for every frame of a shot. Plain data, so it can be sent to a worker. */
+import { drawPopout, type ProjectedCard } from "../sequence/popout.js";
 export interface ShotFrameSetup {
+  popout?: ProjectedCard;
   heldLimit?: number;
   shot: ResolvedShot;
   fps: number;
@@ -151,10 +153,10 @@ export function createShotFrameComposer(wasm: Pass2Bindings, cache: Pass1Cache, 
   let held: { key: string; index: number; frame: CachedPass1Frame } | undefined;
   let last: { look: string; screens: readonly DeviceScreens[]; frameRgb: Uint8Array } | undefined;
   /** A frame like the one before is copied. The caller may give the copy away. */
-  return async (localFrame: number, screens: readonly DeviceScreens[]): Promise<{ frameRgb: Uint8Array; readMs: number }> => {
+  return async (localFrame: number, screens: readonly DeviceScreens[]): Promise<{ frameRgb: Uint8Array; readMs: number; card?: boolean | undefined }> => {
     const look = lookOf(localFrame);
     const before = last;
-    if (before?.look === look && before.screens.every((shown, index) => samePicture(shown.main, screens[index]?.main) && samePicture(shown.cover, screens[index]?.cover))) {
+    if (!setup.popout && before?.look === look && before.screens.every((shown, index) => samePicture(shown.main, screens[index]?.main) && samePicture(shown.cover, screens[index]?.cover))) {
       return { frameRgb: Uint8Array.from(before.frameRgb), readMs: 0 };
     }
     const drawn = await draw(localFrame, screens);
@@ -163,7 +165,7 @@ export function createShotFrameComposer(wasm: Pass2Bindings, cache: Pass1Cache, 
     return drawn;
   };
 
-  async function draw(localFrame: number, screens: readonly DeviceScreens[]): Promise<{ frameRgb: Uint8Array; readMs: number }> {
+  async function draw(localFrame: number, screens: readonly DeviceScreens[]): Promise<{ frameRgb: Uint8Array; readMs: number; card?: boolean | undefined }> {
     let readMs = 0;
     const pass1 = async (index: number): Promise<CachedPass1Frame> => {
       const start = performance.now();
@@ -182,9 +184,12 @@ export function createShotFrameComposer(wasm: Pass2Bindings, cache: Pass1Cache, 
       return loaded.frame;
     };
     if (!setup.layered) {
-      const frameRgb = compositePass2(wasm, await pass1(0), screens[0] ?? {}, bgRgb, setup.devices[0]!.pass2ParamsJson);
-      return { frameRgb, readMs };
+      const body = await pass1(0);
+      const frameRgb = compositePass2(wasm, body, screens[0] ?? {}, bgRgb, setup.devices[0]!.pass2ParamsJson);
+      const card = setup.popout ? drawPopout(setup.popout, localFrame / fps, body, screens[0]?.main, frameRgb, width, height) : undefined;
+      return { frameRgb, readMs, card };
     }
+    let card: boolean | undefined;
     const frameRgb = backgroundCopy(localFrame);
     for (const [index, device] of shot.devices.entries()) {
       const opacity = computeEffectiveDeviceOpacity(device, localFrame, fps);
@@ -198,7 +203,8 @@ export function createShotFrameComposer(wasm: Pass2Bindings, cache: Pass1Cache, 
         area = blurredArea(area, blurPx, width, height);
       }
       blendRgbaWithOpacityOverRgb24(frameRgb, rgba, opacity, width, area);
+      if (setup.popout) card = drawPopout(setup.popout, localFrame / fps, frame, screens[index]?.main, frameRgb, width, height);
     }
-    return { frameRgb, readMs };
+    return { frameRgb, readMs, card };
   }
 }

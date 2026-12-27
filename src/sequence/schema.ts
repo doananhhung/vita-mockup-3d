@@ -1,0 +1,112 @@
+import { z } from "zod";
+import {
+  DEFAULT_DEVICE_ID,
+  backgroundV2Schema,
+  framingPresetSchema,
+  lightingV2Schema,
+  overlaySchema,
+  rgbTupleSchema,
+  shotMotionV2Schema,
+  viewportPlacementSchema,
+} from "../scene/schema.js";
+
+const time = z.number().nonnegative();
+const unit = z.number().min(0).max(1);
+const path = z.string().min(1);
+const range = {
+  path,
+  startSec: time.default(0),
+  endSec: time.optional(),
+  playbackRate: z.number().min(0.25).max(4).default(1),
+  keepAudio: z.boolean().default(false),
+  padRgb: rgbTupleSchema.default([0, 0, 0]),
+  matrix: z.enum(["auto", "bt601", "bt709"]).default("auto"),
+};
+const cut = { id: z.string().trim().min(1), durationSec: z.number().positive().max(60) };
+const popout = z.strictObject({
+  rect: z.tuple([unit, unit, unit, unit]),
+  startSec: time,
+  endSec: time,
+  scale: z.number().min(1).max(4).default(1.35),
+  lift: z.number().min(-0.5).max(0.5).default(0.04),
+  easeSec: time.default(0.2),
+});
+const background = backgroundV2Schema.optional();
+const device = z.strictObject({
+  ...cut,
+  kind: z.literal("device"),
+  deviceId: path.optional(),
+  background,
+  motion: shotMotionV2Schema.optional(),
+  framing: framingPresetSchema.optional(),
+  lighting: lightingV2Schema.optional(),
+  viewport: viewportPlacementSchema.optional(),
+  glassReflectionIntensity: unit.optional(),
+  screenSegment: z.strictObject({ ...range, fit: z.enum(["contain", "cover", "safe"]).default("contain") }),
+  popout: popout.optional(),
+});
+const footage = z.strictObject({
+  ...cut,
+  kind: z.literal("footage"),
+  footage: z.strictObject({ ...range, fit: z.enum(["contain", "cover"]).default("contain") }),
+});
+const graphic = z.strictObject({
+  ...cut,
+  kind: z.literal("graphic"),
+  background,
+  overlays: z.array(overlaySchema).max(64).default([]),
+});
+const side = z.number().int().min(64).max(3840).multipleOf(2);
+export const sequenceSchema = z
+  .strictObject({
+    schemaVersion: z.literal("sequence/v1"),
+    deviceId: path.default(DEFAULT_DEVICE_ID),
+    fps: z.number().int().min(1).max(60),
+    resolution: z.strictObject({ width: side, height: side }),
+    background: backgroundV2Schema.default({ type: "solid", rgb: [255, 255, 255] }),
+    shots: z
+      .array(z.discriminatedUnion("kind", [device, footage, graphic]))
+      .min(1)
+      .max(32),
+  })
+  .superRefine(({ shots, fps }, ctx) => {
+    const seen = new Set<string>();
+    let duration = 0;
+    for (const [i, s] of shots.entries()) {
+      const issue = (message: string) => ctx.addIssue({ code: "custom", path: ["shots", i], message });
+      if (seen.has(s.id)) issue("Duplicate id: " + s.id);
+      seen.add(s.id);
+      duration += s.durationSec;
+      const frames = s.durationSec * fps;
+      if (Math.round(frames) < 1 || Math.abs(frames - Math.round(frames)) > 1e-6)
+        issue("Align duration to whole frames");
+      if (s.kind === "graphic") {
+        if (s.overlays.some((o) => o.shotId && o.shotId !== s.id)) issue("Overlay must belong to its own cut");
+        continue;
+      }
+      const m = s.kind === "device" ? s.screenSegment : s.footage;
+      if (m.endSec !== undefined && Math.abs(m.endSec - m.startSec - s.durationSec * m.playbackRate) > 0.001)
+        issue("Trim and playback rate must match duration");
+      if (s.kind === "device" && s.popout) {
+        const {
+          rect: [x, y, w, h],
+          startSec,
+          endSec,
+        } = s.popout;
+        if (
+          !w ||
+          !h ||
+          x + w > 1 ||
+          y + h > 1 ||
+          endSec > s.durationSec ||
+          Math.ceil(endSec * fps) <= Math.ceil(startSec * fps)
+        )
+          issue("Popout requires a visible source rectangle and a nonempty in-shot range");
+      }
+    }
+    if (duration > 60.000001) ctx.addIssue({ code: "custom", message: "Sequence exceeds 60 seconds" });
+  });
+export type SequenceInput = z.input<typeof sequenceSchema>;
+export type Sequence = z.output<typeof sequenceSchema>;
+export type Cut = Sequence["shots"][number];
+export type Popout = z.output<typeof popout>;

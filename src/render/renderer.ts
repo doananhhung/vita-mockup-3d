@@ -2082,7 +2082,15 @@ async function runStep1Phase(params: {
   return { pass1RenderedFrames, pass1CacheHitsRam: probe.pass1CacheHitsRam, pass1CacheHitsDisk: probe.pass1CacheHitsDisk, workerCountUsed, pass1Ms: performance.now() - tStart };
 }
 
+/** Internal adapter for independent cuts. Not part of the scene renderer API. */
+export interface CutPipeline {
+  encoder(path: string): VideoEncoderPipe;
+  sound: boolean;
+  popouts: Map<number, import("../sequence/schema.js").Popout>;
+  stream(index: number, draw: () => AsyncGenerator<ComposedFrame>): AsyncGenerator<ComposedFrame>;
+}
 interface EncodeShotStep2Params {
+  cuts?: CutPipeline | undefined;
   wasm: WasmModuleBindings;
   timeline: NormalizedTimeline;
   shot: ResolvedShot;
@@ -2160,7 +2168,18 @@ async function encodeShotStep2Frames(params: EncodeShotStep2Params): Promise<{ r
     : undefined;
   let readMs = 0;
   let localFrame = 0;
-  for await (const frame of composeShotFrames(params, shotFrameSetup(params, bgRgb))) {
+  const draw = () => {
+    const setup = shotFrameSetup(params, bgRgb);
+    const effect = params.cuts?.popouts.get(params.shot.shotIndex);
+    if (effect) {
+      const fit = params.clips.get(params.shot.devices[0]!)?.fit;
+      if (!fit) throw new Error("Popout requires a screen recording");
+      setup.popout = { effect, fit };
+    }
+    return composeShotFrames(params, setup);
+  };
+  const source = params.cuts ? params.cuts.stream(params.shot.shotIndex, draw) : draw();
+  for await (const frame of source) {
     throwIfCancelled();
     readMs += frame.readMs;
     if (params.inlineStep3) await params.inlineStep3.pushShotFrame(params.shot.shotIndex, localFrame, frame.frameRgb);
@@ -2171,6 +2190,7 @@ async function encodeShotStep2Frames(params: EncodeShotStep2Params): Promise<{ r
 }
 
 interface Step2PipelineParams {
+  cuts?: CutPipeline | undefined;
   wasm: WasmModuleBindings;
   timeline: NormalizedTimeline;
   shotDeviceStep1Keys: string[][];
@@ -2224,7 +2244,7 @@ function openStep2OrInlineEncoder(params: Step2PipelineParams, tempStep2Path?: s
         baseInputIndex: 1,
       })
     : null;
-  const encoder = openVideoEncodePipe({
+  const encoder = params.cuts?.encoder(params.outputPath) ?? openVideoEncodePipe({
     outputPath: tempStep2Path ?? params.outputPath,
     width: params.timeline.resolution.width,
     height: params.timeline.resolution.height,
@@ -2259,7 +2279,7 @@ async function runStep2EncodePipeline(
   try {
     const inlineStep3 = useInlineStep3 ? await createInlineStep3Compositor({ timeline: params.timeline, encoder }) : undefined;
     for (let sIdx = 0; sIdx < params.timeline.shots.length; sIdx++) {
-      const shotTiming = await encodeShotStep2Frames({ wasm: params.wasm, timeline: params.timeline, shot: params.timeline.shots[sIdx]!, deviceStep1Keys: params.shotDeviceStep1Keys[sIdx]!, cache: params.cache, clips: params.clips, modelAssetsById: params.modelAssetsById, runtime: params.runtime, encoder, ...(inlineStep3 ? { inlineStep3 } : {}), ...(pool ? { pool } : {}) });
+      const shotTiming = await encodeShotStep2Frames({ cuts: params.cuts, wasm: params.wasm, timeline: params.timeline, shot: params.timeline.shots[sIdx]!, deviceStep1Keys: params.shotDeviceStep1Keys[sIdx]!, cache: params.cache, clips: params.clips, modelAssetsById: params.modelAssetsById, runtime: params.runtime, encoder, ...(inlineStep3 ? { inlineStep3 } : {}), ...(pool ? { pool } : {}) });
       extraPass1ReadMs += shotTiming.readMs;
       pass2AndEncodeMs += shotTiming.compositeMs;
     }
@@ -2377,7 +2397,7 @@ export function renderVideo(options: RenderVideoOptions): Promise<RenderVideoRes
   );
 }
 
-async function renderSceneVideo(options: RenderVideoOptions): Promise<RenderVideoResult> {
+export async function renderSceneVideo(options: RenderVideoOptions, cuts?: CutPipeline): Promise<RenderVideoResult> {
   const single = asSingleScene(options.scene, options);
   if (single) return renderSingleVideo(options, single);
   const wallStart = performance.now();
@@ -2425,7 +2445,7 @@ async function renderSceneVideo(options: RenderVideoOptions): Promise<RenderVide
   const bed = await renderClipSoundBed(timeline, screenProbe.clips);
   const clipSound = bed ? { clipSound: bed.path } : {};
   const { audio } = timeline;
-  const hasAudio = Boolean(bed || audio?.bgm || audio?.voiceover || audio?.sfx?.length);
+  const hasAudio = Boolean(cuts?.sound || bed || audio?.bgm || audio?.voiceover || audio?.sfx?.length);
   const verify = () =>
     verifyOutput(output.tempPath, { ...timeline.resolution, frames: timeline.outputTotalFrames, fps: timeline.fps, hasAudio });
   const publish = async () => {
@@ -2447,7 +2467,7 @@ async function renderSceneVideo(options: RenderVideoOptions): Promise<RenderVide
   await validateAllBackgroundImages(timeline);
   const wasm = loadWasmBindings();
   const step1Stats = await runStep1Phase({ wasm, timeline, shotDeviceStep1Keys, modelAssetsById, hdrMap, cache, effectiveCacheDir, runtime });
-  const step2Timing = await runStep2EncodePipeline({
+  const step2Timing = await runStep2EncodePipeline({ cuts,
     wasm, timeline, shotDeviceStep1Keys, cache, step2Cache, ...(step2CacheKey ? { step2CacheKey } : {}),
     clips: screenProbe.clips, modelAssetsById,
     ...clipSound, outputPath: output.tempPath, runtime,

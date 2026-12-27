@@ -118,6 +118,7 @@ const SAFE_ZONES = safeZonePresetSchema.options;
 const SAFE_ZONE_USAGE = `[--safe-zone ${SAFE_ZONES.join("|")}]`;
 
 const COMMANDS: Record<string, CommandSpec> = {
+  sequence: {usage:"sequence validate|render|audit|preview|bundle <file or folder> [output] [--brief file] [--cache dir] [--workers N] [--frame N]"},
   preflight: { usage: "preflight [--device <id>]", values: ["--device"] },
   devices: { usage: "devices" },
   guide: { usage: "guide [topic] [--json]", switches: ["--json"], positionals: 1 },
@@ -837,6 +838,7 @@ async function handleBench(rest: string[]): Promise<void> {
 
 async function main(): Promise<void> {
   const [command, ...args] = process.argv.slice(2);
+  if (command === "sequence") return (await import("./sequence/cli.js")).sequenceCLI(args);
   if (command === "project") return (await import("./project/cli.js")).projectCLI(args);
   const known = command !== undefined && Object.hasOwn(COMMANDS, command);
   if (known && args.some((arg) => arg === "--help" || arg === "-h")) {

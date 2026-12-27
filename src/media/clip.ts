@@ -243,7 +243,7 @@ export function fitClip(
 }
 
 /** FFmpeg filters that turn a decoded (already auto-rotated) frame into the screen texture. */
-export function screenFilters(fit: ScreenFit, padRgb: readonly number[], inputMatrix?: "bt709"): string[] {
+export function screenFilters(fit: ScreenFit, padRgb: readonly number[], inputMatrix?: "bt709" | "bt601"): string[] {
   const { source, texture, visibleSource, screenRect } = fit;
   const filters: string[] = [];
   if (visibleSource.width < source.width || visibleSource.height < source.height) {

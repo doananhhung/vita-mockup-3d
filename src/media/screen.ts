@@ -43,6 +43,7 @@ export async function prepareScreenClip(
 }
 
 export interface ScreenClipOptions extends ClipRangeOptions {
+  matrix?: "auto" | "bt601" | "bt709" | undefined;
   fit: ClipFitMode;
   padRgb: readonly number[];
   endBehavior: "hold" | "error";
@@ -74,7 +75,8 @@ function prepareClip(
         `each ${fps} fps output frame shows the source frame on screen at that time.`,
     });
   }
-  if (probe.assumeBt709) {
+  const explicit = clip.matrix === "auto" ? undefined : clip.matrix;
+  if (!explicit && probe.assumeBt709) {
     plan.warnings.push({
       code: "CLIP_COLOR_ASSUMED_BT709",
       message:
@@ -91,7 +93,7 @@ function prepareClip(
       return openSourceFrameReader(
         media.input,
         indices,
-        screenFilters(fit, clip.padRgb, probe.assumeBt709 ? "bt709" : undefined),
+        screenFilters(fit, clip.padRgb, explicit ?? (probe.assumeBt709 ? "bt709" : undefined)),
         texture.width,
         texture.height,
         probe.framePts,
@@ -127,7 +129,7 @@ export function createLayerClips(fps: number, runtime: RuntimeConfig, warnings: 
   ): Promise<LayerClip> => {
     const { media, probe } = await probeOnce(segment.path);
     const options: ScreenClipOptions = {
-      fit: segment.fit,
+      matrix: segment.matrix, fit: segment.fit,
       padRgb: segment.padRgb,
       endBehavior: segment.endBehavior ?? "hold",
       keepAudio: segment.keepAudio,

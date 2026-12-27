@@ -5,6 +5,7 @@ import type { ShotFrameSetup } from "./compose-frame.js";
 import type { Pass2WorkerInit, Pass2WorkerReply, Pass2WorkerRequest } from "./pass2-worker.js";
 
 export interface ComposedFrame {
+  card?: boolean | undefined;
   frameRgb: Uint8Array;
   readMs: number;
 }

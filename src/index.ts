@@ -276,3 +276,7 @@ export {
 export { project } from "./project/index.js";
 export { validateProjectScene } from "./project/validate.js";
 export type { ProjectAPI, Command as ProjectCommand, Rules as ProjectRules, Result as ProjectResult } from "./project/contract.js";
+export {sequenceSchema,type SequenceInput,type Sequence} from "./sequence/schema.js";
+export {renderSequence,type SequenceOptions} from "./sequence/render.js";
+export {saveSequence,openSequence,type Finding} from "./sequence/project.js";
+export {auditSequence,auditRender,validateSequence,type AuditBrief} from "./sequence/audit.js";

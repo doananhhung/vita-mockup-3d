@@ -1,6 +1,10 @@
 # AGENT_GUIDE.md: Operating `vita-mockup-3d` in Vita Dream Sandbox
 
-For a trusted Sandbox bundle, run `node setup.mjs` before editing. Keep the CLI path printed by setup. Run `node CLI` from the project directory. Never use the parent workspace for installation. For a loose tarball create a fresh project with a private package.json first. New direct and compose recordings default to safe fit with white padding. For hand-authored website scenes explicitly use safe fit and match padRgb to the page. Inspect displayRisks for projected cropping at sampled frames and motion keys. Review intentional close-ups against the required controls. To retain the renderer, export with `handoff scene.json --tarball renderer.tgz --out editable`. Send the entire fresh folder, excluding cache and runtime directories.
+Before writing a timeline, read [Sequence workflow](docs/sequence.md) for mixed footage, projected UI, variants and brief checks. Preserve existing 2.0 scenes.
+
+For a new Dream project using npm, follow [Install, verify and render](docs/dream-npm.md). Run commands in a fresh private project directory. Use `npm install vita-mockup-3d@rc` for the release candidate. Verify the installed version with `node --input-type=module -e "import {getBuildInfo} from 'vita-mockup-3d'; console.log(JSON.stringify(await getBuildInfo()))"`. Calling JSON.stringify on the Promise directly prints `{}`.
+
+For a trusted bundle with setup.mjs, run `node setup.mjs` before editing and use the CLI path it prints. For new direct and compose scenes, recordings default to safe fit with white padding. Check displayRisks and review sampled frames before delivery.
 
 ### Verify claims against the final MP4
 
@@ -23,10 +27,7 @@ Follow this playbook when building 3D device mockup commercials in a CPU-only sa
 
 ## 0. Fast Command Cheat Sheet (Zero Trial-and-Error)
 
-1. **Install the package file:** if you were given a `vita-mockup-3d-*.tgz`, install that file and do not download another one, because a release with a similar number may lack features described here. Without a file, take the newest one from the project's GitHub releases page.
-   ```bash
-   npm install --prefix . --workspaces=false --ignore-scripts --no-audit --no-fund ./vita-mockup-3d-*.tgz
-   ```
+1. Use the requested npm tag or exact version in a private project, as described above. If given a trusted tarball instead, install that file locally with `npm install --prefix . --workspaces=false --ignore-scripts --no-audit --no-fund ./renderer.tgz`. Use the actual filename. Keep the tarball with unpublished projects via `handoff scene.json --tarball renderer.tgz --out editable`.
 2. **Never grep `dist/scene/schema.d.ts`:** Run `npx vita-mockup-3d schema` (or `schema overlay` / `schema shot`) for the complete compact JSON field reference (`< 80` lines).
 3. **Never write ad-hoc `ffmpeg`/`PIL` frame-check scripts:** Use `npx vita-mockup-3d probe --scene scene.v1.json --time 2.5 --out probe.png` (1 Full HD frame with `0.1-0.9` grid + `overlayId`/`screen` boxes in `< 1s`), `contact-sheet`, `analyze-ref <ref.mp4>`, `diff-scene`, and `compare <a.mp4> <b.mp4> --out cmp.png --diff-mask`. Looking at the recording itself is another matter: `analyze-app` gives the times of its changes, and a frame taken out with FFmpeg at such a time shows a tap.
 4. **Auto-Critique Guard:** `npx vita-mockup-3d render` automatically runs `critiqueScene` first and aborts on `errorCount > 0` (`--skip-critique` to override). Leave `lineHeight` out for uppercase multi-line Vietnamese headlines.

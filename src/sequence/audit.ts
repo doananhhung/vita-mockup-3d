@@ -1,0 +1,163 @@
+import { sequenceSchema, type SequenceInput } from "./schema.js";
+import { probe, prepare, type Finding } from "./project.js";
+import { ffprobe } from "../media/ffmpeg.js";
+import { media } from "./project.js";
+import { critiqueScene } from "../director/critique.js";
+import { sceneConfigV2Schema } from "../scene/schema.js";
+import { z } from "zod";
+const briefSchema = z.strictObject({
+  exactFrames: z.number().int().positive().optional(),
+  maxFrames: z.number().int().positive().optional(),
+  suppliedClips: z.number().int().nonnegative().optional(),
+  requiredIds: z.array(z.string().min(1)).optional(),
+  requiredCopy: z.array(z.string().min(1)).optional(),
+  minShotSec: z.number().positive().optional(),
+  maxDurationSec: z.number().positive().optional(),
+  audio: z.boolean().optional(),
+});
+
+export interface AuditBrief {
+  exactFrames?: number;
+  maxFrames?: number;
+  suppliedClips?: number;
+  requiredIds?: string[];
+  requiredCopy?: string[];
+  minShotSec?: number;
+  maxDurationSec?: number;
+  audio?: boolean;
+}
+export function auditSequence(input: SequenceInput, brief: AuditBrief = {}) {
+  briefSchema.parse(brief);
+  const s = sequenceSchema.parse(input),
+    issues: Finding[] = [];
+  const ids = new Set(s.shots.map((x) => x.id));
+  const copy = s.shots.flatMap((x) => (x.kind === "graphic" ? x.overlays.map((o) => o.text?.normalize()) : []));
+  for (const id of brief.requiredIds ?? [])
+    if (!ids.has(id))
+      issues.push({ level: "error", code: "MISSING_CUT", shot: id, message: "Required cut missing" });
+  for (const text of brief.requiredCopy ?? [])
+    if (!copy.includes(text.normalize()))
+      issues.push({ level: "error", code: "COPY_MISMATCH", message: "Missing exact graphic text: " + text });
+  const sound = s.shots.some((x) => media(x)?.keepAudio);
+  if (brief.audio !== undefined && brief.audio !== sound)
+    issues.push({ level: "error", code: "AUDIO_MISMATCH", message: "Audio differs from brief" });
+  let frames = 0;
+  const review = s.shots.map((c) => {
+    const n = Math.round(c.durationSec * s.fps),
+      start = frames;
+    frames += n;
+    if (brief.minShotSec && c.durationSec < brief.minShotSec)
+      issues.push({ level: "warning", code: "SHORT_CUT", shot: c.id, message: "Check reading time" });
+    if (c.kind === "graphic")
+      for (const o of c.overlays) {
+        if ((o.startSec ?? 0) >= c.durationSec || (o.endSec ?? c.durationSec) <= (o.startSec ?? 0))
+          issues.push({
+            level: "error",
+            code: "HIDDEN_OVERLAY",
+            shot: c.id,
+            message: o.id + " is outside the cut",
+          });
+        if (o.text && o.fontSizePx && o.fontSizePx < s.resolution.width * 0.02)
+          issues.push({
+            level: "warning",
+            code: "SMALL_COPY",
+            shot: c.id,
+            message: o.id + " may be hard to read",
+          });
+      }
+    const mid =
+      c.kind === "device" && c.popout
+        ? Math.floor((s.fps * (c.popout.startSec + c.popout.endSec)) / 2)
+        : Math.floor(n / 2);
+    return { id: c.id, first: start, last: frames - 1, inspect: start + mid };
+  });
+  if (brief.maxDurationSec !== undefined && frames / s.fps > brief.maxDurationSec)
+    issues.push({ level: "error", code: "DURATION", message: "Longer than brief" });
+  const clipsUsed = new Set(
+    s.shots.flatMap((c) => {
+      const clip = media(c);
+      return clip ? [clip.path] : [];
+    }),
+  ).size;
+  if (
+    (brief.exactFrames !== undefined && brief.exactFrames !== frames) ||
+    (brief.maxFrames !== undefined && frames > brief.maxFrames)
+  )
+    issues.push({ level: "error", code: "FRAME_BUDGET", message: "Frame count differs from brief" });
+  if (brief.suppliedClips !== undefined && brief.suppliedClips !== clipsUsed)
+    issues.push({ level: "warning", code: "CLIP_COUNT", message: "Check source selection against the brief" });
+  return { frames, sound, clipsUsed, issues, review };
+}
+export async function validateSequence(input: SequenceInput, root = process.cwd(), brief?: AuditBrief) {
+  const { s, issues } = await prepare(input, root);
+  const report = auditSequence(s, brief);
+  for (const cut of s.shots) {
+    if (cut.kind === "footage") continue;
+    const { id, kind, durationSec } = cut;
+    const base = {
+      schemaVersion: "2.0",
+      purpose: "device",
+      deviceId: cut.kind === "device" ? (cut.deviceId ?? s.deviceId) : s.deviceId,
+      background: cut.background ?? s.background,
+      fps: s.fps,
+      resolution: s.resolution,
+    };
+    if (base.background.type === "transparent") throw Error("MP4 needs an opaque background");
+    const scene =
+      kind === "graphic"
+        ? sceneConfigV2Schema.parse({ ...base, shots: [{ id, kind, durationSec }], overlays: cut.overlays })
+        : (() => {
+            const { deviceId, popout, screenSegment, ...shot } = cut;
+            return sceneConfigV2Schema.parse({
+              ...base,
+              shots: [{ ...shot, screenSegment: { ...screenSegment, keepAudio: false } }],
+            });
+          })();
+    const critique = await critiqueScene({ scene });
+    for (const issue of critique.issues)
+      issues.push({
+        shot: id,
+        level: "warning",
+        code: issue.code,
+        message: issue.message + " " + issue.suggestedFix,
+      });
+    for (const risk of critique.displayRisks ?? [])
+      issues.push({ shot: id, level: "warning", code: "DISPLAY_CROP", message: risk.message });
+  }
+  report.issues.push(...issues);
+  return report;
+}
+export async function auditRender(input: SequenceInput, file: string, brief?: AuditBrief) {
+  const s = sequenceSchema.parse(input);
+  const report = auditSequence(s, brief);
+  const { v, a } = await probe(file, true);
+  const mismatch = (code: string, message: string) => report.issues.push({ level: "error", code, message });
+  if (
+    v.codec_name !== "h264" ||
+    v.pix_fmt !== "yuv420p" ||
+    v.width !== s.resolution.width ||
+    v.height !== s.resolution.height ||
+    Number(v.nb_read_frames) !== report.frames
+  )
+    mismatch("VIDEO_MISMATCH", "Unexpected codec, dimensions or frame count");
+  if (v.color_space !== "bt709" || v.color_range !== "tv") mismatch("COLOR_TAG", "Expected limited BT.709");
+  if (
+    Boolean(a) !== report.sound ||
+    (a &&
+      (a.codec_name !== "aac" ||
+        Number(a.sample_rate) !== 48000 ||
+        a.channels !== 2 ||
+        Math.abs(Number(a.start_time)) > 0.001 ||
+        !(Math.abs(Number(a.duration) - report.frames / s.fps) < 0.025)))
+  )
+    mismatch("AUDIO_TIMING", "Unexpected audio format or timing");
+  const pts = (await ffprobe(["-select_streams", "v:0", "-show_entries", "frame=pts_time", file])) as {
+    frames: { pts_time: string }[];
+  };
+  if (
+    pts.frames.length !== report.frames ||
+    pts.frames.some((p, i) => !(Math.abs(Number(p.pts_time) - i / s.fps) < 0.00011))
+  )
+    mismatch("FRAME_TIME", "Unexpected frame timestamps");
+  return report;
+}

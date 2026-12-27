@@ -514,6 +514,7 @@ export const focusRectSchema = z
   });
 
 export const screenSegmentSchema = strictV2({
+    matrix: z.enum(["auto","bt601","bt709"]).optional(),
     path: z.string().min(1),
     startSec: z.number().min(0).default(0),
     endSec: z.number().positive().optional(),

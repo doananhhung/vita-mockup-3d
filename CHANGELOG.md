@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.0.0-rc.3
+
+- Add sequence/v1 and sequence CLI for device shots, full-frame SDR clips, projected UI and graphic cuts.
+- Reuse encoded cuts across edits. Verify technical delivery against an optional brief and reopen a single revision with hashed local assets.
+- Support explicit BT.601 and BT.709 screen input matrices.
+
 ## 3.0.0-rc.2
 
 - Inset new recordings in direct and compose. Existing scenes keep their fit.

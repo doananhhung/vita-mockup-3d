@@ -16,7 +16,7 @@ export type Pass2WorkerRequest =
   | { type: "frame"; id: number; localFrame: number; screens: DeviceScreens[] };
 
 export type Pass2WorkerReply =
-  | { id: number; frameRgb: Uint8Array; readMs: number }
+  | { id: number; frameRgb: Uint8Array; readMs: number; card?: boolean | undefined }
   | { id: number; error: string };
 
 const port = parentPort!;
@@ -27,8 +27,8 @@ let compose: ReturnType<typeof createShotFrameComposer> | undefined;
 
 async function draw(request: Extract<Pass2WorkerRequest, { type: "frame" }>): Promise<void> {
   try {
-    const { frameRgb, readMs } = await compose!(request.localFrame, request.screens);
-    const reply: Pass2WorkerReply = { id: request.id, frameRgb, readMs };
+    const { frameRgb, readMs, card } = await compose!(request.localFrame, request.screens);
+    const reply: Pass2WorkerReply = { id: request.id, frameRgb, readMs, card };
     port.postMessage(reply, [frameRgb.buffer as ArrayBuffer]);
   } catch (err) {
     const reply: Pass2WorkerReply = { id: request.id, error: err instanceof Error ? err.stack ?? err.message : String(err) };

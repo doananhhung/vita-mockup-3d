@@ -1,5 +1,7 @@
 # Quy Trình Tương Tác & Dựng Video 3 Bước (`workflow`)
 
+Khi ghép clip toàn khung, phóng to vùng UI hoặc sửa từng cảnh, xem [quy trình sequence](../../docs/sequence.md). Giữ nguyên dự án 2.0 hiện có.
+
 ## Hai Chế Độ Làm Việc Với Người Dùng
 
 1. **Chế độ hỏi làm rõ 1 vòng (mặc định):** Khi người dùng gửi clip màn hình kèm mô tả ngắn, hỏi gọn 1 vòng tối đa 3 đến 4 câu qua công cụ `Ask to clarify`:
@@ -12,6 +14,8 @@
 **Số liệu và lời khẳng định (cả hai chế độ):** câu chữ trong ngoặc vuông `[...]` ở mọi mẫu là chỗ trống, phải thay hết trước khi render. Mọi con số và lời khẳng định (tỷ lệ, tốc độ, giá, "miễn phí", đánh giá) chỉ được lấy từ người dùng hoặc từ những gì nhìn thấy trong bản quay. Không có thì viết câu không có số, không tự nghĩ ra.
 
 ## Trình Tự Thực Thi Chuẩn
+
+Nếu đã có cảnh và yêu cầu nghiệm thu rõ ràng, dùng trực tiếp scene.json và tài nguyên được giao. Với bản npm, xem docs/dream-npm.md trong thư mục package. Kiểm tra phiên bản bằng `await getBuildInfo()` trước khi chuyển kết quả sang JSON. Nếu thấy `{}`, kiểm tra lại lệnh gọi bất đồng bộ trong cùng dự án.
 
 1. Chạy `npx vita-mockup-3d preflight` và `npx vita-mockup-3d inspect <clip.mp4>` một lần đầu phiên để xác nhận thời lượng, VFR và rãnh âm thanh.
 2. Tra nhanh chủ đề cần chỉnh (`npx vita-mockup-3d guide <topic>`) thay vì đoán thông số 3D hay phối màu.
