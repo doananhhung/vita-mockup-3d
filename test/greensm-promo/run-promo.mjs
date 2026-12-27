@@ -209,16 +209,18 @@ export async function runGreenSmPromoPipeline({
   await mkdir(deliverablesDir, { recursive: true });
 
   const deliverableLogoPath = path.join(deliverablesDir, "greensm-logo-hd.png");
+  const deliverableAssetsDir = path.join(deliverablesDir, "assets");
   const deliverableScenePath = path.join(deliverablesDir, "scene.greensm.v1.json");
   const deliverableVideoPath = path.join(deliverablesDir, "greensm-promo-1080p.mp4");
   const deliverableContactSheetPath = path.join(deliverablesDir, "contact-sheet.png");
   const deliverableTransitionStripPath = path.join(deliverablesDir, "transition-strip.png");
   const deliverableQaReportPath = path.join(deliverablesDir, "qa-report.json");
 
-  // 1. Prepare HD logo, CFR 30fps UI clips, and SIL OFL Vietnamese fonts
+  // 1. Prepare HD logo, CFR 30fps UI clips, and SIL OFL Vietnamese fonts into durable deliverables/assets
   const prepared = await prepareGreenSmAssets({
     assetsDir,
     tempDir,
+    durableAssetsDir: deliverableAssetsDir,
     logoOutputPath: deliverableLogoPath,
   });
 

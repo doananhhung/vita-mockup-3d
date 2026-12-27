@@ -549,6 +549,7 @@ export async function ensureVietnameseFonts({ fontsDir }) {
 export async function prepareGreenSmAssets({
   assetsDir = path.resolve(WORKTREE_ROOT, "..", "..", "..", "greensm-assets"),
   tempDir = path.join(WORKTREE_ROOT, ".tmp-T6"),
+  durableAssetsDir,
   logoOutputPath,
 } = {}) {
   const refLogoPath = path.join(assetsDir, "greensm-logo-ref.png");
@@ -568,6 +569,12 @@ export async function prepareGreenSmAssets({
   const finalLogoPath = logoOutputPath ?? path.join(tempDir, "logo", "greensm-logo-hd.png");
   const darkPreviewPath = path.join(tempDir, "logo", "greensm-logo-dark-preview.png");
   const comparisonPreviewPath = path.join(tempDir, "logo", "greensm-logo-vs-ref.png");
+  const segmentsDir = durableAssetsDir
+    ? path.join(durableAssetsDir, "segments")
+    : path.join(tempDir, "segments");
+  const fontsDir = durableAssetsDir
+    ? path.join(durableAssetsDir, "fonts")
+    : path.join(tempDir, "fonts");
 
   const [logoReport, segmentsReport, fontsReport] = await Promise.all([
     reconstructGreenSmLogoHd({
@@ -578,10 +585,10 @@ export async function prepareGreenSmAssets({
     }),
     prepareUiSegments({
       uiRecordingPath,
-      segmentsDir: path.join(tempDir, "segments"),
+      segmentsDir,
     }),
     ensureVietnameseFonts({
-      fontsDir: path.join(tempDir, "fonts"),
+      fontsDir,
     }),
   ]);
 
