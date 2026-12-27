@@ -18,6 +18,7 @@ export type TextFxAlign = "left" | "center" | "right";
 export type TextFxOriginX = "left" | "center" | "right";
 export type TextFxOriginY = "top" | "center" | "bottom";
 export type SplitCurtainDirection = "center_h" | "center_v" | "baseline_up";
+export type HighlightSweepDirection = "left_to_right" | "right_to_left";
 export type CalloutLineStyle = "straight" | "elbow";
 export type CalloutAccentStripeSide = "left" | "top" | "none";
 
@@ -101,6 +102,7 @@ export interface HighlightSweepMeasureParams {
   x: number;
   y: number;
   progress?: number;
+  direction?: HighlightSweepDirection;
   maxWidthPx?: number;
   fontSizePx?: number;
   fontFamily?: string;
@@ -207,6 +209,8 @@ export interface OdometerMeasureParams {
   captionSizePx?: number;
   unitStaggerStart?: number;
   captionStaggerStart?: number;
+  digitHeightFactor?: number;
+  staggerPerDigit?: number;
   align?: TextFxAlign;
   originY?: TextFxOriginY;
   colorRgb?: TextFxRgbTuple;
@@ -743,6 +747,7 @@ interface InternalHighlightLineLayout {
 }
 
 interface ComputedHighlightLayout {
+  direction: HighlightSweepDirection;
   fontCss: string;
   letterSpacingPx: number;
   fontSizePx: number;
@@ -759,6 +764,10 @@ interface ComputedHighlightLayout {
   bounds: HighlightSweepBounds;
 }
 
+function isValidHighlightSweepDirection(value: unknown): value is HighlightSweepDirection {
+  return value === "left_to_right" || value === "right_to_left";
+}
+
 function validateHighlightSweepParams(params: HighlightSweepMeasureParams, requireProgress: boolean): void {
   const label = requireProgress ? "renderHighlightSweepText" : "measureHighlightSweepBounds";
   assertFiniteNumber(params.x, "x", label);
@@ -767,6 +776,9 @@ function validateHighlightSweepParams(params: HighlightSweepMeasureParams, requi
     assertFiniteNumber(params.progress ?? Number.NaN, "progress", label);
   } else {
     assertOptionalFinite(params.progress, "progress", label);
+  }
+  if (params.direction !== undefined && !isValidHighlightSweepDirection(params.direction)) {
+    throw new Error(`${label} received invalid direction "${String(params.direction)}"`);
   }
   assertOptionalPositive(params.maxWidthPx, "maxWidthPx", label);
   assertOptionalPositive(params.fontSizePx, "fontSizePx", label);
@@ -787,6 +799,7 @@ function computeHighlightSweepLayout(
   ctx: TextFxCanvasContext2DLike,
   params: HighlightSweepMeasureParams,
 ): ComputedHighlightLayout {
+  const direction: HighlightSweepDirection = params.direction ?? "left_to_right";
   const fontSizePx = Math.max(8, Math.round(params.fontSizePx ?? 56));
   const fontFamily = params.fontFamily ?? DEFAULT_FONT_FAMILY;
   const fontWeight = params.fontWeight ?? 700;
@@ -816,6 +829,7 @@ function computeHighlightSweepLayout(
   if (plainLines.length === 0) {
     ctx.restore();
     return {
+      direction,
       fontCss,
       letterSpacingPx,
       fontSizePx,
@@ -983,6 +997,7 @@ function computeHighlightSweepLayout(
   const finalH = Number.isFinite(minY) && Number.isFinite(maxY) ? Math.max(0, Math.ceil(maxY - finalY)) : 0;
 
   return {
+    direction,
     fontCss,
     letterSpacingPx,
     fontSizePx,
@@ -1028,9 +1043,9 @@ export function measureHighlightSweepBounds(
 
 /**
  * Renders multi-line rich text (`*accent*` spans, `\*` escape) with an animated rounded
- * highlight marker ribbon sweeping left-to-right behind `*highlighted*` phrases,
- * automatic WCAG-safe ink inversion across the sweep front, and generous Vietnamese
- * stacked-diacritic vertical padding.
+ * highlight marker ribbon sweeping left-to-right (default) or right-to-left behind
+ * `*highlighted*` phrases, automatic WCAG-safe ink inversion across the sweep front,
+ * and generous Vietnamese stacked-diacritic vertical padding.
  */
 export function renderHighlightSweepText(
   ctx: TextFxCanvasContext2DLike,
@@ -1083,16 +1098,26 @@ export function renderHighlightSweepText(
       const sweep = easeInOutSine(rawSweep);
       const ribbon = span.ribbonRect;
       const activeW = ribbon.width * sweep;
-      const sweepEdgeX = ribbon.x + activeW;
+      const isRtl = layout.direction === "right_to_left";
+      const ribbonRight = ribbon.x + ribbon.width;
+      const sweepEdgeX = isRtl ? ribbonRight - activeW : ribbon.x + activeW;
 
-      // 1. Draw unswept portion of highlighted span in base colorRgb (strictly to the right of sweepEdgeX).
+      // 1. Draw unswept portion of highlighted span in base colorRgb outside the active sweep region.
       if (sweep < 0.999) {
         ctx.save();
         if (activeW > 0.25) {
-          const rightClipW = Math.max(0, ribbon.x + ribbon.width - sweepEdgeX + layout.fontSizePx * 0.5);
-          ctx.beginPath();
-          ctx.rect(sweepEdgeX, ribbon.y - 4, rightClipW, ribbon.height + 8);
-          ctx.clip();
+          if (isRtl) {
+            const leftClipX = ribbon.x - layout.fontSizePx * 0.5;
+            const leftClipW = Math.max(0, sweepEdgeX - leftClipX);
+            ctx.beginPath();
+            ctx.rect(leftClipX, ribbon.y - 4, leftClipW, ribbon.height + 8);
+            ctx.clip();
+          } else {
+            const rightClipW = Math.max(0, ribbonRight - sweepEdgeX + layout.fontSizePx * 0.5);
+            ctx.beginPath();
+            ctx.rect(sweepEdgeX, ribbon.y - 4, rightClipW, ribbon.height + 8);
+            ctx.clip();
+          }
         }
         applyShadow(layout.textShadow);
         ctx.fillStyle = rgbaCss(layout.colorRgb, 1);
@@ -1103,21 +1128,26 @@ export function renderHighlightSweepText(
       // 2. Draw swept highlight marker ribbon + WCAG-safe inverted ink strictly inside swept extent.
       if (activeW > 0.5 && layout.highlightOpacity > 0) {
         ctx.save();
+        const clipX = isRtl ? (sweep >= 0.999 ? ribbon.x - 1 : sweepEdgeX) : ribbon.x - 1;
+        const clipW = isRtl && sweep >= 0.999 ? ribbon.width + 1 : activeW + 1;
+
         // Clip horizontally to the animated sweep extent while preserving the full rounded ribbon silhouette.
         ctx.beginPath();
-        ctx.rect(ribbon.x - 1, ribbon.y - 1, activeW + 1, ribbon.height + 2);
+        ctx.rect(clipX, ribbon.y - 1, clipW, ribbon.height + 2);
         ctx.clip();
 
-        // Rounded marker ribbon with gentle right-edge rounding during motion.
+        // Rounded marker ribbon with gentle leading-edge rounding during motion.
         applyShadow(false);
         const dynamicRadius = Math.min(layout.highlightRadiusPx, activeW * 0.5, ribbon.height * 0.5);
-        drawRoundedRectPath(ctx, ribbon.x, ribbon.y, Math.max(activeW, dynamicRadius * 2), ribbon.height, dynamicRadius);
+        const drawRibbonW = Math.max(activeW, dynamicRadius * 2);
+        const drawRibbonX = isRtl ? ribbonRight - drawRibbonW : ribbon.x;
+        drawRoundedRectPath(ctx, drawRibbonX, ribbon.y, drawRibbonW, ribbon.height, dynamicRadius);
         ctx.fillStyle = rgbaCss(layout.highlightRgb, layout.highlightOpacity);
         ctx.fill();
 
         // Clip text cleanly to the exact swept ribbon width & full diacritic-safe height.
         ctx.beginPath();
-        ctx.rect(ribbon.x - 1, ribbon.y, activeW + 1, ribbon.height);
+        ctx.rect(clipX, ribbon.y, clipW, ribbon.height);
         ctx.clip();
         ctx.fillStyle = rgbaCss(layout.resolvedHighlightTextRgb, 1);
         ctx.fillText(span.text, span.x, lineLayout.baselineY);
@@ -1591,6 +1621,28 @@ function validateOdometerParams(params: OdometerMeasureParams, requireProgress: 
   assertOptionalPositive(params.captionSizePx, "captionSizePx", label);
   assertOptionalFinite(params.unitStaggerStart, "unitStaggerStart", label);
   assertOptionalFinite(params.captionStaggerStart, "captionStaggerStart", label);
+  if (params.digitHeightFactor !== undefined) {
+    if (
+      !Number.isFinite(params.digitHeightFactor) ||
+      params.digitHeightFactor < 0.8 ||
+      params.digitHeightFactor > 2.0
+    ) {
+      throw new Error(
+        `${label} requires digitHeightFactor in [0.8, 2.0], got ${String(params.digitHeightFactor)}`,
+      );
+    }
+  }
+  if (params.staggerPerDigit !== undefined) {
+    if (
+      !Number.isFinite(params.staggerPerDigit) ||
+      params.staggerPerDigit < 0 ||
+      params.staggerPerDigit > 0.5
+    ) {
+      throw new Error(
+        `${label} requires staggerPerDigit in [0, 0.5], got ${String(params.staggerPerDigit)}`,
+      );
+    }
+  }
   assertOptionalFinite(params.extraRevolutions, "extraRevolutions", label);
   assertOptionalFinite(params.opacity, "opacity", label);
   assertRgbTuple(params.colorRgb, "colorRgb", label);
@@ -1694,8 +1746,39 @@ function computeOdometerLayout(
   const digitAscent = Math.ceil(Math.max(digitMaxAsc, fontSizePx * 0.78));
   const digitDescent = Math.ceil(Math.max(digitMaxDesc, fontSizePx * 0.14));
   const drumPadY = Math.max(4, Math.ceil(fontSizePx * 0.1));
-  const drumHeightPx = digitAscent + digitDescent + drumPadY * 2;
-  const cellStepH = drumHeightPx + Math.max(4, Math.ceil(fontSizePx * 0.1));
+  const baseDrumHeightPx = digitAscent + digitDescent + drumPadY * 2;
+  const baseCellStepH = baseDrumHeightPx + Math.max(4, Math.ceil(fontSizePx * 0.1));
+  const digitHeightFactor = params.digitHeightFactor;
+  const drumHeightPx =
+    digitHeightFactor !== undefined
+      ? Math.max(1, Math.ceil(baseDrumHeightPx * digitHeightFactor))
+      : baseDrumHeightPx;
+  const cellStepH =
+    digitHeightFactor !== undefined
+      ? Math.max(drumHeightPx, Math.ceil(baseCellStepH * digitHeightFactor))
+      : baseCellStepH;
+
+  let drumPadTop = drumPadY;
+  let drumPadBottom = drumPadY;
+  if (digitHeightFactor !== undefined) {
+    const drumExtraH = drumHeightPx - baseDrumHeightPx;
+    const rawDrumPadTop = drumPadY + drumExtraH * 0.5;
+    const minTopFromBaseline = digitMaxAsc > 0 ? Math.ceil(digitMaxAsc) + 1 : digitAscent;
+    const minBotFromBaseline = digitMaxDesc > 0 ? Math.ceil(digitMaxDesc) + 1 : digitDescent;
+    let drumTopFromBaseline = digitAscent + rawDrumPadTop;
+    let drumBotFromBaseline = drumHeightPx - drumTopFromBaseline;
+    if (drumHeightPx >= minTopFromBaseline + minBotFromBaseline) {
+      if (drumTopFromBaseline < minTopFromBaseline) {
+        drumTopFromBaseline = minTopFromBaseline;
+        drumBotFromBaseline = drumHeightPx - drumTopFromBaseline;
+      } else if (drumBotFromBaseline < minBotFromBaseline) {
+        drumBotFromBaseline = minBotFromBaseline;
+        drumTopFromBaseline = drumHeightPx - drumBotFromBaseline;
+      }
+    }
+    drumPadTop = Math.round(drumTopFromBaseline) - digitAscent;
+    drumPadBottom = drumHeightPx - digitAscent - digitDescent - drumPadTop;
+  }
 
   // Measure each slot width cleanly.
   const measuredSlots: Array<{ kind: "digit" | "static"; text: string; width: number; fontCss: string }> = [];
@@ -1719,8 +1802,8 @@ function computeOdometerLayout(
   const captionText = params.caption && params.caption.trim().length > 0 ? params.caption : undefined;
   let maxBlockW = rowWidthPx;
 
-  const mainRowAscent = Math.max(rowVert.ascentPx, digitAscent + drumPadY);
-  const mainRowDescent = Math.max(rowVert.descentPx, digitDescent + drumPadY);
+  const mainRowAscent = Math.max(rowVert.ascentPx, digitAscent + drumPadTop);
+  const mainRowDescent = Math.max(rowVert.descentPx, digitDescent + drumPadBottom);
   const mainRowHeight = mainRowAscent + mainRowDescent;
 
   let totalBlockH = mainRowHeight;
@@ -1767,7 +1850,7 @@ function computeOdometerLayout(
         : params.x;
 
   const baselineY = blockTopY + mainRowAscent;
-  const drumTopY = baselineY - digitAscent - drumPadY;
+  const drumTopY = baselineY - digitAscent - drumPadTop;
 
   let cursorY = blockTopY + mainRowHeight;
   let unitBaselineY = cursorY;
@@ -1905,7 +1988,14 @@ export function renderOdometerCounter(
   if (layout.opacity <= 0) return layout.bounds;
 
   const p = clamp01(params.progress);
-  const staggerSpan = layout.digitCount > 1 ? Math.min(0.16, (layout.digitCount - 1) * 0.05) : 0;
+  const staggerSpan =
+    params.staggerPerDigit !== undefined
+      ? layout.digitCount > 1
+        ? Math.min(0.75, (layout.digitCount - 1) * params.staggerPerDigit)
+        : 0
+      : layout.digitCount > 1
+        ? Math.min(0.16, (layout.digitCount - 1) * 0.05)
+        : 0;
 
   ctx.save();
   ctx.globalAlpha *= layout.opacity;
