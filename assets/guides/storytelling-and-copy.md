@@ -1,66 +1,73 @@
-# Kể Chuyện, Phân Tích Ứng Dụng & Chống Trùng Lặp Hiệu Ứng (`storytelling-and-copy`)
+# Kể Chuyện, Phân Tích Ứng Dụng & Chống Trùng Lặp Hiệu Ứng (`storytelling-and-copy`, `v4.0.0`)
 
-Tài liệu này giúp lên kịch bản quảng cáo giàu nhịp điệu cho mọi loại ứng dụng (tài chính, sức khỏe, học tập, năng suất, thương mại) thay vì liệt kê từng tab UI như bài trình chiếu slide.
+Tài liệu này giúp lên kịch bản quảng cáo giàu nhịp điệu từ dữ liệu UI thật thay vì ghép khuôn tĩnh hay điểm danh từng tab.
 
 ## 1. Bóc Tách Video Ứng Dụng Trước Khi Viết Kịch Bản
 
-Không đoán nội dung hay chọn ngẫu nhiên mốc cắt trong clip màn hình. Luôn chạy lệnh sau trước khi tạo `scene.v1.json`:
+Không đoán nội dung hay chọn ngẫu nhiên mốc cắt trong clip quay màn hình. Luôn chạy `inspect` cho từng tệp đầu vào và phân tích sâu clip ứng dụng:
 
 ```bash
-npx vita-mockup-3d analyze-app ./recording.mp4 --out ./app-map.png
+npx vita-mockup-3d inspect ./logo.png
+npx vita-mockup-3d analyze-app ./recording.mp4 --deep --heatmap ./ui-heatmap.png
 ```
 
-Đầu ra cung cấp 3 dữ kiện trực tiếp cho kịch bản:
+Đầu ra cung cấp trực tiếp 4 nhóm dữ kiện:
 
-1. **Mốc thời gian từng màn hình (`segments[]`):** `startSec`, `endSec`, `avgLuminance` và `mood` (`dark` / `mid` / `light`).
-2. **Khoảnh khắc đắt giá nhất (`heroSegmentIndex` / `activityScore`):** Đoạn có mật độ chuyển động UI và tương tác cao nhất, được gắn nhãn `suggestedRole: "macro_highlight"`. Đưa đoạn này vào cảnh cận 3D (`diagonal_macro_glide` hoặc `low_angle_pitch_reveal`).
-3. **Bảng màu đề xuất (`recommendedPalette`):** Tự tách màu nền chủ đạo (`dominantRgb`), 2 đến 4 màu nhấn đặc trưng của UI (`accentPalette`) và theme khởi đầu (`midnight_dark` / `apple_light` / `fintech_ice`). Khi quảng cáo ứng dụng độc lập, lấy màu từ `recommendedPalette` thay vì trộn màu thương hiệu khác.
+1. **Mốc thời gian sạch (`cleanEndSec` và `segments[]`):** Tự tách phần cuối có rác Control Center hoặc thanh hệ thống để mọi `screenSegment` nằm gọn trong vùng sạch.
+2. **Sự kiện & vùng nóng UI (`hotspotUvRect`):** Phân loại `tap_control`, `modal_popup`, `scroll_feed`, `screen_transition` và `os_chrome_artifact` để neo `focusRect`, `lens_magnifier`, `callout_pointer`, `pulse_beacon`, `route_trace` và `ui_popout`.
+3. **Bảng màu đề xuất (`recommendedPalette`):** Tách màu nền chủ đạo (`dominantRgb`), màu nhấn (`accentPalette`) và theme gợi ý. Với ứng dụng độc lập, dùng màu từ `recommendedPalette` thay vì pha màu thương hiệu khác.
+4. **Vệ sinh ảnh logo (`likelyOpaqueCard` / `recommendedLogoAction`):** Phát hiện logo bị dính nền đặc (`strip_solid_bg_or_match_bg`) trước khi ghép lên cảnh footage hoặc nền màu.
 
-## 2. Cấu Trúc 5 Nhịp Chống "Điểm Danh Tab UI"
+## 2. Cấu Trúc 5 Nhịp Thuần Nguyên Thủy & Kịch Bản Lai
 
-Một video quảng cáo ngắn (`12-22s`) không nên đi lần lượt từng tab màn hình từ đầu đến cuối rồi mô tả lại nguyên văn nội dung trên ảnh. Chỉ chọn **2 đến 3 điểm khác biệt rõ nhất** và sắp theo 5 nhịp:
+Khi người dùng đưa `[clip UI + ảnh sản phẩm thật + logo]`, áp dụng giao thức định tuyến không cần nhắc (Zero-Hint Intent Routing): 1 voiceover liền mạch (`analyze-voice` / `align-voice --audio`), 1 clip Diffusion hook hoặc kết, 1 BGM và phần lõi 3D bám sát hotspot UI.
 
-| Nhịp | Vai trò kể chuyện | Loại cảnh & Góc máy gợi ý | Ghi chú chữ |
+Với ảnh tham chiếu thật, luôn giữ nguyên tính xác thực thương hiệu (ví dụ xe Green SM là xe VinFast nên giữ nguyên logo VinFast và chi tiết vô lăng thật). Các chi tiết thẩm mỹ tùy chọn như biển số nước ngoài hay watermark góc được giữ nguyên trong video kèm gợi ý tùy chọn sau giao hàng (**post-delivery optional suggestion**).
+
+| Nhịp | Vai trò kể chuyện | Loại cảnh & Góc máy gợi ý | Ghi chú chữ & thời gian |
 | :--- | :--- | :--- | :--- |
-| 1. Hook nỗi đau | Nêu câu hỏi hoặc vấn đề người xem gặp ngay | `kind: "graphic"` (`word_stagger`, `backgroundOrbs[]`) | 1 câu ngắn 4-7 từ, tô màu nhấn `*...*` đúng từ khóa |
-| 2. Hero "Aha" | Giới thiệu giải pháp trung tâm của app | `kind: "device"` toàn cảnh (`rise_in` hoặc `hero_three_quarter`, `blurKeyframes: 14 -> 0`) | 1 tiêu đề lợi ích 3-6 từ |
-| 3. Cận cảnh 3D | Khoe độ mượt UI và khoảnh khắc `macro_highlight` | `kind: "device"` (`diagonal_macro_glide` hoặc `low_angle_pitch_reveal`, `transitionIn: { type: "cut" }`) | **Giữ sạch chữ** để người xem tập trung vào giao diện và khối 3D |
-| 4. Bằng chứng / Chiều sâu | Làm rõ 1 con số hoặc cơ chế đáng nhớ | `kind: "device"` làm mờ DOF (`blurKeyframes: 4 -> 16`) kèm `donut_chart`/`callout`, hoặc `kind: "graphic"` số liệu (`counter`), hoặc `devices[]` 2-3 máy | Số liệu phải lấy nguyên văn từ màn hình app, không tự bịa |
-| 5. Endcard CTA | Chốt giá trị cốt lõi và hành động | `kind: "graphic"` hoặc `kind: "device"` gọn (`hero_outro`, `char_blur_in` + `cta_pill` bo tròn `pill`) | Bỏ logo/tên nếu clip nguồn không có tên app |
+| 1. Hook nỗi đau | Nêu câu hỏi hoặc tình huống mở đầu | `kind: "footage"` (match-cut) hoặc `kind: "graphic"` (`word_stagger`, `backgroundOrbs[]`) | Chữ không khung kèm `textShadow: true` trên footage; dùng `localStartSec`/`localEndSec` |
+| 2. Hero "Aha" | Giới thiệu giải pháp trung tâm | `kind: "device"` toàn cảnh (`whip_orbit_reveal` hoặc `hero_three_quarter`, `blurKeyframes: 14 -> 0`) | 1 tiêu đề lợi ích 3-6 từ |
+| 3. Cận cảnh 3D | Khoe độ mượt UI và `hotspotUvRect` | `kind: "device"` (`dolly_hotspot_zoom` hoặc `diagonal_macro_glide`, `transitionIn: { type: "cut" }`) | Giữ sạch chữ để mắt tập trung vào UI và khối 3D |
+| 4. Bằng chứng / Chiều sâu | Làm rõ 1 con số hoặc thao tác then chốt | `kind: "device"` làm mờ DOF kèm `odometer_roll` / `callout_pointer` / `lens_magnifier`, hoặc `devices[]` 2-3 máy | Số liệu phải khớp nguyên văn khung hình app |
+| 5. Endcard CTA | Chốt giá trị cốt lõi và hành động | `kind: "graphic"` hoặc `kind: "device"` gọn (`char_blur_in` + `cta_pill`) | Trên nền sáng 3D đặt `shot.edgeScrims: []` nếu không cần scrim |
 
-## 3. Nguyên Tắc Viết Chữ Quảng Cáo Tiếng Việt
+## 3. Khóa Nhịp Với Thời Lượng Chuyển Cảnh
 
-Viết ngắn để người xem đọc kịp trong 1.5 giây thay vì dịch lại tên menu. Chuyển hóa từ *tính năng* sang *kết quả người dùng cảm nhận*:
+- **`transitionTimingMode: "preserve_total"` vs `"overlap"`:** Mặc định `"overlap"` làm tổng thời lượng video ngắn lại bằng tổng phần chồng chuyển cảnh. Khi bám kịch bản voiceover, bật `"preserve_total"` để `outputDurationSec === sum(baseFrameCounts)/fps`.
+- **`timelineSummary`:** Đọc mảng `shots[]` trong đầu ra của `validate` / `critique` để nắm chính xác `outputStartSec`, `outputEndSec` và `transitionOverlapSec` của từng cảnh.
+- **Ưu tiên `localStartSec` / `localEndSec`:** Luôn neo thời gian overlay tương đối theo `shotId`. Nếu dùng `startSec` / `endSec` tuyệt đối tràn khỏi cảnh neo, `critique` sẽ báo lỗi `OVERLAY_OUTSIDE_SHOT_WINDOW`.
 
-| Tránh (mô tả tính năng / sáo rỗng) | Nên dùng (nói thẳng giá trị / hình ảnh cụ thể) |
+## 4. Nguyên Tắc Viết Chữ Quảng Cáo Tiếng Việt
+
+Viết ngắn để đọc kịp trong 1.5 giây, chuyển từ mô tả tính năng sang lợi ích nhìn thấy ngay:
+
+| Tránh (liệt kê tính năng / sáo rỗng) | Nên dùng (giá trị / hình ảnh cụ thể) |
 | :--- | :--- |
 | "Chấm điểm mỗi sáng" / "Theo dõi chỉ số" | "Biết rõ đêm qua bạn hồi phục bao nhiêu" |
-| "Tính năng X, Y, Z trong tầm tay" | Tách thành 1 ý sắc: chọn đúng 1 chỉ số nổi bật nhất |
-| "Trải nghiệm đỉnh cao / mượt mà" | Mô tả hành động thật: "Đặt xong trong 3 giây" |
+| "Tính năng X, Y, Z trong tầm tay" | Chọn đúng 1 chỉ số nổi bật nhất trên màn hình |
+| "Trải nghiệm đỉnh cao / mượt mà" | "Đặt xong trong 3 giây" |
 | "Một chạm cho mọi hóa đơn" | "Hóa đơn đến hạn, app tự nhắc trước 2 ngày" |
-| "Giao diện tối giản hiện đại" | Để khung hình 3D tự chứng minh, không viết câu tự khen |
 
-Quy tắc biên tập nhanh:
-- Mỗi `headline` giữ 3 đến 6 từ, tối đa 2 dòng; không nhét danh sách có dấu phẩy dài.
-- Không lặp cùng 1 từ nhấn hay 1 khuôn câu (ví dụ liên tiếp mở đầu bằng động từ liệt kê).
-- Mọi con số (`+18%`, `92 điểm`, `2.4 giây`) bắt buộc đối chiếu đúng với khung hình thật trong clip nguồn.
+Quy tắc biên tập: mỗi `headline` giữ 3-6 từ, tối đa 2 dòng; không lặp khuôn câu; mọi con số đều phải đối chiếu trực tiếp từ clip nguồn.
 
-## 4. Ma Trận Chống Trùng Lặp Hiệu Ứng & Bố Cục
+## 5. Ma Trận Chống Trùng Lặp Hiệu Ứng & Lỗi Mới (`v4.0.0`)
 
-Bộ kiểm tra `critiqueScene` sẽ phát cảnh báo (`warning`) nếu vi phạm nhịp điện ảnh:
+`critiqueScene` kiểm tra cả lỗi cấu trúc lẫn nhịp điện ảnh:
 
-1. **Không lặp góc máy kề nhau (`REPETITIVE_MOTION_PRESET`):** Hai cảnh `device` liên tiếp phải dùng `motion.preset` khác nhau, và không dùng 1 preset cho quá `60%` tổng số cảnh `device`.
-2. **Không xếp slide đứng thẳng giống hệt nhau (`MONOTONOUS_SHOT_LAYOUT`):** Tránh đặt `>= 3` cảnh `device` liên tiếp cùng 1 máy đứng thẳng `viewport` giống nhau kèm chữ ở cùng 1 `slot`. Xen kẽ ít nhất 1 cảnh `graphic`, `low_angle_pitch_reveal`, `diagonal_macro_glide`, DOF `blurKeyframes`, hoặc `devices[]` 2-3 máy.
-3. **Bắt buộc có tương phản cỡ cảnh (`MISSING_VISUAL_VARIETY`):** Video `>= 4` cảnh `device` và `>= 10s` phải có ít nhất 1 cảnh cận cảnh 3D (`low_angle_pitch_reveal` / `diagonal_macro_glide` / `focus_zoom` / `keyframes`), hoặc DOF `blurKeyframes > 4`, hoặc cảnh đa thiết bị (`devices.length >= 2`).
-4. **Chừa nhịp thở hình ảnh (`TEXT_ON_EVERY_SHOT`):** Video từ 5 cảnh trở lên phải có ít nhất 1 cảnh `device` sạch chữ (thường là cảnh macro/cận chéo 3D).
-5. **Đổi nhịp xuất hiện chữ (`REPETITIVE_OVERLAY_ANIMATION`):** Khi có `>= 4` `headline`, phối hợp tối thiểu 2 kiểu `enterAnimation` theo vai trò (`word_stagger` cho hook, `blur_in` cho hero, `fade_up` cho ý bổ trợ, `char_blur_in` cho endcard).
+1. **Lỗi neo sai cảnh (`OVERLAY_OUTSIDE_SHOT_WINDOW`, `error`):** Overlay có `startSec`/`endSec` tuyệt đối nằm ngoài cửa sổ cảnh neo (`+/- 0.05s`). Chuyển sang `localStartSec`/`localEndSec`.
+2. **Không lặp góc máy kề nhau (`REPETITIVE_MOTION_PRESET`):** Hai cảnh `device` liên tiếp dùng `motion.preset` khác nhau, không preset nào vượt `60%` tổng số cảnh `device`.
+3. **Không xếp slide đứng thẳng giống nhau (`MONOTONOUS_SHOT_LAYOUT`):** Tránh `>= 3` cảnh `device` liên tiếp cùng bố cục đứng thẳng và vị trí chữ giống nhau.
+4. **Bắt buộc tương phản cỡ cảnh (`MISSING_VISUAL_VARIETY`):** Video `>= 4` cảnh `device` và `>= 10s` cần ít nhất 1 cảnh cận/macro, DOF `blurKeyframes > 4`, hoặc `devices.length >= 2`.
+5. **Chừa nhịp thở hình ảnh (`TEXT_ON_EVERY_SHOT`):** Video từ 5 cảnh trở lên phải có ít nhất 1 cảnh `device` sạch chữ.
+6. **Đổi nhịp xuất hiện chữ (`REPETITIVE_OVERLAY_ANIMATION`):** Khi có `>= 4` `headline`, phối hợp tối thiểu 2 kiểu `enterAnimation`.
 
-## 5. Điểm Khởi Đầu Nhanh Bằng `compose`
+## 6. Khởi Tạo Nhanh Bằng `compose-from-app` (`resolveAdaptiveStoryAxes`)
 
-Thay vì sao chép mẫu 3 hồi cũ lặp `bottom_peek`, tạo bộ khung đa hồi đã vượt qua `0` lỗi và `0` cảnh báo rồi thay `screenSegment` theo kết quả `analyze-app`:
+Thay vì dùng khuôn mẫu cố định, dựng scene đa trục trực tiếp từ dữ liệu UI thật:
 
 ```bash
-npx vita-mockup-3d compose --theme <midnight_dark\|apple_light\|fintech_ice> --blueprint launch_multi_act --aspect 9:16 --out scene.v1.json
+npx vita-mockup-3d compose-from-app <clip.mp4> --style <style> --camera-pack <camera> --text-pack <text> --fx-pack <fx> --aspect 9:16 --out scene.v1.json
 ```
 
-Với video ngắn khoảng 10 đến 14 giây tập trung 1 tính năng chủ lực, dùng `--blueprint feature_macro_dof`.
+Bỏ trống cả 4 cờ trục để `resolveAdaptiveStoryAxes` tự chọn bộ trục phù hợp với bảng màu, độ sáng và mật độ chuyển động của clip.

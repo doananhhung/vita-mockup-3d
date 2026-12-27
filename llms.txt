@@ -1,16 +1,19 @@
-# vita-mockup-3d v3.1.0
+# vita-mockup-3d v4.0.0
 
-> CPU-only 3-step 3D device mockup video renderer (WASM SIMD + Canvas Vietnamese kinetic typography + 3-track FFmpeg audio + deep UI event analyzer + 4-axis Story Grammar).
+> CPU-only 3-step 3D device mockup video renderer (WASM SIMD + Canvas Vietnamese kinetic typography + 48 kHz stereo 3-track FFmpeg audio + deep UI event analyzer + adaptive pure-primitive Story Grammar).
 
-- **Track D (Recommended for app screen recordings `.mp4`/`.mov`, v3.1 UI-Driven Story Grammar):** `preflight` -> `grammars` -> `analyze-app clip.mp4 --deep --heatmap ui-heatmap.png` -> `compose-from-app clip.mp4 --style kinetic_mobility --camera-pack dynamic_whip --text-pack highlight_editorial --fx-pack diagonal_loupe --aspect 9:16 --out scene.v1.json` -> `critique scene.v1.json --strict` -> `contact-sheet` -> `render`. Automatically trims trailing OS artifacts (`cleanEndSec`), patches red status-bar recording pills via `screenPatchRects` (`mode: "edge_sample"`), and binds `focusRect` / `lens_magnifier` / `callout_pointer` / `pulse_beacon` / `route_trace` directly to measured `hotspotUvRect` coordinates.
-- **Track A (Manual multi-act app commercial):** `preflight` -> `inspect` -> `analyze-app clip.mp4 --out app-map.png` -> `guide storytelling-and-copy` -> `compose --theme <recommendedTheme> --blueprint launch_multi_act --aspect 9:16 --out scene.v1.json` -> `validate --critique --strict` -> `contact-sheet` -> `render`.
-- **Track B (Static screenshots `.png`/`.jpg` or fast 8s `--eco` promo):** `preflight` -> `templates --query "notes"` -> `story --template notes --screen shot.png --eco --out scene.v1.json` -> `validate --critique` -> `contact-sheet` -> `render`.
-- **Track C (Hybrid Diffusion footage + voice-synced 3D mastering):** `generate_speech` + `transcribe_audio` -> `kind: "footage"` + `kind: "device"` with `probe --uv-grid`, Pass-2 `screenPatchRects` / `screenDimKeyframes` / `screenRedactRects`, `ui_popout` / `lens_magnifier` / `route_trace` / `pulse_beacon` / `callout_pointer`, v3.1 transitions (`diagonal_wipe`, `split_curtain_h`, `split_curtain_v`, `light_sweep`, `parallax_push`), v3.1 camera motions (`whip_orbit_reveal`, `dolly_hotspot_zoom`, `flat_lay_glide`, `parallax_duo_stack`), `align-voice` -> `validate --critique --strict` -> `render`.
+- **Sandbox install (`EALLOWREMOTE`):** `curl -fsSL -o vita-mockup-3d.tgz https://github.com/doananhhung/vita-mockup-3d/releases/download/v4.0.0/vita-mockup-3d-4.0.0.tgz` then `npm install --no-audit --no-fund ./vita-mockup-3d.tgz` (never bare `npm install https://...`).
+- **Zero-Hint Intent Routing:** When given `[UI screen recording + real product/context photos + logo]`, run `inspect` on every input (`isImage`, `hasTransparentPixels`, `likelyOpaqueCard`, `recommendedLogoAction`), run `analyze-app <clip.mp4> --deep`, generate 1 cohesive VO (`analyze-voice` / `align-voice --audio` since Sandbox `transcribe_audio` omits `words[]`) + 1 focused Diffusion hook/closing + 1 BGM, and author purely from UI hotspots and primitives.
+- **Reference Asset Fidelity:** Never silently censor/erase authentic brand or partner logos (e.g., VinFast emblems and steering wheel details on Green SM vehicles). Auto-clean ONLY OS screen-capture noise (`screenPatchRects` + `cleanEndSec`). For optional cosmetic elements (foreign license plates, corner editorial watermarks), preserve authentic details and offer a concise post-delivery optional suggestion.
+- **Track D (Default for app screen recordings `.mp4`/`.mov`):** `preflight` -> `grammars` -> `analyze-app <clip.mp4> --deep --heatmap ui-heatmap.png` -> `compose-from-app <clip.mp4> --style <style> --camera-pack <camera> --text-pack <text> --fx-pack <fx> --aspect 9:16 --out scene.v1.json` (or omit axes for `resolveAdaptiveStoryAxes`) -> `critique scene.v1.json --strict` -> `contact-sheet` -> `render`.
+- **Track A (Manual multi-act app commercial):** `preflight` -> `inspect` -> `analyze-app <clip.mp4> --out app-map.png` -> `guide storytelling-and-copy` -> `compose --theme <recommendedTheme> --blueprint launch_multi_act --aspect 9:16 --out scene.v1.json` -> `validate --critique --strict` -> `contact-sheet` -> `render`.
+- **Track C (Hybrid Diffusion footage + voice-synced 3D mastering):** `inspect` + `analyze-app --deep` + `analyze-voice` + `align-voice --audio` -> `kind: "footage"` + `kind: "device"` with `probe --uv-grid`, `transitionTimingMode: "preserve_total"` vs `"overlap"`, `timelineSummary`, `localStartSec`/`localEndSec`, per-shot `shot.edgeScrims` (frameless `textShadow: true` on footage, `[]` on bright 3D), `highlightSweep.direction` (`left_to_right`/`right_to_left`), `odometer.digitHeightFactor`/`staggerPerDigit`, 48 kHz stereo `normalizeLoudness: true`, and critique codes (`OVERLAY_OUTSIDE_SHOT_WINDOW`, `FOOTAGE_TEXT_NO_CONTRAST_GUARD`, `AUDIO_EXCEEDS_VIDEO_DURATION`, `OPAQUE_LOGO_ON_COLORED_BG`).
 
 ## References
 
-- [Unified 4-Track Video Director Skill](skills/vita-video-director/SKILL.md)
-- [Full CLI & v3.1 Primitives Reference](AGENT_GUIDE.md)
-- [15 AI Director storyboards](assets/director/gallery.jpg)
-- [Example scene](assets/director/notes.json)
-- [Storytelling & anti-monotony guide](assets/guides/storytelling-and-copy.md)
+- [Unified 3-Track Pure-Primitive Director Skill](skills/vita-video-director/SKILL.md)
+- [Full CLI & v4.0.0 Primitives Reference](AGENT_GUIDE.md)
+- [Workflow guide](assets/guides/workflow.md)
+- [Storytelling & copy guide](assets/guides/storytelling-and-copy.md)
+- [Audio & voice guide](assets/guides/audio-and-music.md)
+- [Typography & contrast guide](assets/guides/typography.md)

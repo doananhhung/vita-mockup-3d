@@ -1,60 +1,78 @@
 ---
 name: vita-video-director
-description: Create or revise vertical phone mockup commercials from app screen recordings, static screenshots, or hybrid Diffusion footage + 3D feature demos with vita-mockup-3d v3.1. Supports 4-track routing (Track A analyze-app + multi-act compose, Track B 15 AI Director storyboards + --eco static reuse, Track C hybrid footage + voice-synced 3D mastering, Track D v3.1 UI-driven 4-axis Story Grammar via analyze-app --deep + compose-from-app), Vietnamese typography, and CPU-only Dream Sandbox renders.
+description: Create or revise vertical and widescreen phone mockup commercials from app screen recordings, real product/context photos, or hybrid Diffusion footage + 3D feature demos with vita-mockup-3d v4.0.0 pure-primitive architecture. Supports Zero-Hint Intent Routing, 3 pure-primitive tracks (Track D compose-from-app with resolveAdaptiveStoryAxes, Track A manual multi-act compose, Track C hybrid footage + voice-synced 3D mastering), Reference Asset Fidelity, and CPU-only Vita Dream Sandbox renders.
 ---
 
 Run commands from one working directory. Replace `VITA` with the installed local binary (`npx --no-install vita-mockup-3d`) or `node dist/cli.js` in a built checkout.
 
-Choose the workflow track from the user's input media:
+**Sandbox install rule (`EALLOWREMOTE`):** Always fetch the tarball with `curl` first, then install `./vita-mockup-3d.tgz`. Never run bare `npm install https://...`.
 
-## Track A: App Screen Recording (`.mp4` / `.mov`, manual multi-act compose)
+```bash
+curl -fsSL -o vita-mockup-3d.tgz https://github.com/doananhhung/vita-mockup-3d/releases/download/v4.0.0/vita-mockup-3d-4.0.0.tgz
+npm install --no-audit --no-fund ./vita-mockup-3d.tgz
+rm -f ./vita-mockup-3d.tgz
+```
 
-1. Run `VITA preflight`, `VITA inspect clip.mp4`, and `VITA analyze-app clip.mp4 --out app-map.png`. Inspect `app-map.png` to locate the highest-activity Hero Moment (`suggestedRole: "macro_highlight"`), segment timestamps, and `recommendedPalette` (`dominantRgb`, `accentPalette`, `recommendedTheme`).
-2. Read `VITA guide storytelling-and-copy` before writing copy or scenes. Pick 2 to 3 sharpest benefits instead of walking through every tab sequentially.
-3. Scaffold with `VITA compose --theme <recommendedTheme> --blueprint launch_multi_act --aspect 9:16 --out v1.json` (or `feature_macro_dof` for shorter ads). Match backdrop and accent colors to `recommendedPalette` (never mix workspace brand colors when advertising an independent app).
-4. Run `VITA validate v1.json --critique --strict`. Fix every `error` and every anti-monotony `warning` (`MONOTONOUS_SHOT_LAYOUT`, `REPETITIVE_MOTION_PRESET`, `MISSING_VISUAL_VARIETY`, `TEXT_ON_EVERY_SHOT`, `REPETITIVE_OVERLAY_ANIMATION`).
-5. Inspect `VITA contact-sheet --scene v1.json --out sheet.png` (plus `probe` on any tight shot), optionally render `--draft`, then render final `VITA render --scene v1.json --out final.mp4`.
+## Zero-Hint Intent Routing (Unified UI-First Hybrid Director Protocol)
 
-## Track B: Static Screenshots (`.png` / `.jpg`) or Fast 8s `--eco` Promo
+When the user supplies `[UI screen recording + real product/context photos + logo]` in a short natural prompt (even without explicitly mentioning "Diffusion" or "voiceover"), automatically infer the hybrid commercial workflow:
 
-1. Run `VITA preflight` once and inspect each screenshot with `VITA inspect FILE`.
-2. Run `VITA templates --query "keyboard"` using a short English or Vietnamese keyword. Inspect the top preview image (or `./assets/director/gallery.jpg`) before choosing. Prefer `cost: "low"` on constrained workers.
-3. Run `VITA story --template notes --screen shot.png --brand "Memo" --cta "Ghi ngay" --eco --out v1.json`. Repeat `--screen` in narrative order for two-input templates. Omit `--eco` for full camera motion; `--eco` locks single-device poses for fast composite reuse while preserving text animation.
-4. Edit overlay text to match the brief and supplied material (keep claims grounded; scenes are silent). Query `VITA schema overlay` only when changing layout.
-5. Run `VITA validate v1.json --critique`, inspect `VITA contact-sheet --scene v1.json --out sheet.png`, optionally test `--draft --cache-dir .vita-cache`, then render final once without `--draft`. Report output path, size, duration, render time, and any remaining warnings.
+1. **Install via `curl` -> local `.tgz`** as shown above.
+2. **Run `VITA inspect <file>` on every input** (video and still images). Read image hygiene fields (`isImage`, `hasAlphaChannel`, `hasTransparentPixels`, `opaqueCornerUniformity`, `cornerRgb`, `likelyOpaqueCard`, `recommendedLogoAction`). Never write ad-hoc PIL scripts.
+3. **Run `VITA analyze-app <clip.mp4> --deep --heatmap ui-heatmap.png`** to extract `cleanEndSec`, `detectedStatusBarArtifacts`, `hotspotUvRect`, `safeTextRegions`, and `recommendedPalette`.
+4. **Generate budget-conscious fresh media:** 1 cohesive VO + `VITA analyze-voice` / `VITA align-voice --audio` (because Vita Dream Sandbox `transcribe_audio` omits `words[]`), 1 focused Diffusion hook or closing clip, and 1 instrumental BGM (`normalizeLoudness: true`, always `48 kHz` stereo).
+5. **Author/adapt scenes purely from UI hotspots and v4.0.0 primitives** (use `compose-from-app` with `resolveAdaptiveStoryAxes` automatic adaptation or explicit `<style> <camera> <text> <fx>` placeholders).
 
-## Track C: Hybrid Diffusion Footage (`kind: "footage"`) + 3D Feature Demo Mastering
+## Reference Asset Fidelity Hard Principle
 
-Use Track C when combining live-action or AI-generated Diffusion B-roll/hook clips with 3D device feature demonstrations and voiceover-driven pacing:
+- Never silently censor, obscure, erase, or distort authentic brand/partner logos or real product/vehicle details in user-provided reference photos. Real example: Green SM vehicles are VinFast cars, so preserve authentic VinFast emblems and steering wheel details.
+- Auto-clean ONLY OS screen-capture noise on phone recordings (`screenPatchRects` + `cleanEndSec`).
+- For optional cosmetic elements in reference photos (such as foreign license plates or corner editorial watermarks), preserve authentic details in the render and surface a concise **post-delivery optional suggestion** asking if the user wants that shot revised.
 
-1. **Voice-first timing contract:** Generate narration first (`generate_speech`), extract word timestamps (`transcribe_audio`), and budget every shot `durationSec` directly from spoken phrase boundaries before writing overlays. Run `VITA align-voice transcript.json --scene v1.json --out v1.aligned.json` to populate relative `wordTimingsSec` automatically on matching text overlays (preserving Vietnamese diacritics).
-2. **Match-cut hook handoff:** Place the opening Diffusion clip as a `kind: "footage"` shot (`fit: "cover"`, optional `dim`/`vignette`, `keepAudio`). Design its `first/last frame` practical wipe (such as a closing door, sliding curtain, hand cover, or shutter sweep) to cut cleanly on the occlusion frame into the first 3D `kind: "device"` shot using a hard `cut` or `whip_pan`/`whip_zoom`, paired with `sfx[].preset` (`shutter_close` or `whoosh_short`).
-3. **Exact UV targeting in one call:** Run `VITA probe --image screen.png --uv-grid --out screen-uv.png` (or `VITA probe --scene v1.json --time 3.2 --uv-grid --out probe-uv.png`) to read exact normalized `[u, v, w, h]` coordinates for `uiPopout.sourceUvRect`, `screenRedactRects`, `screenPatchRects`, and `screenUv` markers without guessing.
-4. **Composable depth and micro-FX separation:** Keep the underlying screen readable by layering independent primitives instead of baking static overlays:
-   - Clean OS recording pills or status artifacts in Pass 2 via `screenPatchRects` (`mode: "edge_sample"` or `"solid"`, Step-1 cache invariant), alongside `screenDimKeyframes`, `screenBlurKeyframes`, and `screenRedactRects`.
-   - Elevate target UI controls with `kind: "ui_popout"` (`perspective_match` or `flatten_overflow`), `lens_magnifier` (`circle` / `squircle` optical loupe), `route_trace` (animated glowing bezier/polyline waypoint path), `pulse_beacon` (concentric radar beacon), `tap_ripple`, `shockwave_ring`, and `motion_asset` (`padlock`, `shield_check`, or PNG `framePaths`).
-   - Pair beat cuts with v3/v3.1 transitions (`diagonal_wipe`, `split_curtain_h`, `split_curtain_v`, `light_sweep`, `parallax_push`, `shape_portal`, `circle_iris_out`/`circle_iris_in`, `whip_zoom`, `whip_pan`), kinetic typography (`highlight_sweep`, `split_curtain`, `callout_pointer`, `counter.style: "odometer_roll"`, `line_stagger`, `scale_implode`), camera motions (`whip_orbit_reveal`, `dolly_hotspot_zoom`, `flat_lay_glide`, `parallax_duo_stack`), and built-in `sfx[].preset` cues.
-5. **Verify and render:** Run `VITA validate v1.aligned.json --critique --strict`, inspect `VITA contact-sheet --scene v1.aligned.json --out sheet.png` plus `probe --uv-grid` on pop-out frames, then run `VITA render --scene v1.aligned.json --out final.mp4`.
+## Choose the Pure-Primitive Workflow Track
 
-## Track D: v3.1 UI-Driven Composable Story Grammar (`analyze-app --deep` + `compose-from-app`)
+### Track D (Default): App Screen Recording via 4-Axis Adaptive Story Grammar
 
-Use Track D as the default fast path for raw mobile screen recordings (`.mp4` / `.mov`) when you want data-driven hotspot binding, automatic OS Control Center exclusion, automatic status-bar recording-pill patching, and non-template visual variety across 4 orthogonal axes:
-
-1. **Inspect axes and deep UI map:** Run `VITA grammars` to list all 4 orthogonal axes (`style`, `cameraPack`, `textPack`, `fxPack`) and curated starter combinations. Run `VITA analyze-app clip.mp4 --deep --heatmap ui-heatmap.png` to inspect detected UI interaction events (`tap_control`, `modal_popup`, `scroll_feed`, `screen_transition`, `os_chrome_artifact`), `cleanEndSec`, `detectedStatusBarArtifacts`, and measured `hotspotUvRect` regions.
-2. **Compose directly from measured UI geometry:** Generate a strict-critique-ready scene in one command by choosing 4 independent axes (zero hardcoded brand templates):
+1. Run `VITA preflight`, `VITA grammars`, and `VITA analyze-app clip.mp4 --deep --heatmap ui-heatmap.png`.
+2. Scaffold directly from measured UI geometry. Omit axis flags to let `resolveAdaptiveStoryAxes` pick orthogonal axes automatically, or pass explicit placeholders:
    ```bash
    VITA compose-from-app clip.mp4 \
-     --style kinetic_mobility \
-     --camera-pack dynamic_whip \
-     --text-pack highlight_editorial \
-     --fx-pack diagonal_loupe \
+     --style <style> \
+     --camera-pack <camera> \
+     --text-pack <text> \
+     --fx-pack <fx> \
      --aspect 9:16 \
      --brand "Brand Name" \
-     --cta "Khám phá ngay" \
+     --cta "Kham pha ngay" \
      --out scene.v1.json
    ```
-   Optional media flags: `--diffusion-hook <mp4>`, `--voiceover <audio>`, `--bgm <audio>`, `--logo <png>`, `--safe-zone tiktok|reels|shorts`.
-   - Every `screenSegment` is trimmed strictly within `[cleanStartSec, cleanEndSec]`, excluding trailing OS Control Center or system pull-downs.
-   - Every device shot and multi-device layer automatically receives `screenPatchRects` (`mode: "edge_sample"`) erasing detected status-bar recording pills in Pass 2 without invalidating Step-1 3D cache.
-   - `focusRect`, `lens_magnifier`, `callout_pointer`, `pulse_beacon`, `route_trace`, and `ui_popout` bind directly to measured `hotspotUvRect` coordinates from the recording.
-3. **Customize copy and verify strictly:** Adapt Vietnamese/English copy to the brief if needed, run `VITA critique scene.v1.json --strict` (target `0 errors` and `0 warnings`), inspect `VITA contact-sheet --scene scene.v1.json --out sheet.png` and `probe --uv-grid` on hotspot frames, then run `VITA render --scene scene.v1.json --out final.mp4`.
+   Optional flags: `--diffusion-hook <mp4>`, `--voiceover <audio>`, `--bgm <audio>`, `--logo <png>`, `--safe-zone tiktok|reels|shorts`.
+   - Trims `screenSegment` within `[cleanStartSec, cleanEndSec]` to exclude trailing OS pull-downs.
+   - Injects `screenPatchRects` (`mode: "edge_sample"`) to clean status-bar recording pills in Pass 2 without invalidating Step-1 3D cache.
+   - Binds `focusRect`, `lens_magnifier`, `callout_pointer`, `pulse_beacon`, `route_trace`, and `ui_popout` to measured `hotspotUvRect` coordinates.
+3. Prefer `transitionTimingMode: "preserve_total"` when matching a fixed runtime or voiceover (default `"overlap"` shortens output by transition overlaps), inspect `timelineSummary` from `validate`/`critique`, and use shot-relative `localStartSec`/`localEndSec` for anchored overlays.
+4. Run `VITA critique scene.v1.json --strict`, inspect `VITA contact-sheet --scene scene.v1.json --out sheet.png` and `probe --uv-grid`, then run `VITA render --scene scene.v1.json --out final.mp4`.
+
+### Track A: Manual Multi-Act App Commercial
+
+1. Run `VITA preflight`, `VITA inspect clip.mp4`, and `VITA analyze-app clip.mp4 --out app-map.png`. Read `VITA guide storytelling-and-copy`.
+2. Scaffold with `VITA compose --theme <recommendedTheme> --blueprint launch_multi_act --aspect 9:16 --out v1.json` (or `feature_macro_dof`). Match colors to `recommendedPalette`.
+3. Run `VITA validate v1.json --critique --strict`, fix all errors and warnings, inspect `VITA contact-sheet --scene v1.json --out sheet.png`, then render `VITA render --scene v1.json --out final.mp4`.
+
+### Track C: Hybrid Diffusion Footage (`kind: "footage"`) + 3D Feature Demo Mastering
+
+1. **Voice-first timing contract:** Generate 1 cohesive narration (`generate_speech`). When `transcribe_audio` omits `words[]`, run `VITA analyze-voice vo.wav` and `VITA align-voice --audio` (`silencedetect` defaults: `noiseDb: -32`, `minSilenceSec: 0.25`, `paddingSec: 0.04`) to align plain Vietnamese/English text monotonically while preserving diacritics:
+   ```bash
+   VITA analyze-voice vo.wav
+   VITA align-voice transcript.json --audio vo.wav --scene v1.json --out v1.aligned.json
+   ```
+   Set `transitionTimingMode: "preserve_total"` so `outputDurationSec === sum(baseFrameCounts)/fps` matches the voiceover timeline exactly.
+2. **Match-cut hook handoff:** Place the focused Diffusion clip as `kind: "footage"` (`fit: "cover"`, optional `keepAudio`) cutting into the first 3D `kind: "device"` shot via `cut`, `whip_pan`, `whip_zoom`, or `diagonal_wipe` plus `sfx[].preset` (`shutter_close` / `whoosh_short`).
+3. **One-shot UV targeting:** Run `VITA probe --image screen.png --uv-grid --out screen-uv.png` (or `VITA probe --scene v1.aligned.json --time 3.2 --uv-grid --out probe-uv.png`) to read normalized `[u, v, w, h]` coordinates for `uiPopout.sourceUvRect`, `screenPatchRects`, `screenRedactRects`, and `screenUv`.
+4. **Pure-primitive depth, contrast, and text FX:**
+   - Use per-shot `shot.edgeScrims`: keep footage typography frameless with `textShadow: true` (or a covering edge scrim, no dark center `backdrop` box), and set `shot.edgeScrims: []` on bright 3D shots to disable scene scrims.
+   - Anchor overlays with `localStartSec`/`localEndSec` relative to `shotId` instead of brittle absolute `startSec`/`endSec`.
+   - Use `highlightSweep.direction` (`"left_to_right"` | `"right_to_left"`), `odometer.digitHeightFactor` (`[0.8, 2.0]`), and `odometer.staggerPerDigit` (`[0, 0.5]`).
+   - Master audio with `normalizeLoudness: true` (`-14 LUFS`, forced `48 kHz` stereo via `aformat=sample_rates=48000:channel_layouts=stereo`).
+   - Pair beats with `lens_magnifier`, `route_trace`, `pulse_beacon`, `ui_popout`, `callout_pointer`, `tap_ripple`, `shockwave_ring`, `motion_asset`, transitions (`diagonal_wipe`, `split_curtain_h`, `split_curtain_v`, `light_sweep`, `parallax_push`, `shape_portal`, `circle_iris_out`), and `sfx[].preset`.
+5. **Verify strictly and render:** Check `timelineSummary` and resolve all 4 v4.0.0 critique codes (`OVERLAY_OUTSIDE_SHOT_WINDOW` error, `FOOTAGE_TEXT_NO_CONTRAST_GUARD` warning, `AUDIO_EXCEEDS_VIDEO_DURATION` warning, `OPAQUE_LOGO_ON_COLORED_BG` warning) plus anti-monotony warnings via `VITA validate v1.aligned.json --critique --strict`, inspect `contact-sheet`, and render `final.mp4`.
