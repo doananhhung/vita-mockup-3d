@@ -17,6 +17,11 @@ import {
   type ResolvedShot,
   type SafeZonePresetId,
 } from "./schema.js";
+import {
+  analyzeVoiceAudio,
+  distributeTextAcrossVoiceBeats,
+  type VoiceAudioBeatReport,
+} from "./voice-beat.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -1278,6 +1283,10 @@ function classifyShotModification(a: ResolvedShot, b: ResolvedShot): { invalidat
     fields.push("transitionIn");
     inv = maxInvalidation(inv, "step3_only");
   }
+  if (!eq(a.edgeScrims, b.edgeScrims)) {
+    fields.push("edgeScrims");
+    inv = maxInvalidation(inv, "step3_only");
+  }
   return { invalidation: inv, changedFields: fields };
 }
 
@@ -1288,6 +1297,10 @@ function diffGlobalSettings(before: NormalizedTimeline, after: NormalizedTimelin
   if (!eq(before.resolution, after.resolution) || before.fps !== after.fps || before.deviceId !== after.deviceId) {
     globalChanges.push("resolution_fps_or_device");
     inv = "step1";
+  }
+  if (before.transitionTimingMode !== after.transitionTimingMode) {
+    globalChanges.push("transitionTimingMode");
+    inv = maxInvalidation(inv, "step1");
   }
   if (!eq(before.edgeScrims, after.edgeScrims)) {
     globalChanges.push("edgeScrims");
@@ -1733,4 +1746,85 @@ export function alignVoiceToScene(options: {
       overlays: results,
     },
   };
+}
+
+export type VoiceAlignmentSource = "transcript_words" | "audio_silencedetect";
+
+export interface AlignVoiceWithFallbackResult {
+  scene: AnySceneConfig;
+  updatedRawScene: Record<string, unknown>;
+  report: AlignVoiceReport;
+  alignmentSource: VoiceAlignmentSource;
+  voiceBeats?: VoiceAudioBeatReport;
+}
+
+function extractPlainTextForAudioFallback(
+  options: { plainText?: string; transcript?: unknown },
+  scene: unknown,
+): string {
+  if (typeof options.plainText === "string" && options.plainText.trim() !== "") {
+    return options.plainText.trim();
+  }
+  if (typeof options.transcript === "string" && options.transcript.trim() !== "") {
+    return options.transcript.trim();
+  }
+  if (typeof options.transcript === "object" && options.transcript !== null) {
+    const textVal = (options.transcript as Record<string, unknown>).text;
+    if (typeof textVal === "string" && textVal.trim() !== "") {
+      return textVal.trim();
+    }
+  }
+  const timeline = normalizeScene(validateSceneAny(scene));
+  const parts: string[] = [];
+  for (const ov of timeline.overlays) {
+    if (!ALIGNABLE_TEXT_OVERLAY_KINDS.has(ov.kind) || !ov.text) continue;
+    const isPill = ov.kind === "cta_pill" || ov.kind === "badge";
+    const words = extractOverlayDisplayWords(ov.text, isPill);
+    if (words.length > 0) parts.push(words.join(" "));
+  }
+  return parts.join(" ").trim();
+}
+
+/**
+ * Aligns voiceover timing to scene overlays using word-level transcript timestamps when
+ * available, otherwise falling back to FFmpeg silence-detection beat segmentation on `audioPath`.
+ */
+export async function alignVoiceWithAudioFallback(options: {
+  transcript?: unknown;
+  audioPath?: string;
+  plainText?: string;
+  scene: unknown;
+}): Promise<AlignVoiceWithFallbackResult> {
+  if (options.transcript !== undefined) {
+    let hasWordTimestamps = false;
+    try {
+      parseTranscriptWords(options.transcript);
+      hasWordTimestamps = true;
+    } catch {
+      // Fall back to silence-detect audio segmentation when transcript lacks word timestamps.
+      hasWordTimestamps = false;
+    }
+    if (hasWordTimestamps) {
+      const res = alignVoiceToScene({ transcript: options.transcript, scene: options.scene });
+      return { ...res, alignmentSource: "transcript_words" };
+    }
+  }
+  if (!options.audioPath || options.audioPath.trim() === "") {
+    throw new Error(
+      "alignVoiceWithAudioFallback requires audioPath when transcript does not contain word-level timestamps",
+    );
+  }
+  const plainText = extractPlainTextForAudioFallback(options, options.scene);
+  if (!plainText) {
+    throw new Error(
+      "alignVoiceWithAudioFallback could not extract plain text from plainText, transcript.text, or alignable scene overlays",
+    );
+  }
+  const voiceBeats = await analyzeVoiceAudio(options.audioPath);
+  const syntheticWords = distributeTextAcrossVoiceBeats(plainText, voiceBeats.segments);
+  const res = alignVoiceToScene({
+    transcript: { words: syntheticWords },
+    scene: options.scene,
+  });
+  return { ...res, alignmentSource: "audio_silencedetect", voiceBeats };
 }

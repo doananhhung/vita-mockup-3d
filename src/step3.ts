@@ -3,7 +3,12 @@ import { promisify } from "node:util";
 import { buildAudioFilterGraph, type AudioFilterGraphResult, type FootageAudioSource } from "./audio.js";
 import type { RuntimeConfig } from "./config.js";
 import { openRawVideoReadPipe, openVideoEncodePipe, type VideoEncoderPipe } from "./media.js";
-import { blendRgbaOverRgb24, createOverlaySession, type OverlaySession } from "./overlay.js";
+import {
+  blendRgbaOverRgb24,
+  createOverlaySession,
+  type OverlaySession,
+  type ShotEdgeScrimWindow,
+} from "./overlay.js";
 import type { OverlayScreenContext } from "./popout.js";
 import type { NormalizedTimeline, ResolvedTransition, ShotTransitionType } from "./schema.js";
 import {
@@ -114,8 +119,24 @@ export interface InlineStep3Compositor {
   readonly outputFramesWritten: number;
 }
 
+function timelineHasEdgeScrims(timeline: NormalizedTimeline): boolean {
+  return timeline.edgeScrims.length > 0 || timeline.shots.some((shot) => shot.edgeScrims.length > 0);
+}
+
+export function buildShotEdgeScrimWindows(timeline: NormalizedTimeline): ShotEdgeScrimWindow[] {
+  const safeFps = Math.max(1, timeline.fps);
+  return timeline.shots.map((shot, idx) => {
+    const nextShot = timeline.shots[idx + 1];
+    return {
+      startSec: shot.outputStartFrame / safeFps,
+      endSec: nextShot ? nextShot.outputStartFrame / safeFps : timeline.outputDurationSec,
+      edgeScrims: shot.edgeScrims,
+    };
+  });
+}
+
 export function hasStep3Work(timeline: NormalizedTimeline): boolean {
-  if (timeline.overlays.length > 0 || timeline.edgeScrims.length > 0) return true;
+  if (timeline.overlays.length > 0 || timelineHasEdgeScrims(timeline)) return true;
   if (timeline.audio !== undefined) return true;
   return timeline.shots.some((shot) => shot.transitionIn.type !== "cut" && shot.transitionIn.overlapFrames > 0);
 }
@@ -366,7 +387,7 @@ async function runStep3StreamingCustomTransitions(params: {
  */
 export async function runStep3FromStep2File(params: Step3FromFileParams): Promise<Step3RunResult> {
   const t0 = performance.now();
-  const hasOverlays = params.timeline.overlays.length > 0 || params.timeline.edgeScrims.length > 0;
+  const hasOverlays = params.timeline.overlays.length > 0 || timelineHasEdgeScrims(params.timeline);
   const hasTransitions = params.timeline.shots.some(
     (shot) => shot.transitionIn.type !== "cut" && shot.transitionIn.overlapFrames > 0,
   );
@@ -430,6 +451,7 @@ export async function runStep3FromStep2File(params: Step3FromFileParams): Promis
         height: params.timeline.resolution.height,
         overlays: params.timeline.overlays,
         edgeScrims: params.timeline.edgeScrims,
+        shotEdgeScrims: buildShotEdgeScrimWindows(params.timeline),
         layoutSafeZone: params.timeline.safeZone,
       })
     : null;
@@ -673,12 +695,13 @@ export async function createInlineStep3Compositor(params: {
     : params.timeline.overlays.length > 0;
   const overlaySession =
     params.overlaySession ??
-    (hasPostOverlays || params.timeline.edgeScrims.length > 0
+    (hasPostOverlays || timelineHasEdgeScrims(params.timeline)
       ? await createOverlaySession({
           width,
           height,
           overlays: params.timeline.overlays,
           edgeScrims: params.timeline.edgeScrims,
+          shotEdgeScrims: buildShotEdgeScrimWindows(params.timeline),
           layoutSafeZone: params.timeline.safeZone,
           ...(hasPreTransitionOverlays
             ? { filter: (o) => !(o.clipToShotTransition === true && o.shotId !== undefined) }

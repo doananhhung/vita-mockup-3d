@@ -161,6 +161,12 @@ export interface OverlayAnimState {
   stateKey: string;
 }
 
+export interface ShotEdgeScrimWindow {
+  startSec: number;
+  endSec: number;
+  edgeScrims: EdgeScrimConfig[];
+}
+
 export interface OverlaySession {
   readonly width: number;
   readonly height: number;
@@ -910,6 +916,8 @@ function buildOdometerParamsForOverlay(
     originY: "top",
     colorRgb: overlay.colorRgb,
     ...(counter.odometer?.rollCycles !== undefined ? { extraRevolutions: counter.odometer.rollCycles } : {}),
+    ...(counter.odometer?.digitHeightFactor !== undefined ? { digitHeightFactor: counter.odometer.digitHeightFactor } : {}),
+    ...(counter.odometer?.staggerPerDigit !== undefined ? { staggerPerDigit: counter.odometer.staggerPerDigit } : {}),
     opacity: 1,
     textShadow: overlay.textShadow,
   };
@@ -938,6 +946,7 @@ function buildHighlightSweepParamsForOverlay(
     originY: "top",
     colorRgb: overlay.colorRgb,
     highlightRgb: cfg?.highlightRgb ?? overlay.accentRgb,
+    ...(cfg?.direction !== undefined ? { direction: cfg.direction } : {}),
     ...(cfg?.highlightTextRgb !== undefined ? { highlightTextRgb: cfg.highlightTextRgb } : {}),
     ...(cfg?.highlightOpacity !== undefined ? { highlightOpacity: cfg.highlightOpacity } : {}),
     ...(cfg?.radiusPx !== undefined ? { highlightRadiusPx: cfg.radiusPx * scale } : {}),
@@ -2798,11 +2807,35 @@ function paintOverlayFrame(params: {
   return Buffer.from(imageData.buffer, imageData.byteOffset, imageData.byteLength);
 }
 
+function resolveEdgeScrimsAtTime(
+  timeSec: number,
+  shotEdgeScrims: readonly ShotEdgeScrimWindow[] | undefined,
+  fallback: EdgeScrimConfig[],
+): { scrims: EdgeScrimConfig[]; windowKey: string } {
+  if (!shotEdgeScrims || shotEdgeScrims.length === 0) {
+    return { scrims: fallback, windowKey: "global" };
+  }
+  let winnerIdx = -1;
+  for (let i = 0; i < shotEdgeScrims.length; i++) {
+    const win = shotEdgeScrims[i]!;
+    const isLast = i === shotEdgeScrims.length - 1;
+    const inside = isLast
+      ? timeSec >= win.startSec - 1e-6 && timeSec <= win.endSec + 1e-6
+      : timeSec >= win.startSec - 1e-6 && timeSec < win.endSec - 1e-6;
+    if (inside) winnerIdx = i;
+  }
+  if (winnerIdx >= 0) {
+    return { scrims: shotEdgeScrims[winnerIdx]!.edgeScrims, windowKey: `w${winnerIdx}` };
+  }
+  return { scrims: fallback, windowKey: "global" };
+}
+
 export async function createOverlaySession(options: {
   width: number;
   height: number;
   overlays: ResolvedOverlay[];
   edgeScrims?: EdgeScrimConfig[];
+  shotEdgeScrims?: ShotEdgeScrimWindow[];
   safeZone?: SafeZonePresetId;
   layoutSafeZone?: SafeZonePresetId;
   filter?: (overlay: ResolvedOverlay) => boolean;
@@ -2810,8 +2843,12 @@ export async function createOverlaySession(options: {
   const safeZone: SafeZonePresetId = options.safeZone ?? "none";
   const layoutSafeZone: SafeZonePresetId = options.layoutSafeZone ?? "none";
   const edgeScrims = options.edgeScrims ?? [];
+  const shotEdgeScrims = options.shotEdgeScrims;
   const filteredOverlays = options.filter ? options.overlays.filter(options.filter) : options.overlays;
-  if (filteredOverlays.length === 0 && edgeScrims.length === 0 && safeZone === "none") {
+  const hasEdgeScrims =
+    edgeScrims.length > 0 ||
+    (shotEdgeScrims !== undefined && shotEdgeScrims.some((w) => w.edgeScrims.length > 0));
+  if (filteredOverlays.length === 0 && !hasEdgeScrims && safeZone === "none") {
     return { width: options.width, height: options.height, renderFrameRgba: () => null };
   }
   const mod = await requireCanvasModule();
@@ -2825,12 +2862,14 @@ export async function createOverlaySession(options: {
       const { activeBySlot, anchored, spatialFx, frameKey } = collectActiveOverlaysBySlot(
         filteredOverlays, timeSec, options.width, options.height, safeZone, screenContexts,
       );
-      if (activeBySlot.size === 0 && anchored.length === 0 && spatialFx.length === 0 && edgeScrims.length === 0 && safeZone === "none") return null;
-      if (cachedBuffer && frameKey === lastKey) return cachedBuffer;
-      lastKey = frameKey;
+      const { scrims: activeScrims, windowKey } = resolveEdgeScrimsAtTime(timeSec, shotEdgeScrims, edgeScrims);
+      if (activeBySlot.size === 0 && anchored.length === 0 && spatialFx.length === 0 && activeScrims.length === 0 && safeZone === "none") return null;
+      const cacheKey = `${frameKey}|scrim:${windowKey}`;
+      if (cachedBuffer && cacheKey === lastKey) return cachedBuffer;
+      lastKey = cacheKey;
       cachedBuffer = paintOverlayFrame({
         ctx, mod, width: options.width, height: options.height,
-        activeBySlot, anchored, spatialFx, edgeScrims,
+        activeBySlot, anchored, spatialFx, edgeScrims: activeScrims,
         hasAnyOverlays: filteredOverlays.length > 0, safeZone, layoutSafeZone, assets,
         ...(screenContexts ? { screenContexts } : {}),
       });

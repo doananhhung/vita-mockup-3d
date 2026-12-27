@@ -774,6 +774,8 @@ export const overlaySchema = z
     shotId: z.string().min(1).optional(),
     startSec: z.number().min(0).optional(),
     endSec: z.number().positive().optional(),
+    localStartSec: z.number().min(0).optional(),
+    localEndSec: z.number().positive().optional(),
     text: z.string().optional(),
     imagePath: z.string().optional(),
     fontFamily: z.string().min(1).optional(),
@@ -897,6 +899,18 @@ export const overlaySchema = z
     }
     if (item.startSec !== undefined && item.endSec !== undefined && item.endSec <= item.startSec) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, message: `Overlay "${item.id}" endSec must be strictly greater than startSec`, path: ["endSec"] });
+    }
+    if ((item.localStartSec !== undefined || item.localEndSec !== undefined) && item.shotId === undefined) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: `Overlay "${item.id}" localStartSec/localEndSec requires shotId`, path: ["shotId"] });
+    }
+    if (item.startSec !== undefined && item.localStartSec !== undefined) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: `Overlay "${item.id}" cannot mix startSec with localStartSec`, path: ["localStartSec"] });
+    }
+    if (item.endSec !== undefined && item.localEndSec !== undefined) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: `Overlay "${item.id}" cannot mix endSec with localEndSec`, path: ["localEndSec"] });
+    }
+    if (item.localStartSec !== undefined && item.localEndSec !== undefined && item.localEndSec <= item.localStartSec) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: `Overlay "${item.id}" localEndSec must be strictly greater than localStartSec`, path: ["localEndSec"] });
     }
   });
 
@@ -1251,6 +1265,7 @@ export const shotSchema = z
     shadow: sceneConfigSchema.shape.shadow.optional(),
     background: backgroundV2Schema.optional(),
     backgroundOrbs: z.array(ambientOrbSchema).max(6).optional(),
+    edgeScrims: z.array(edgeScrimSchema).max(2).optional(),
     glassReflectionIntensity: z.number().min(0).max(3).optional(),
     screenSegment: screenSegmentSchema.optional(),
     focusRect: focusRectSchema.optional(),
@@ -1282,6 +1297,9 @@ export const shotSchema = z
 
 export type ShotConfig = z.infer<typeof shotSchema>;
 
+export const transitionTimingModeSchema = z.enum(["overlap", "preserve_total"]);
+export type TransitionTimingMode = z.infer<typeof transitionTimingModeSchema>;
+
 export const sceneConfigV2Schema = z
   .object({
     schemaVersion: z.literal("2.0"),
@@ -1295,6 +1313,7 @@ export const sceneConfigV2Schema = z
       })
       .default({ width: 1080, height: 1920 }),
     fps: z.number().int().min(1).max(60).default(30),
+    transitionTimingMode: transitionTimingModeSchema.default("overlap"),
     lighting: lightingV2Schema.default({ preset: "studio_dark" }),
     shadow: sceneConfigSchema.shape.shadow.default({ mode: "floating", opacity: 0.52 }),
     glassReflectionIntensity: z.number().min(0).max(3).optional(),
@@ -1374,6 +1393,7 @@ export interface ResolvedOverlay {
   shotId?: string;
   startSec: number;
   endSec: number;
+  hasExplicitAbsoluteWindow: boolean;
   text?: string;
   imagePath?: string;
   fontFamily: string;
@@ -1494,6 +1514,7 @@ export interface ResolvedShot {
   shadow: SceneConfig["shadow"];
   background: BackgroundConfigV2;
   backgroundOrbs: AmbientOrbConfig[];
+  edgeScrims: EdgeScrimConfig[];
   glassReflectionIntensity?: number;
   screenSegment?: ScreenSegmentConfig;
   focusRect?: [number, number, number, number];
@@ -1508,6 +1529,7 @@ export interface NormalizedTimeline {
   materialMode: "realistic";
   resolution: { width: number; height: number };
   fps: number;
+  transitionTimingMode: TransitionTimingMode;
   totalFrames: number;
   totalDurationSec: number;
   outputTotalFrames: number;
@@ -1721,16 +1743,18 @@ function resolveOverlayWindow(
   shotsById: Map<string, ResolvedShot>,
   fps: number,
   outputDurationSec: number,
-): { startSec: number; endSec: number } {
+): { startSec: number; endSec: number; hasExplicitAbsoluteWindow: boolean } {
   let defaultStart = 0;
   let defaultEnd = outputDurationSec;
+  let shotStartSec = 0;
   if (item.shotId !== undefined) {
     const anchoredShot = shotsById.get(item.shotId);
     if (!anchoredShot) {
       throw new Error(`Overlay "${item.id}" references unknown shotId "${item.shotId}"`);
     }
     const nextShot = shots[anchoredShot.shotIndex + 1];
-    defaultStart = anchoredShot.outputStartFrame / fps;
+    shotStartSec = anchoredShot.outputStartFrame / fps;
+    defaultStart = shotStartSec;
     const rawEnd = (anchoredShot.outputStartFrame + anchoredShot.frameCount) / fps;
     const cappedEnd =
       !item.clipToShotTransition && nextShot && nextShot.transitionIn.overlapFrames > 0
@@ -1738,12 +1762,20 @@ function resolveOverlayWindow(
         : rawEnd;
     defaultEnd = Math.min(outputDurationSec, cappedEnd);
   }
-  const startSec = item.startSec ?? defaultStart;
-  const endSec = item.endSec ?? defaultEnd;
+  const startSec =
+    item.localStartSec !== undefined
+      ? shotStartSec + item.localStartSec
+      : (item.startSec ?? defaultStart);
+  const endSec =
+    item.localEndSec !== undefined
+      ? shotStartSec + item.localEndSec
+      : (item.endSec ?? defaultEnd);
   if (endSec <= startSec) {
     throw new Error(`Overlay "${item.id}" resolved endSec (${endSec}) must exceed startSec (${startSec})`);
   }
-  return { startSec, endSec };
+  const hasExplicitAbsoluteWindow =
+    item.shotId !== undefined && (item.startSec !== undefined || item.endSec !== undefined);
+  return { startSec, endSec, hasExplicitAbsoluteWindow };
 }
 
 const VIETNAMESE_DIACRITIC_RE = /[ÀÁÂÃÈÉÊÌÍÒÓÔÕÙÚĂĐĨŨƠƯẠẢẤẦẨẪẬẮẰẲẴẶẸẺẼẾỀỂỄỆỈỊỌỎỐỒỔỖỘỚỜỞỠỢỤỦỨỪỬỮỰỲỴÝỶỸàáâãèéêìíòóôõùúăđĩũơưạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵýỷỹ]/;
@@ -2072,9 +2104,18 @@ function clonePulseBeacon(cfg: OverlayConfig["pulseBeacon"]): PulseBeaconOverlay
   };
 }
 
+function cloneEdgeScrim(scrim: EdgeScrimConfig): EdgeScrimConfig {
+  return {
+    position: scrim.position,
+    colorRgb: cloneRgbTuple(scrim.colorRgb),
+    opacity: scrim.opacity,
+    heightRatio: scrim.heightRatio,
+  };
+}
+
 function toResolvedOverlay(
   item: OverlayConfig,
-  window: { startSec: number; endSec: number },
+  window: { startSec: number; endSec: number; hasExplicitAbsoluteWindow: boolean },
   presetId: TypographyPresetId,
   isVertical: boolean,
 ): ResolvedOverlay {
@@ -2095,6 +2136,7 @@ function toResolvedOverlay(
     id: item.id, kind: item.kind, slot: item.slot,
     ...(item.shotId !== undefined ? { shotId: item.shotId } : {}),
     startSec: window.startSec, endSec: window.endSec,
+    hasExplicitAbsoluteWindow: window.hasExplicitAbsoluteWindow,
     ...(normalizedText !== undefined ? { text: normalizedText } : {}),
     ...(item.imagePath !== undefined ? { imagePath: item.imagePath } : {}),
     ...(item.fontPath !== undefined ? { fontPath: item.fontPath } : {}),
@@ -2208,7 +2250,7 @@ function buildV1Shot(parsed: SceneConfig, totalFrames: number): ResolvedShot {
     framing: "center", deviceBlurPx: 0, deviceBlurStartSec: 0, blurKeyframes: [], opacityKeyframes: [],
     screenDimKeyframes: [], screenBlurKeyframes: [], screenRedactRects: [], screenPatchRects: [], screenScrimKeyframes: [], screenScrimRgb: [0, 0, 0],
     motionPreset: parsed.motion.archetype, motion: resolvedMotion, lighting: resolvedLighting,
-    shadow: parsed.shadow, background: parsed.background, backgroundOrbs: [],
+    shadow: parsed.shadow, background: parsed.background, backgroundOrbs: [], edgeScrims: [],
     ...(parsed.glassReflectionIntensity !== undefined ? { glassReflectionIntensity: parsed.glassReflectionIntensity } : {}),
     ...(screenSeg ? { screenSegment: screenSeg } : {}),
     devices: [primaryDevice], transitionIn: { type: "cut", durationSec: 0, overlapFrames: 0 }, outputStartFrame: 0,
@@ -2223,6 +2265,7 @@ function normalizeV1Scene(parsed: SceneConfig): NormalizedTimeline {
     materialMode: parsed.materialMode,
     resolution: parsed.resolution,
     fps: parsed.fps,
+    transitionTimingMode: "overlap",
     totalFrames,
     totalDurationSec: parsed.durationSec,
     outputTotalFrames: totalFrames,
@@ -2439,6 +2482,9 @@ function resolveShotV2(
   const primary = devices[0];
   const rawOrbs = shot.backgroundOrbs ?? parsed.backgroundOrbs ?? [];
   const backgroundOrbs = rawOrbs.map((o) => ({ ...o, colorRgb: cloneRgbTuple(o.colorRgb) }));
+  const edgeScrims = shot.edgeScrims !== undefined
+    ? shot.edgeScrims.map(cloneEdgeScrim)
+    : (parsed.edgeScrims ?? []).map(cloneEdgeScrim);
   const screenSeg = shot.kind === "graphic" || shot.kind === "footage"
     ? undefined
     : (primary?.screenSegment ?? shot.screenSegment ?? parsed.screenClip);
@@ -2453,7 +2499,7 @@ function resolveShotV2(
     motionPreset: primary?.motionPreset ?? shot.motion.preset,
     motion: primary?.motion ?? resolveShotMotionV2(shot.motion),
     lighting: primary?.lighting ?? shotLighting, shadow: primary?.shadow ?? shot.shadow ?? parsed.shadow,
-    background: shot.background ?? parsed.background, backgroundOrbs,
+    background: shot.background ?? parsed.background, backgroundOrbs, edgeScrims,
     ...(glassRef !== undefined ? { glassReflectionIntensity: glassRef } : {}),
     ...(screenSeg ? { screenSegment: screenSeg } : {}),
     ...(primary?.focusRect ? { focusRect: primary.focusRect } : shot.focusRect ? { focusRect: shot.focusRect } : {}),
@@ -2466,28 +2512,93 @@ function normalizeV2Scene(parsed: SceneConfigV2): NormalizedTimeline {
   const beatResult = parsed.beatSync
     ? applyBeatSyncToShotFrames(rawFrameCounts, parsed.fps, parsed.beatSync)
     : { frameCounts: rawFrameCounts, snappedBoundariesSec: [] };
+  const baseFrameCounts = beatResult.frameCounts;
+  const preserveTotal = parsed.transitionTimingMode === "preserve_total";
   let step2Cursor = 0;
   let outputCursor = 0;
   let prevFrameCount = 0;
-  const resolvedShots: ResolvedShot[] = parsed.shots.map((shot, idx) => {
-    const frameCount = beatResult.frameCounts[idx]!;
-    const transitionIn = resolveShotTransition(shot.transitionIn, idx, prevFrameCount, frameCount, parsed.fps);
-    const outputStartFrame = idx === 0 ? 0 : outputCursor - transitionIn.overlapFrames;
-    const resolved = resolveShotV2(parsed, shot, idx, step2Cursor, frameCount, transitionIn, outputStartFrame);
-    step2Cursor += frameCount;
-    outputCursor = outputStartFrame + frameCount;
-    prevFrameCount = frameCount;
-    return resolved;
-  });
+  let resolvedShots: ResolvedShot[];
+  if (preserveTotal) {
+    const baseTransitions = parsed.shots.map((shot, idx) =>
+      resolveShotTransition(
+        shot.transitionIn,
+        idx,
+        idx > 0 ? baseFrameCounts[idx - 1]! : 0,
+        baseFrameCounts[idx]!,
+        parsed.fps,
+      ),
+    );
+    resolvedShots = parsed.shots.map((shot, idx) => {
+      const nextOverlap = idx < parsed.shots.length - 1 ? baseTransitions[idx + 1]!.overlapFrames : 0;
+      const frameCount = baseFrameCounts[idx]! + nextOverlap;
+      const transitionIn = baseTransitions[idx]!;
+      const outputStartFrame = idx === 0 ? 0 : outputCursor - transitionIn.overlapFrames;
+      const resolved = resolveShotV2(parsed, shot, idx, step2Cursor, frameCount, transitionIn, outputStartFrame);
+      step2Cursor += frameCount;
+      outputCursor = outputStartFrame + frameCount;
+      return resolved;
+    });
+  } else {
+    resolvedShots = parsed.shots.map((shot, idx) => {
+      const frameCount = baseFrameCounts[idx]!;
+      const transitionIn = resolveShotTransition(shot.transitionIn, idx, prevFrameCount, frameCount, parsed.fps);
+      const outputStartFrame = idx === 0 ? 0 : outputCursor - transitionIn.overlapFrames;
+      const resolved = resolveShotV2(parsed, shot, idx, step2Cursor, frameCount, transitionIn, outputStartFrame);
+      step2Cursor += frameCount;
+      outputCursor = outputStartFrame + frameCount;
+      prevFrameCount = frameCount;
+      return resolved;
+    });
+  }
   const outputDurationSec = outputCursor / parsed.fps;
   const isVertical = parsed.resolution.height > parsed.resolution.width * 1.2;
   const overlays = resolveOverlaysV2(parsed.overlays, resolvedShots, parsed.fps, outputDurationSec, parsed.typographyPreset, isVertical);
   const backgroundOrbs = (parsed.backgroundOrbs ?? []).map((o) => ({ ...o, colorRgb: [...o.colorRgb] as [number, number, number] }));
   return {
     schemaVersion: "2.0", deviceId: parsed.deviceId, materialMode: parsed.materialMode, resolution: parsed.resolution, fps: parsed.fps,
+    transitionTimingMode: parsed.transitionTimingMode,
     totalFrames: step2Cursor, totalDurationSec: step2Cursor / parsed.fps, outputTotalFrames: outputCursor, outputDurationSec,
     beatSnappedBoundariesSec: beatResult.snappedBoundariesSec, safeZone: parsed.safeZone, typographyPreset: parsed.typographyPreset,
     backgroundOrbs, edgeScrims: parsed.edgeScrims ?? [], overlays, ...(parsed.audio ? { audio: parsed.audio } : {}), shots: resolvedShots,
+  };
+}
+
+export interface TimelineShotSummary {
+  id: string;
+  kind: ShotKind;
+  outputStartSec: number;
+  outputEndSec: number;
+  durationSec: number;
+  transitionInType: ShotTransitionType;
+  transitionOverlapSec: number;
+}
+
+export interface TimelineSummary {
+  transitionTimingMode: TransitionTimingMode;
+  outputDurationSec: number;
+  outputTotalFrames: number;
+  shots: TimelineShotSummary[];
+}
+
+export function buildTimelineSummary(timeline: NormalizedTimeline): TimelineSummary {
+  const safeFps = Math.max(1, timeline.fps);
+  return {
+    transitionTimingMode: timeline.transitionTimingMode,
+    outputDurationSec: timeline.outputDurationSec,
+    outputTotalFrames: timeline.outputTotalFrames,
+    shots: timeline.shots.map((shot) => {
+      const outputStartSec = shot.outputStartFrame / safeFps;
+      const outputEndSec = (shot.outputStartFrame + shot.frameCount) / safeFps;
+      return {
+        id: shot.id,
+        kind: shot.kind,
+        outputStartSec,
+        outputEndSec,
+        durationSec: shot.durationSec,
+        transitionInType: shot.transitionIn.type,
+        transitionOverlapSec: shot.transitionIn.overlapFrames / safeFps,
+      };
+    }),
   };
 }
 

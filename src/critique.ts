@@ -1,4 +1,7 @@
+import { access } from "node:fs/promises";
+import { inspectAudioStream } from "./audio.js";
 import { resolveRuntimeConfig, type RuntimeConfig } from "./config.js";
+import { inspectMedia, type MediaInfo } from "./media.js";
 import {
   createOverlayMeasurer,
   getSafeZoneRects,
@@ -8,6 +11,7 @@ import {
 import { computeReferenceScale, resolveFramingViewport } from "./presets.js";
 import { listDevices, projectSceneCheckpoints, type ProjectedCheckpoint } from "./renderer.js";
 import {
+  buildTimelineSummary,
   normalizeScene,
   type AmbientOrbConfig,
   type AnySceneConfigInput,
@@ -17,6 +21,7 @@ import {
   type ResolvedOverlay,
   type ResolvedShot,
   type SafeZonePresetId,
+  type TimelineSummary,
 } from "./schema.js";
 
 export type CritiqueIssueCode =
@@ -37,7 +42,11 @@ export type CritiqueIssueCode =
   | "REPETITIVE_MOTION_PRESET"
   | "MISSING_VISUAL_VARIETY"
   | "TEXT_ON_EVERY_SHOT"
-  | "REPETITIVE_OVERLAY_ANIMATION";
+  | "REPETITIVE_OVERLAY_ANIMATION"
+  | "OVERLAY_OUTSIDE_SHOT_WINDOW"
+  | "FOOTAGE_TEXT_NO_CONTRAST_GUARD"
+  | "AUDIO_EXCEEDS_VIDEO_DURATION"
+  | "OPAQUE_LOGO_ON_COLORED_BG";
 
 export interface CritiqueIssue {
   code: CritiqueIssueCode;
@@ -67,6 +76,7 @@ export interface CritiqueReport {
   errorCount: number;
   warningCount: number;
   issues: CritiqueIssue[];
+  timelineSummary: TimelineSummary;
 }
 
 function srgbToLinearChannel(channel8: number): number {
@@ -444,6 +454,7 @@ function checkFocusRectOverlap(
 function isIntentionalMacroCaption(
   overlay: ResolvedOverlay,
   rect: PixelRect,
+  shot: ResolvedShot,
   checkpoint: ProjectedCheckpoint,
   timeline: NormalizedTimeline,
 ): boolean {
@@ -461,7 +472,7 @@ function isIntentionalMacroCaption(
   if (checkpoint.projectedScreenWidthPx < timeline.resolution.width * 0.85) return false;
   if (overlay.backdrop && overlay.backdrop.opacity >= 0.35) return true;
   const normY = (rect.y + rect.height * 0.5) / Math.max(1, timeline.resolution.height);
-  const covering = findCoveringEdgeScrim(timeline.edgeScrims, normY);
+  const covering = findCoveringEdgeScrim(shot.edgeScrims, normY);
   return Boolean(covering && covering.effectiveAlpha >= 0.25);
 }
 
@@ -499,7 +510,7 @@ function checkPlacementOverlapAndSafeZone(
         suggestedFix: `Remove the backdrop box on cinema macro shots (keep the screen clean, place text in a clear edgeScrim/opposite shot, or add DOF blurKeyframes >= 6px).`,
       });
     }
-    if (!isIntentionalMacroCaption(overlay, rect, checkpoint, timeline)) {
+    if (!isIntentionalMacroCaption(overlay, rect, shot, checkpoint, timeline)) {
       pushUniqueIssue(issues, seen, {
         code: "TEXT_OVERLAPS_SCREEN", severity: "error", shotId: shot.id, overlayId: overlay.id, timeSec: Number(checkpoint.timeSec.toFixed(2)),
         measuredValue: `overlay(${rect.x},${rect.y},${rect.width}x${rect.height}) vs screen(${checkpoint.screenBbox.x},${checkpoint.screenBbox.y},${checkpoint.screenBbox.width}x${checkpoint.screenBbox.height})`,
@@ -544,6 +555,23 @@ function checkPlacementContrast(
   const localTimeSec = Math.max(0, timeSec - shot.outputStartFrame / Math.max(1, timeline.fps));
   let bgRgb: [number, number, number] | null;
   if (shot.kind === "footage") {
+    const isTextKind = overlay.kind === "eyebrow" || overlay.kind === "headline" || overlay.kind === "subheadline";
+    const hasBackdropGuard = Boolean(overlay.backdrop && overlay.backdrop.opacity >= 0.35);
+    const covering = findCoveringEdgeScrim(shot.edgeScrims, normY);
+    const hasScrimGuard = Boolean(covering && covering.effectiveAlpha >= 0.25);
+    if (isTextKind && !hasScrimGuard && !hasBackdropGuard && overlay.textShadow !== true) {
+      pushUniqueIssue(issues, seen, {
+        code: "FOOTAGE_TEXT_NO_CONTRAST_GUARD",
+        severity: "warning",
+        shotId: shot.id,
+        overlayId: overlay.id,
+        timeSec: Number(timeSec.toFixed(2)),
+        measuredValue: `scrimAlpha=${(covering?.effectiveAlpha ?? 0).toFixed(2)}, backdropOpacity=${(overlay.backdrop?.opacity ?? 0).toFixed(2)}, textShadow=${String(overlay.textShadow)}`,
+        threshold: "covering edgeScrim (alpha >= 0.25), backdrop (opacity >= 0.35), or textShadow: true",
+        message: `Text overlay "${overlay.id}" sits on footage shot "${shot.id}" with no contrast guard.`,
+        suggestedFix: `Add a covering edgeScrim (opacity >= 0.55) on shot "${shot.id}", add backdrop (opacity >= 0.35), or enable textShadow: true on "${overlay.id}".`,
+      });
+    }
     if (overlay.kind === "cta_pill") {
       bgRgb = [...overlay.accentRgb];
     } else if (overlay.kind === "donut_chart" && overlay.donut) {
@@ -552,14 +580,13 @@ function checkPlacementContrast(
       bgRgb = overlay.callout ? [...overlay.callout.cardFillRgb] : [255, 255, 255];
     } else if (overlay.kind === "callout_pointer" && overlay.calloutPointer) {
       bgRgb = [...overlay.calloutPointer.cardFillRgb];
-    } else if (overlay.backdrop && overlay.backdrop.opacity >= 0.35) {
+    } else if (hasBackdropGuard && overlay.backdrop) {
       bgRgb = [...overlay.backdrop.colorRgb];
     } else {
-      const covering = findCoveringEdgeScrim(timeline.edgeScrims, normY);
-      bgRgb = covering && covering.effectiveAlpha >= 0.25 ? covering.colorRgb : null;
+      bgRgb = hasScrimGuard && covering ? covering.colorRgb : null;
     }
   } else {
-    bgRgb = effectiveBackgroundForOverlay(overlay, shot.background, shot.backgroundOrbs, timeline.edgeScrims, normX, normY, aspectRatio, localTimeSec);
+    bgRgb = effectiveBackgroundForOverlay(overlay, shot.background, shot.backgroundOrbs, shot.edgeScrims, normX, normY, aspectRatio, localTimeSec);
   }
   if (!bgRgb) {
     if (shot.kind !== "footage" && shot.background.type === "image") {
@@ -798,6 +825,129 @@ function checkSceneChoreographyAndPacing(
  * Runs fast 3D projection + exact Step 3 layout measurement to flag composition, safe-zone,
  * contrast, lighting separation, viewing-angle, copy-length, and choreography issues before full MP4 render.
  */
+async function isFileReadable(filePath: string): Promise<boolean> {
+  try {
+    await access(filePath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function checkOverlayShotWindows(
+  timeline: NormalizedTimeline,
+  issues: CritiqueIssue[],
+  seen: Set<string>,
+): void {
+  const safeFps = Math.max(1, timeline.fps);
+  const shotsById = new Map(timeline.shots.map((s) => [s.id, s]));
+  for (const overlay of timeline.overlays) {
+    if (overlay.shotId === undefined || !overlay.hasExplicitAbsoluteWindow) continue;
+    const shot = shotsById.get(overlay.shotId);
+    if (!shot) continue;
+    const shotStartSec = shot.outputStartFrame / safeFps;
+    const shotEndSec = (shot.outputStartFrame + shot.frameCount) / safeFps;
+    if (
+      overlay.endSec <= shotStartSec + 0.05 ||
+      overlay.startSec >= shotEndSec - 0.05 ||
+      overlay.startSec < shotStartSec - 0.05 ||
+      overlay.endSec > shotEndSec + 0.05
+    ) {
+      pushUniqueIssue(issues, seen, {
+        code: "OVERLAY_OUTSIDE_SHOT_WINDOW",
+        severity: "error",
+        shotId: shot.id,
+        overlayId: overlay.id,
+        timeSec: Number(overlay.startSec.toFixed(2)),
+        measuredValue: `overlay=[${overlay.startSec.toFixed(2)}, ${overlay.endSec.toFixed(2)}]s vs shot=[${shotStartSec.toFixed(2)}, ${shotEndSec.toFixed(2)}]s`,
+        threshold: "overlay within shot window (+/- 0.05s)",
+        message: `Overlay "${overlay.id}" has explicit absolute timestamps outside anchored shot "${shot.id}".`,
+        suggestedFix: `Use localStartSec/localEndSec relative to "${shot.id}" or adjust startSec/endSec to fit inside [${shotStartSec.toFixed(2)}, ${shotEndSec.toFixed(2)}]s.`,
+      });
+    }
+  }
+}
+
+async function checkAudioDuration(
+  timeline: NormalizedTimeline,
+  issues: CritiqueIssue[],
+  seen: Set<string>,
+): Promise<void> {
+  const vo = timeline.audio?.voiceover;
+  if (!vo || !(await isFileReadable(vo.path))) return;
+  const voInfo = await inspectAudioStream(vo.path);
+  const voEndSec = vo.startSec + voInfo.durationSec;
+  if (voEndSec > timeline.outputDurationSec + 0.5) {
+    pushUniqueIssue(issues, seen, {
+      code: "AUDIO_EXCEEDS_VIDEO_DURATION",
+      severity: "warning",
+      measuredValue: `voiceoverEnd=${voEndSec.toFixed(2)}s (start=${vo.startSec.toFixed(2)}s + dur=${voInfo.durationSec.toFixed(2)}s) vs video=${timeline.outputDurationSec.toFixed(2)}s`,
+      threshold: `<= ${(timeline.outputDurationSec + 0.5).toFixed(2)}s (video + 0.5s)`,
+      message: `Voiceover "${vo.path}" extends ${(voEndSec - timeline.outputDurationSec).toFixed(2)}s past the end of the video.`,
+      suggestedFix: `Trim the voiceover audio, move voiceover.startSec earlier, or extend shot durations to at least ${voEndSec.toFixed(2)}s.`,
+    });
+  }
+}
+
+async function checkOpaqueLogoPlacement(
+  placement: MeasuredOverlayPlacement,
+  shot: ResolvedShot,
+  timeline: NormalizedTimeline,
+  timeSec: number,
+  logoMediaCache: Map<string, MediaInfo | null>,
+  issues: CritiqueIssue[],
+  seen: Set<string>,
+): Promise<void> {
+  const { overlay, rect } = placement;
+  if (overlay.kind !== "logo" || !overlay.imagePath) return;
+  let info = logoMediaCache.get(overlay.imagePath);
+  if (info === undefined) {
+    if (!(await isFileReadable(overlay.imagePath))) {
+      logoMediaCache.set(overlay.imagePath, null);
+      return;
+    }
+    info = await inspectMedia(overlay.imagePath);
+    logoMediaCache.set(overlay.imagePath, info);
+  }
+  if (!info || info.likelyOpaqueCard !== true || !info.cornerRgb) return;
+  const [cr, cg, cb] = info.cornerRgb;
+  if (shot.kind === "footage") {
+    pushUniqueIssue(issues, seen, {
+      code: "OPAQUE_LOGO_ON_COLORED_BG",
+      severity: "warning",
+      shotId: shot.id,
+      overlayId: overlay.id,
+      timeSec: Number(timeSec.toFixed(2)),
+      measuredValue: `likelyOpaqueCard=true, cornerRgb=[${cr},${cg},${cb}] on footage`,
+      threshold: "transparent PNG or matching solid background",
+      message: `Logo "${overlay.id}" appears to have an opaque rectangular background placed over footage shot "${shot.id}".`,
+      suggestedFix: `Use a transparent PNG/WebP logo for "${overlay.id}".`,
+    });
+    return;
+  }
+  const normX = (rect.x + rect.width * 0.5) / Math.max(1, timeline.resolution.width);
+  const normY = (rect.y + rect.height * 0.5) / Math.max(1, timeline.resolution.height);
+  const aspectRatio = timeline.resolution.width / Math.max(1, timeline.resolution.height);
+  const localTimeSec = Math.max(0, timeSec - shot.outputStartFrame / Math.max(1, timeline.fps));
+  const sampled = sampleBackgroundLuminanceAndRgb(shot.background, normX, normY, shot.backgroundOrbs, aspectRatio, localTimeSec);
+  if (!sampled) return;
+  const bgRgb = applyEdgeScrimsToBg(sampled.rgb, shot.edgeScrims, normY);
+  const dist = Math.hypot(bgRgb[0] - cr, bgRgb[1] - cg, bgRgb[2] - cb);
+  if (dist > 35) {
+    pushUniqueIssue(issues, seen, {
+      code: "OPAQUE_LOGO_ON_COLORED_BG",
+      severity: "warning",
+      shotId: shot.id,
+      overlayId: overlay.id,
+      timeSec: Number(timeSec.toFixed(2)),
+      measuredValue: `dist=${dist.toFixed(1)}, cornerRgb=[${cr},${cg},${cb}], bgRgb=[${bgRgb[0]},${bgRgb[1]},${bgRgb[2]}]`,
+      threshold: "Euclidean RGB distance <= 35 (or transparent logo)",
+      message: `Opaque logo card "${overlay.id}" contrasts sharply against the background on shot "${shot.id}".`,
+      suggestedFix: `Provide a transparent PNG/WebP logo or match the shot background to cornerRgb [${cr},${cg},${cb}].`,
+    });
+  }
+}
+
 export async function critiqueScene(options: CritiqueSceneOptions): Promise<CritiqueReport> {
   const t0 = performance.now();
   const timeline = normalizeScene(options.scene);
@@ -813,11 +963,14 @@ export async function critiqueScene(options: CritiqueSceneOptions): Promise<Crit
   const obstructedZones = getSafeZoneRects(safeZone, timeline.resolution.width, timeline.resolution.height).obstructedRects;
   const issues: CritiqueIssue[] = [];
   const seen = new Set<string>();
+  const logoMediaCache = new Map<string, MediaInfo | null>();
   const aspectRatio = timeline.resolution.width / Math.max(1, timeline.resolution.height);
   const devicesMeta = await listDevices().catch(() => []);
   const bodyLumByDeviceId = new Map<string, number>(devicesMeta.map((m) => [m.deviceId, m.bodyLuminance]));
   checkStaticOverlayCopy(timeline.overlays, issues, seen);
+  checkOverlayShotWindows(timeline, issues, seen);
   checkSceneChoreographyAndPacing(timeline, issues, seen);
+  await checkAudioDuration(timeline, issues, seen);
   for (const shot of timeline.shots) checkDeviceBackgroundSeparation(shot, aspectRatio, bodyLumByDeviceId, issues, seen);
   for (const checkpoint of checkpoints) {
     const shot = timeline.shots[checkpoint.shotIndex]!;
@@ -826,6 +979,7 @@ export async function critiqueScene(options: CritiqueSceneOptions): Promise<Crit
     for (const placement of placements) {
       checkPlacementOverlapAndSafeZone(placement, shot, checkpoint, timeline, obstructedZones, safeZone, issues, seen);
       checkPlacementContrast(placement, shot, timeline, checkpoint.timeSec, issues, seen);
+      await checkOpaqueLogoPlacement(placement, shot, timeline, checkpoint.timeSec, logoMediaCache, issues, seen);
     }
   }
   const errorCount = issues.filter((item) => item.severity === "error").length;
@@ -839,5 +993,6 @@ export async function critiqueScene(options: CritiqueSceneOptions): Promise<Crit
     errorCount,
     warningCount,
     issues,
+    timelineSummary: buildTimelineSummary(timeline),
   };
 }

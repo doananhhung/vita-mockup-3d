@@ -76,6 +76,7 @@ import {
   type ScreenSegmentConfig,
 } from "./schema.js";
 import {
+  buildShotEdgeScrimWindows,
   createInlineStep3Compositor,
   hasStep3Work,
   runStep3FromStep2File,
@@ -1781,7 +1782,7 @@ export async function renderPreview(options: RenderPreviewOptions): Promise<Rend
     isDeviceShot ? loadHdrAssetsForShots([shot]) : Promise.resolve(new Map<string, LoadedHdrAsset>()),
     options.overlaySession
       ? Promise.resolve(options.overlaySession)
-      : createOverlaySession({ width: timeline.resolution.width, height: timeline.resolution.height, overlays: timeline.overlays, edgeScrims: timeline.edgeScrims, safeZone, layoutSafeZone: timeline.safeZone }),
+      : createOverlaySession({ width: timeline.resolution.width, height: timeline.resolution.height, overlays: timeline.overlays, edgeScrims: timeline.edgeScrims, shotEdgeScrims: buildShotEdgeScrimWindows(timeline), safeZone, layoutSafeZone: timeline.safeZone }),
   ]);
   if (shot.kind === "footage") {
     return renderFootagePreviewPng({ timeline, shot, frameIndex, localFrameIndex, overlaySession, outputPath: options.outputPath, draftMode });
@@ -2144,7 +2145,7 @@ export async function renderContactSheet(
   const [modelAssetsById, hdrMap, overlaySession] = await Promise.all([
     hasDeviceShot ? loadModelAssetsForShots(cellTimeline.deviceId, deviceShots) : Promise.resolve(new Map<string, LoadedModelAssets>()),
     hasDeviceShot ? loadHdrAssetsForShots(deviceShots) : Promise.resolve(new Map<string, LoadedHdrAsset>()),
-    createOverlaySession({ width: cellWidth, height: cellHeight, overlays: cellTimeline.overlays, edgeScrims: cellTimeline.edgeScrims, safeZone, layoutSafeZone: cellTimeline.safeZone }),
+    createOverlaySession({ width: cellWidth, height: cellHeight, overlays: cellTimeline.overlays, edgeScrims: cellTimeline.edgeScrims, shotEdgeScrims: buildShotEdgeScrimWindows(cellTimeline), safeZone, layoutSafeZone: cellTimeline.safeZone }),
   ]);
   const [screenFrames, footageFrames] = await Promise.all([
     decodeSampledScreenFrames(cellTimeline, sampledFrameIndices, cellWidth, modelAssetsById),
