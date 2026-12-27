@@ -166,6 +166,22 @@ export type EdgeScrimConfig = z.infer<typeof edgeScrimSchema>;
 export const shotKindSchema = z.enum(["device", "graphic", "footage"]);
 export type ShotKind = z.infer<typeof shotKindSchema>;
 
+export const footageSourceKindSchema = z.enum(["diffusion", "live_action", "still_motion"]);
+export type FootageSourceKind = z.infer<typeof footageSourceKindSchema>;
+
+export const footageGradeSchema = z.object({
+  contrast: z.number().min(0.5).max(1.8).optional(),
+  saturation: z.number().min(0).max(2.0).optional(),
+  brightness: z.number().min(-0.3).max(0.3).optional(),
+  warmth: z.number().min(-0.3).max(0.3).optional(),
+});
+export interface FootageGradeConfig {
+  contrast?: number;
+  saturation?: number;
+  brightness?: number;
+  warmth?: number;
+}
+
 export const footageSchema = z
   .object({
     path: z.string().min(1),
@@ -177,6 +193,8 @@ export const footageSchema = z
     holdEndFrame: z.boolean().default(true),
     dim: z.number().min(0).max(1).default(0),
     vignette: z.number().min(0).max(1).default(0),
+    sourceKind: footageSourceKindSchema.optional(),
+    grade: footageGradeSchema.optional(),
   })
   .refine((cfg) => cfg.endSec === undefined || cfg.endSec > cfg.startSec, {
     message: "footage.endSec must be strictly greater than startSec",
@@ -191,6 +209,8 @@ export interface FootageConfig {
   holdEndFrame: boolean;
   dim: number;
   vignette: number;
+  sourceKind?: FootageSourceKind;
+  grade?: FootageGradeConfig;
 }
 
 export const overlayKindSchema = z.enum([
@@ -1944,6 +1964,14 @@ function cloneOverlayMotionAsset(cfg: OverlayConfig["motionAsset"]): MotionAsset
 
 function cloneFootageConfig(cfg: ShotConfig["footage"]): FootageConfig | undefined {
   if (!cfg) return undefined;
+  const grade = cfg.grade
+    ? {
+        ...(cfg.grade.contrast !== undefined ? { contrast: cfg.grade.contrast } : {}),
+        ...(cfg.grade.saturation !== undefined ? { saturation: cfg.grade.saturation } : {}),
+        ...(cfg.grade.brightness !== undefined ? { brightness: cfg.grade.brightness } : {}),
+        ...(cfg.grade.warmth !== undefined ? { warmth: cfg.grade.warmth } : {}),
+      }
+    : undefined;
   return {
     path: cfg.path,
     startSec: cfg.startSec,
@@ -1954,6 +1982,8 @@ function cloneFootageConfig(cfg: ShotConfig["footage"]): FootageConfig | undefin
     holdEndFrame: cfg.holdEndFrame,
     dim: cfg.dim,
     vignette: cfg.vignette,
+    sourceKind: cfg.sourceKind ?? "diffusion",
+    ...(grade && Object.keys(grade).length > 0 ? { grade } : {}),
   };
 }
 

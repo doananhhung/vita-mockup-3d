@@ -1,7 +1,7 @@
 import { access } from "node:fs/promises";
 import { inspectAudioStream } from "./audio.js";
 import { resolveRuntimeConfig, type RuntimeConfig } from "./config.js";
-import { inspectMedia, type MediaInfo } from "./media.js";
+import { inspectMedia, inspectFootageMotion, type MediaInfo } from "./media.js";
 import {
   createOverlayMeasurer,
   getSafeZoneRects,
@@ -45,6 +45,9 @@ export type CritiqueIssueCode =
   | "REPETITIVE_OVERLAY_ANIMATION"
   | "OVERLAY_OUTSIDE_SHOT_WINDOW"
   | "FOOTAGE_TEXT_NO_CONTRAST_GUARD"
+  | "FOOTAGE_PILLARBOX_OR_BLUR_PAD"
+  | "FOOTAGE_LOW_RESOLUTION"
+  | "FOOTAGE_SUSPECTED_STATIC_PAN"
   | "AUDIO_EXCEEDS_VIDEO_DURATION"
   | "OPAQUE_LOGO_ON_COLORED_BG";
 
@@ -948,6 +951,61 @@ async function checkOpaqueLogoPlacement(
   }
 }
 
+async function checkFootageForensics(
+  timeline: NormalizedTimeline,
+  issues: CritiqueIssue[],
+  seen: Set<string>,
+): Promise<void> {
+  const minTargetDim = Math.min(timeline.resolution.width, timeline.resolution.height);
+  for (const shot of timeline.shots) {
+    if (shot.kind !== "footage" || !shot.footage) continue;
+    const footagePath = shot.footage.path;
+    if (!(await isFileReadable(footagePath))) continue;
+    let forensics;
+    try {
+      forensics = await inspectFootageMotion(footagePath, timeline.resolution);
+    } catch {
+      continue;
+    }
+    if (forensics.hasBlurredPillarbox || (shot.footage.fit === "contain" && forensics.cropLossRatio > 0.25)) {
+      pushUniqueIssue(issues, seen, {
+        code: "FOOTAGE_PILLARBOX_OR_BLUR_PAD",
+        severity: "warning",
+        shotId: shot.id,
+        measuredValue: `blurredPillarbox=${String(forensics.hasBlurredPillarbox)}, fit=${shot.footage.fit}, cropLoss=${(forensics.cropLossRatio * 100).toFixed(1)}%, seam=${forensics.seamStrength.toFixed(2)}`,
+        threshold: "no solid/blurred pillarbox and no contain cropLoss > 25%",
+        message: `Footage shot "${shot.id}" uses pillarbox/blurred backdrop padding or excessive contain letterboxing.`,
+        suggestedFix:
+          "Do NOT place a landscape still on a blurred vertical backdrop. Recompose the reference photo to native 9:16 with generate_image (role: 'subject to preserve'), inspect via view, then animate with generate_video (firstFrame).",
+      });
+    }
+    if (minTargetDim >= 720 && (forensics.shortEdgePx < 720 || (shot.footage.fit === "cover" && forensics.cropLossRatio > 0.48))) {
+      pushUniqueIssue(issues, seen, {
+        code: "FOOTAGE_LOW_RESOLUTION",
+        severity: "warning",
+        shotId: shot.id,
+        measuredValue: `src=${forensics.width}x${forensics.height} (shortEdge=${forensics.shortEdgePx}px), cropLoss=${(forensics.cropLossRatio * 100).toFixed(1)}%`,
+        threshold: "shortEdge >= 720px and cover cropLoss <= 48% on >=720p canvas",
+        message: `Footage shot "${shot.id}" is low resolution or loses over 48% of its frame under cover crop.`,
+        suggestedFix:
+          "Regenerate this clip at >= 720p in native target aspect ratio via generate_video (recompose landscape stills to 9:16 via generate_image first).",
+      });
+    }
+    if (shot.footage.sourceKind !== "still_motion" && forensics.suspectedStaticPan) {
+      pushUniqueIssue(issues, seen, {
+        code: "FOOTAGE_SUSPECTED_STATIC_PAN",
+        severity: "warning",
+        shotId: shot.id,
+        measuredValue: `nonAffine=${forensics.nonAffineMotionScore.toFixed(2)}, residualRatio=${forensics.alignedResidualRatio.toFixed(2)}`,
+        threshold: "real parallax/object motion (nonAffine >= 3.5 and residualRatio >= 0.25)",
+        message: `Footage shot "${shot.id}" appears to be a 2D pan/zoompan synthesized from a static image.`,
+        suggestedFix:
+          "Footage looks like a 2D pan/zoompan on a static image. Replace with a real AI Diffusion video via generate_video using firstFrame / subject to preserve (e.g., Seedance 2.0, Veo 3.1 Fast, Wan 3.0 Prime, FLUX 3.1 Video). Set footage.sourceKind='still_motion' ONLY if static photo motion was explicitly requested.",
+      });
+    }
+  }
+}
+
 export async function critiqueScene(options: CritiqueSceneOptions): Promise<CritiqueReport> {
   const t0 = performance.now();
   const timeline = normalizeScene(options.scene);
@@ -971,6 +1029,7 @@ export async function critiqueScene(options: CritiqueSceneOptions): Promise<Crit
   checkOverlayShotWindows(timeline, issues, seen);
   checkSceneChoreographyAndPacing(timeline, issues, seen);
   await checkAudioDuration(timeline, issues, seen);
+  await checkFootageForensics(timeline, issues, seen);
   for (const shot of timeline.shots) checkDeviceBackgroundSeparation(shot, aspectRatio, bodyLumByDeviceId, issues, seen);
   for (const checkpoint of checkpoints) {
     const shot = timeline.shots[checkpoint.shotIndex]!;

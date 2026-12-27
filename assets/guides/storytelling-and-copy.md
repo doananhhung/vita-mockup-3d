@@ -20,9 +20,11 @@ npx vita-mockup-3d analyze-app ./recording.mp4 --deep --heatmap ./ui-heatmap.png
 
 ## 2. Cấu Trúc 5 Nhịp Thuần Nguyên Thủy & Kịch Bản Lai
 
-Khi người dùng đưa `[clip UI + ảnh sản phẩm thật + logo]`, áp dụng giao thức định tuyến không cần nhắc (Zero-Hint Intent Routing): 1 voiceover liền mạch (`analyze-voice` / `align-voice --audio`), 1 clip Diffusion hook hoặc kết, 1 BGM và phần lõi 3D bám sát hotspot UI.
+Khi người dùng đưa `[clip UI + ảnh sản phẩm thật + logo]`, áp dụng giao thức Cinema-First của `v5.0.0` (không đặt trần credit): 2 đến 4+ clip `generate_video` thật (dựng lại ảnh ngang/thấp sang `9:16` bằng `generate_image` trước), 1 voiceover liền mạch (`analyze-voice` / `align-voice --text --audio`), 1 BGM và phần lõi 3D bám sát hotspot UI.
 
-Với ảnh tham chiếu thật, luôn giữ nguyên tính xác thực thương hiệu (ví dụ xe Green SM là xe VinFast nên giữ nguyên logo VinFast và chi tiết vô lăng thật). Các chi tiết thẩm mỹ tùy chọn như biển số nước ngoài hay watermark góc được giữ nguyên trong video kèm gợi ý tùy chọn sau giao hàng (**post-delivery optional suggestion**).
+Sáng tạo tự do qua 6 hướng kể chuyện (*Sensory Arrival*, *Friction-to-Relief*, *POV Passenger Ride*, *Metric Proof Escalation*, *Visual Metaphor Match-Cut*, *Editorial Brand Film*) và cờ `--narrative-arc` (`hook_demo_proof`, `pov_journey`, `problem_relief`, `editorial_montage`, `feature_escalation`, `auto`) thay vì lặp 1 công thức.
+
+Với ảnh tham chiếu thật, luôn giữ nguyên tính xác thực thương hiệu (ví dụ xe Green SM là xe VinFast nên giữ nguyên logo VinFast và vô lăng thật) bằng `firstFrame` + `role: "subject to preserve"` khi sinh Diffusion và kiểm tra lại khung hình; không bỏ qua Diffusion. Các chi tiết thẩm mỹ tùy chọn như biển số nước ngoài hay watermark góc được giữ nguyên trong video kèm gợi ý tùy chọn sau giao hàng (**post-delivery optional suggestion**).
 
 | Nhịp | Vai trò kể chuyện | Loại cảnh & Góc máy gợi ý | Ghi chú chữ & thời gian |
 | :--- | :--- | :--- | :--- |

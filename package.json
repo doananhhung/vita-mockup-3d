@@ -1,7 +1,7 @@
 {
   "name": "vita-mockup-3d",
-  "version": "4.0.0",
-  "description": "CPU-only 3-step 3D device mockup commercial renderer (WASM SIMD + Canvas typography + 3-track FFmpeg audio + aesthetic critique) for Vita Dream Sandbox",
+  "version": "5.0.0-rc.1",
+  "description": "Cinema-first hybrid AI Video Diffusion + CPU-only 3-step 3D device mockup commercial renderer (WASM SIMD + Canvas typography + 48 kHz stereo FFmpeg audio + footage forensics) for Vita Dream Sandbox",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

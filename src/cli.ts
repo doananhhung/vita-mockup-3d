@@ -7,7 +7,9 @@ import {
   analyzeAppRecording,
   analyzeReferenceVideo,
   analyzeVoiceAudio,
+  auditRenderedVideo,
   buildTimelineSummary,
+  cleanOpaqueLogo,
   compareVideos,
   composeFromApp,
   composeSceneBlueprint,
@@ -42,6 +44,7 @@ import {
   type AspectRatioId,
   type CameraPackId,
   type FxPackId,
+  type NarrativeArcId,
   type PacingBlueprintId,
   type SafeZonePresetId,
   type SchemaSectionId,
@@ -548,6 +551,20 @@ async function handleGrammars(): Promise<void> {
   console.log(JSON.stringify(listStoryGrammars(), null, 2));
 }
 
+function parseMultiFlag(args: string[], flag: string): string[] {
+  const values: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] !== flag) continue;
+    const value = args[i + 1];
+    if (value === undefined || value.trim() === "" || value.startsWith("--")) {
+      throw new Error(`Missing value for flag ${flag}`);
+    }
+    values.push(value);
+    i += 1;
+  }
+  return values;
+}
+
 const COMPOSE_FROM_APP_VALUE_FLAGS: ReadonlySet<string> = new Set([
   "--style",
   "--camera-pack",
@@ -558,6 +575,10 @@ const COMPOSE_FROM_APP_VALUE_FLAGS: ReadonlySet<string> = new Set([
   "--cta",
   "--logo",
   "--diffusion-hook",
+  "--footage-hook",
+  "--footage-cutaway",
+  "--footage-closing",
+  "--narrative-arc",
   "--voiceover",
   "--bgm",
   "--safe-zone",
@@ -570,18 +591,21 @@ async function handleComposeFromApp(rest: string[]): Promise<void> {
   const videoPath = findPositionalArg(rest, COMPOSE_FROM_APP_VALUE_FLAGS);
   if (!videoPath) {
     throw new Error(
-      "Usage: vita-mockup-3d compose-from-app <clip.mp4> [--style kinetic_mobility|minimal_swiss|dark_neon_pulse|tactile_loupe|editorial_warm] [--camera-pack dynamic_whip|precision_dolly|isometric_editorial|cinema_macro] [--text-pack highlight_editorial|split_bold|pointer_annotated|minimal_kinetic] [--fx-pack diagonal_loupe|curtain_beacon|light_trace|whip_clean] [--aspect 9:16|4:5|1:1|16:9] [--brand <name>] [--cta <label>] [--logo <png>] [--diffusion-hook <mp4>] [--voiceover <audio>] [--bgm <audio>] [--safe-zone none|tiktok|reels|shorts] [--fps 30] [--interval 0.25] [--out scene.json]",
+      "Usage: vita-mockup-3d compose-from-app <clip.mp4> [--style kinetic_mobility|minimal_swiss|dark_neon_pulse|tactile_loupe|editorial_warm] [--camera-pack dynamic_whip|precision_dolly|isometric_editorial|cinema_macro] [--text-pack highlight_editorial|split_bold|pointer_annotated|minimal_kinetic] [--fx-pack diagonal_loupe|curtain_beacon|light_trace|whip_clean] [--narrative-arc auto|hook_demo_proof|pov_journey|problem_relief|editorial_montage|feature_escalation] [--aspect 9:16|4:5|1:1|16:9] [--brand <name>] [--cta <label>] [--logo <png>] [--footage-hook <mp4>] [--footage-cutaway <mp4>]... [--footage-closing <mp4>] [--voiceover <audio>] [--bgm <audio>] [--safe-zone none|tiktok|reels|shorts] [--fps 30] [--interval 0.25] [--out scene.json]",
     );
   }
   const style = parseFlag(rest, "--style") as StoryStyleId | undefined;
   const cameraPack = parseFlag(rest, "--camera-pack") as CameraPackId | undefined;
   const textPack = parseFlag(rest, "--text-pack") as TextPackId | undefined;
   const fxPack = parseFlag(rest, "--fx-pack") as FxPackId | undefined;
+  const narrativeArc = parseFlag(rest, "--narrative-arc") as NarrativeArcId | undefined;
   const aspectRatio = parseFlag(rest, "--aspect") as AspectRatioId | undefined;
   const brand = parseFlag(rest, "--brand");
   const cta = parseFlag(rest, "--cta");
   const logoPath = parseFlag(rest, "--logo");
-  const diffusionHookPath = parseFlag(rest, "--diffusion-hook");
+  const diffusionHookPath = parseFlag(rest, "--footage-hook") ?? parseFlag(rest, "--diffusion-hook");
+  const diffusionCutawayPaths = parseMultiFlag(rest, "--footage-cutaway");
+  const diffusionClosingPath = parseFlag(rest, "--footage-closing");
   const voiceoverPath = parseFlag(rest, "--voiceover");
   const bgmPath = parseFlag(rest, "--bgm");
   const safeZone = parseSafeZoneFlag(rest);
@@ -604,16 +628,26 @@ async function handleComposeFromApp(rest: string[]): Promise<void> {
     cameraPack: resolvedCameraPack,
     textPack: resolvedTextPack,
     fxPack: resolvedFxPack,
+    ...(narrativeArc ? { narrativeArc } : {}),
     ...(aspectRatio ? { aspectRatio } : {}),
     ...(brand ? { brand } : {}),
     ...(cta ? { cta } : {}),
     ...(logoPath ? { logoPath } : {}),
     ...(diffusionHookPath ? { diffusionHookPath } : {}),
+    ...(diffusionCutawayPaths.length > 0 ? { diffusionCutawayPaths } : {}),
+    ...(diffusionClosingPath ? { diffusionClosingPath } : {}),
     ...(voiceoverPath ? { voiceoverPath } : {}),
     ...(bgmPath ? { bgmPath } : {}),
     ...(safeZone ? { safeZone } : {}),
     ...(fps !== undefined ? { fps } : {}),
   });
+
+  const footageCount =
+    (diffusionHookPath ? 1 : 0) + diffusionCutawayPaths.length + (diffusionClosingPath ? 1 : 0);
+  const cinemaHint =
+    footageCount === 0
+      ? "No Diffusion footage clips attached. For agency-grade hybrid commercials, generate 2-4+ real AI video clips via generate_video (recompose landscape/low-res photos to 9:16 via generate_image first) and pass --footage-hook, --footage-cutaway, and --footage-closing."
+      : undefined;
 
   if (outFile) {
     await mkdir(path.dirname(path.resolve(outFile)), { recursive: true });
@@ -627,12 +661,15 @@ async function handleComposeFromApp(rest: string[]): Promise<void> {
           cameraPack: resolvedCameraPack,
           textPack: resolvedTextPack,
           fxPack: resolvedFxPack,
+          narrativeArc: narrativeArc ?? "auto",
+          footageClips: footageCount,
           aspectRatio: aspectRatio ?? "9:16",
           cleanStartSec: uiMap.cleanStartSec,
           cleanEndSec: uiMap.cleanEndSec,
           statusBarPatches: uiMap.detectedStatusBarArtifacts.length,
           shots: scene.shots.length,
           overlays: scene.overlays?.length ?? 0,
+          ...(cinemaHint ? { cinemaHint } : {}),
         },
         null,
         2,
@@ -641,6 +678,45 @@ async function handleComposeFromApp(rest: string[]): Promise<void> {
     return;
   }
   console.log(JSON.stringify(scene, null, 2));
+}
+
+const CLEAN_LOGO_VALUE_FLAGS: ReadonlySet<string> = new Set(["--out", "--tolerance", "--min-width"]);
+
+async function handleCleanLogo(rest: string[]): Promise<void> {
+  const inputPath = findPositionalArg(rest, CLEAN_LOGO_VALUE_FLAGS);
+  const outputPath = parseFlag(rest, "--out");
+  if (!inputPath || !outputPath) {
+    throw new Error("Usage: vita-mockup-3d clean-logo <in.png> --out <out.png> [--tolerance 32] [--min-width 512]");
+  }
+  const tolerance = parseFiniteNumberFlag(rest, "--tolerance");
+  const upscaleMinWidth = parseFiniteNumberFlag(rest, "--min-width");
+  const result = await cleanOpaqueLogo(inputPath, outputPath, {
+    ...(tolerance !== undefined ? { tolerance } : {}),
+    ...(upscaleMinWidth !== undefined ? { upscaleMinWidth } : {}),
+  });
+  console.log(JSON.stringify({ ok: true, ...result }, null, 2));
+}
+
+const AUDIT_RENDER_VALUE_FLAGS: ReadonlySet<string> = new Set(["--scene", "--out-grid", "--interval"]);
+
+async function handleAuditRender(rest: string[]): Promise<void> {
+  const videoPath = findPositionalArg(rest, AUDIT_RENDER_VALUE_FLAGS);
+  if (!videoPath) {
+    throw new Error("Usage: vita-mockup-3d audit-render <video.mp4> [--scene <scene.json>] [--out-grid <grid.png>] [--interval 1.0]");
+  }
+  const scenePath = parseFlag(rest, "--scene");
+  const outGridPath = parseFlag(rest, "--out-grid");
+  const sampleIntervalSec = parseFiniteNumberFlag(rest, "--interval");
+  const report = await auditRenderedVideo({
+    videoPath,
+    ...(scenePath ? { scenePath } : {}),
+    ...(outGridPath ? { outGridPath } : {}),
+    ...(sampleIntervalSec !== undefined ? { sampleIntervalSec } : {}),
+  });
+  console.log(JSON.stringify(report, null, 2));
+  if (!report.ok) {
+    process.exitCode = 1;
+  }
 }
 
 async function handleCompose(rest: string[]): Promise<void> {
@@ -733,13 +809,17 @@ async function main(): Promise<void> {
       return handleGrammars();
     case "compose-from-app":
       return handleComposeFromApp(rest);
+    case "clean-logo":
+      return handleCleanLogo(rest);
+    case "audit-render":
+      return handleAuditRender(rest);
     case "compose":
       return handleCompose(rest);
     case "bench":
       return handleBench(rest);
     default:
       console.error(
-        "Commands: preflight | schema [scene|shot|overlay|audio] | devices | grammars | guide [topic] [--json] | analyze-app <clip.mp4> [--deep [--heatmap <png>]] [--out <png>] | compose-from-app <clip.mp4> [--style ...] [--camera-pack ...] [--text-pack ...] [--fx-pack ...] [--aspect ...] [--brand ...] [--cta ...] [--out <f>] | analyze-ref <ref.mp4> [--out <png>] | compose [--theme ...] [--blueprint ...] [--aspect ...] [--out <f>] | inspect <file> | compare <a.mp4> <b.mp4> --out <png> [--times ...] [--diff-mask] | probe (--scene <f> [--time N | --shot id] [--uv-grid] | --image <png> --uv-grid) --out <png> | analyze-voice <audio> [--noise-db -32] [--min-silence 0.25] [--pad 0.04] | align-voice [<transcript.json>] [--transcript <f>] [--audio <file>] [--text <text-or-file>] --scene <f> [--out <f>] | diff-scene <v1.json> <v2.json> | validate <scene.json> [--critique] | critique <scene.json> | preview --scene <f> --out <png> | contact-sheet --scene <f> --out <png> | render --scene <f> --out <mp4> [--draft] [--skip-critique] | bench [--v2]",
+        "Commands: preflight | schema [scene|shot|overlay|audio] | devices | grammars | guide [topic] [--json] | analyze-app <clip.mp4> [--deep [--heatmap <png>]] [--out <png>] | compose-from-app <clip.mp4> [--style ...] [--camera-pack ...] [--text-pack ...] [--fx-pack ...] [--narrative-arc ...] [--footage-hook <mp4>] [--footage-cutaway <mp4>]... [--footage-closing <mp4>] [--aspect ...] [--brand ...] [--cta ...] [--out <f>] | clean-logo <in.png> --out <out.png> [--tolerance 32] [--min-width 512] | audit-render <video.mp4> [--scene <f>] [--out-grid <png>] [--interval 1.0] | analyze-ref <ref.mp4> [--out <png>] | compose [--theme ...] [--blueprint ...] [--aspect ...] [--out <f>] | inspect <file> | compare <a.mp4> <b.mp4> --out <png> [--times ...] [--diff-mask] | probe (--scene <f> [--time N | --shot id] [--uv-grid] | --image <png> --uv-grid) --out <png> | analyze-voice <audio> [--noise-db -32] [--min-silence 0.25] [--pad 0.04] | align-voice [<transcript.json>] [--transcript <f>] [--audio <file>] [--text <text-or-file>] --scene <f> [--out <f>] | diff-scene <v1.json> <v2.json> | validate <scene.json> [--critique] | critique <scene.json> | preview --scene <f> --out <png> | contact-sheet --scene <f> --out <png> | render --scene <f> --out <mp4> [--draft] [--skip-critique] | bench [--v2]",
       );
       process.exitCode = 1;
   }

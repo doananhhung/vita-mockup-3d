@@ -1,7 +1,9 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { access } from "node:fs/promises";
+import { access, mkdir } from "node:fs/promises";
+import path from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
+import type { FootageGradeConfig } from "./schema.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -30,6 +32,12 @@ const ffprobeOutputSchema = z.object({
     .optional(),
 });
 
+export type CinemaMediaRecommendation =
+  | "opaque_logo_run_clean_logo"
+  | "transparent_overlay_ready"
+  | "landscape_or_lowres_photo_recompose_9x16_with_generate_image_then_generate_video"
+  | "portrait_photo_animate_with_generate_video";
+
 export interface MediaInfo {
   path: string;
   width: number;
@@ -49,6 +57,7 @@ export interface MediaInfo {
   cornerRgb?: [number, number, number];
   likelyOpaqueCard?: boolean;
   recommendedLogoAction?: "ready" | "strip_solid_bg_or_match_bg";
+  cinemaRecommendation?: CinemaMediaRecommendation;
 }
 
 interface ImageHygieneInfo {
@@ -59,6 +68,7 @@ interface ImageHygieneInfo {
   cornerRgb: [number, number, number];
   likelyOpaqueCard: boolean;
   recommendedLogoAction: "ready" | "strip_solid_bg_or_match_bg";
+  cinemaRecommendation: CinemaMediaRecommendation;
 }
 
 const STILL_IMAGE_CODECS = new Set(["png", "webp", "mjpeg", "jpeg", "gif", "bmp"]);
@@ -220,6 +230,16 @@ async function inspectStillImageHygiene(
   const recommendedLogoAction: "ready" | "strip_solid_bg_or_match_bg" = likelyOpaqueCard
     ? "strip_solid_bg_or_match_bg"
     : "ready";
+  let cinemaRecommendation: CinemaMediaRecommendation;
+  if (likelyOpaqueCard && Math.max(width, height) <= 1024) {
+    cinemaRecommendation = "opaque_logo_run_clean_logo";
+  } else if (hasTransparentPixels) {
+    cinemaRecommendation = "transparent_overlay_ready";
+  } else if (width > height * 1.15 || Math.min(width, height) < 720) {
+    cinemaRecommendation = "landscape_or_lowres_photo_recompose_9x16_with_generate_image_then_generate_video";
+  } else {
+    cinemaRecommendation = "portrait_photo_animate_with_generate_video";
+  }
 
   return {
     isImage: true,
@@ -229,6 +249,7 @@ async function inspectStillImageHygiene(
     cornerRgb,
     likelyOpaqueCard,
     recommendedLogoAction,
+    cinemaRecommendation,
   };
 }
 
@@ -328,6 +349,7 @@ export interface FootageDecodeOptions {
   holdEndFrame?: boolean;
   dim?: number;
   vignette?: number;
+  grade?: FootageGradeConfig;
 }
 
 /**
@@ -422,9 +444,26 @@ export function buildFootageDecodeArgs(options: FootageDecodeOptions): string[] 
     filters.push("setpts=PTS-STARTPTS");
   }
   filters.push(`fps=${options.targetFps}`);
+  const grade = options.grade;
+  const gradeFilters: string[] = [];
+  if (grade) {
+    const contrast = grade.contrast ?? 1.0;
+    const saturation = grade.saturation ?? 1.0;
+    const brightness = grade.brightness ?? 0.0;
+    if (Math.abs(contrast - 1.0) > 1e-4 || Math.abs(saturation - 1.0) > 1e-4 || Math.abs(brightness) > 1e-4) {
+      gradeFilters.push(
+        `eq=contrast=${contrast.toFixed(4)}:saturation=${saturation.toFixed(4)}:brightness=${brightness.toFixed(4)}`,
+      );
+    }
+    const warmth = grade.warmth ?? 0.0;
+    if (Math.abs(warmth) > 1e-4) {
+      gradeFilters.push(`colorbalance=rs=${warmth.toFixed(4)}:bs=${(-warmth).toFixed(4)}`);
+    }
+  }
   if (fit === "contain") {
     filters.push(
       `scale=${options.targetWidth}:${options.targetHeight}:force_original_aspect_ratio=decrease:flags=lanczos`,
+      ...gradeFilters,
       "format=rgb24",
       `pad=${options.targetWidth}:${options.targetHeight}:(ow-iw)/2:(oh-ih)/2:color=black`,
     );
@@ -432,6 +471,7 @@ export function buildFootageDecodeArgs(options: FootageDecodeOptions): string[] 
     filters.push(
       `scale=${options.targetWidth}:${options.targetHeight}:force_original_aspect_ratio=increase:flags=lanczos`,
       `crop=${options.targetWidth}:${options.targetHeight}`,
+      ...gradeFilters,
       "format=rgb24",
     );
   }
@@ -1051,4 +1091,639 @@ export async function remuxStep2Video(options: {
   }
   args.push(options.outputPath);
   await execFileAsync("ffmpeg", args, { maxBuffer: 4 * 1024 * 1024 });
+}
+
+export interface FootageForensicsInfo {
+  path: string;
+  width: number;
+  height: number;
+  durationSec: number;
+  shortEdgePx: number;
+  cropLossRatio: number;
+  hasBlurredPillarbox: boolean;
+  borderSharpnessRatio: number;
+  seamStrength: number;
+  nonAffineMotionScore: number;
+  alignedResidualRatio: number;
+  suspectedStaticPan: boolean;
+}
+
+export interface CleanLogoResult {
+  inputPath: string;
+  outputPath: string;
+  width: number;
+  height: number;
+  strippedPixels: number;
+  cornerRgb: [number, number, number];
+}
+
+function sampleGrayBilinear(
+  buf: Uint8Array,
+  w: number,
+  h: number,
+  x: number,
+  y: number,
+): number {
+  const cx = Math.max(0, Math.min(w - 1.001, x));
+  const cy = Math.max(0, Math.min(h - 1.001, y));
+  const x0 = Math.floor(cx);
+  const y0 = Math.floor(cy);
+  const fx = cx - x0;
+  const fy = cy - y0;
+  const row0 = y0 * w;
+  const row1 = (y0 + 1) * w;
+  const p00 = buf[row0 + x0] ?? 0;
+  const p10 = buf[row0 + x0 + 1] ?? 0;
+  const p01 = buf[row1 + x0] ?? 0;
+  const p11 = buf[row1 + x0 + 1] ?? 0;
+  const top = p00 + (p10 - p00) * fx;
+  const bot = p01 + (p11 - p01) * fx;
+  return top + (bot - top) * fy;
+}
+
+function computeInteriorMad(
+  prev: Uint8Array,
+  curr: Uint8Array,
+  w: number,
+  h: number,
+  dx: number,
+  dy: number,
+  scale: number,
+  step: number,
+): number {
+  const cx = (w - 1) * 0.5;
+  const cy = (h - 1) * 0.5;
+  const xMin = Math.floor(w * 0.16);
+  const xMax = Math.ceil(w * 0.84);
+  const yMin = Math.floor(h * 0.16);
+  const yMax = Math.ceil(h * 0.84);
+  let sum = 0;
+  let count = 0;
+  for (let y = yMin; y < yMax; y += step) {
+    const sy = cy + (y - cy) / scale - dy;
+    if (sy < 0 || sy >= h - 1) continue;
+    const rowOff = y * w;
+    for (let x = xMin; x < xMax; x += step) {
+      const sx = cx + (x - cx) / scale - dx;
+      if (sx < 0 || sx >= w - 1) continue;
+      const pv = sampleGrayBilinear(prev, w, h, sx, sy);
+      const cv = curr[rowOff + x] ?? 0;
+      sum += Math.abs(cv - pv);
+      count += 1;
+    }
+  }
+  return count > 0 ? sum / count : 255;
+}
+
+function computeMeanGrayStd(frames: readonly Uint8Array[], w: number, h: number): number {
+  if (frames.length === 0) return 0;
+  let totalStd = 0;
+  for (const frame of frames) {
+    let sumGrad = 0;
+    let sumGradSq = 0;
+    let n = 0;
+    for (let y = Math.floor(h * 0.12); y < Math.ceil(h * 0.88) - 1; y += 2) {
+      const row = y * w;
+      for (let x = Math.floor(w * 0.12); x < Math.ceil(w * 0.88) - 1; x += 2) {
+        const g = Math.abs((frame[row + x + 1] ?? 0) - (frame[row + x] ?? 0)) +
+          Math.abs((frame[row + w + x] ?? 0) - (frame[row + x] ?? 0));
+        sumGrad += g;
+        sumGradSq += g * g;
+        n += 1;
+      }
+    }
+    if (n > 0) {
+      const mean = sumGrad / n;
+      const variance = Math.max(0, sumGradSq / n - mean * mean);
+      totalStd += Math.sqrt(variance);
+    }
+  }
+  return totalStd / frames.length;
+}
+
+function bandMean(arr: readonly number[], from: number, to: number): number {
+  const s = Math.max(0, Math.floor(from));
+  const e = Math.min(arr.length, Math.ceil(to));
+  if (e <= s) return 0;
+  let sum = 0;
+  for (let i = s; i < e; i++) sum += arr[i] ?? 0;
+  return sum / (e - s);
+}
+
+function computeBandVariance(frames: readonly Uint8Array[], w: number, h: number, orientation: "h" | "v", from: number, to: number): number {
+  const s = Math.max(0, Math.floor(from));
+  const e = Math.min(orientation === "h" ? h : w, Math.ceil(to));
+  if (e <= s || frames.length === 0) return 0;
+  let sum = 0;
+  let sumSq = 0;
+  let n = 0;
+  for (const frame of frames) {
+    if (orientation === "h") {
+      for (let y = s; y < e; y++) {
+        const row = y * w;
+        for (let x = 0; x < w; x += 2) {
+          const v = frame[row + x] ?? 0;
+          sum += v;
+          sumSq += v * v;
+          n += 1;
+        }
+      }
+    } else {
+      for (let y = 0; y < h; y += 2) {
+        const row = y * w;
+        for (let x = s; x < e; x++) {
+          const v = frame[row + x] ?? 0;
+          sum += v;
+          sumSq += v * v;
+          n += 1;
+        }
+      }
+    }
+  }
+  if (n === 0) return 0;
+  const mean = sum / n;
+  return Math.max(0, sumSq / n - mean * mean);
+}
+
+async function decodeSampleGrayFrames(
+  filePath: string,
+  durationSec: number,
+  sampleW: number,
+  sampleH: number,
+  maxFrames: number,
+): Promise<Uint8Array[]> {
+  const safeDur = Math.max(0.2, durationSec);
+  const startSec = safeDur >= 0.8 ? safeDur * 0.1 : 0;
+  const spanSec = safeDur >= 0.8 ? safeDur * 0.8 : safeDur;
+  const fpsVal = Math.max(0.2, maxFrames / Math.max(0.15, spanSec));
+  const args = [
+    "-v",
+    "error",
+    ...(startSec > 0 ? ["-ss", startSec.toFixed(4)] : []),
+    "-t",
+    spanSec.toFixed(4),
+    "-i",
+    filePath,
+    "-vf",
+    `fps=${fpsVal.toFixed(4)},scale=${sampleW}:${sampleH}:flags=bilinear,format=gray`,
+    "-frames:v",
+    String(maxFrames),
+    "-f",
+    "rawvideo",
+    "-pix_fmt",
+    "gray",
+    "pipe:1",
+  ];
+  const proc = spawn("ffmpeg", args, { stdio: ["ignore", "pipe", "pipe"] });
+  const chunks: Buffer[] = [];
+  let stderrBuf = "";
+  proc.stdout.on("data", (chunk: Buffer) => chunks.push(chunk));
+  proc.stderr.on("data", (chunk: Buffer) => {
+    stderrBuf += chunk.toString("utf8");
+  });
+  const code = await new Promise<number | null>((resolve, reject) => {
+    proc.on("error", reject);
+    proc.on("close", resolve);
+  });
+  if (code !== 0) {
+    throw new Error(`Failed to decode sample frames for "${filePath}" (ffmpeg code ${code}): ${stderrBuf.trim()}`);
+  }
+  const raw = Buffer.concat(chunks);
+  const frameBytes = sampleW * sampleH;
+  const count = Math.floor(raw.byteLength / frameBytes);
+  const frames: Uint8Array[] = [];
+  for (let i = 0; i < count; i++) {
+    frames.push(new Uint8Array(raw.subarray(i * frameBytes, (i + 1) * frameBytes)));
+  }
+  return frames;
+}
+
+function measureSeamAndSharpness(
+  frames: readonly Uint8Array[],
+  w: number,
+  h: number,
+  orientation: "h" | "v",
+): { sharpnessRatio: number; seamStrength: number; solidBars: boolean } {
+  const span = orientation === "h" ? h : w;
+  const ortho = orientation === "h" ? w : h;
+  const energy = new Float64Array(span);
+  const stepProfile = new Float64Array(span);
+  const consistentStep = new Float64Array(span);
+
+  for (const frame of frames) {
+    if (orientation === "h") {
+      for (let y = 1; y < h - 1; y++) {
+        const row = y * w;
+        const prev = (y - 1) * w;
+        let eSum = 0;
+        let sSum = 0;
+        let strongCols = 0;
+        for (let x = 1; x < w - 1; x++) {
+          const cur = frame[row + x] ?? 0;
+          const dx = Math.abs((frame[row + x + 1] ?? 0) - cur);
+          const dy = Math.abs(cur - (frame[prev + x] ?? 0));
+          eSum += dx + dy;
+          sSum += dy;
+          if (dy >= 6) strongCols += 1;
+        }
+        const denom = Math.max(1, w - 2);
+        energy[y] = (energy[y] ?? 0) + eSum / denom;
+        stepProfile[y] = (stepProfile[y] ?? 0) + sSum / denom;
+        consistentStep[y] = (consistentStep[y] ?? 0) + strongCols / denom;
+      }
+    } else {
+      for (let x = 1; x < w - 1; x++) {
+        let eSum = 0;
+        let sSum = 0;
+        let strongRows = 0;
+        for (let y = 1; y < h - 1; y++) {
+          const row = y * w;
+          const cur = frame[row + x] ?? 0;
+          const dx = Math.abs(cur - (frame[row + x - 1] ?? 0));
+          const dy = Math.abs((frame[row + w + x] ?? 0) - cur);
+          eSum += dx + dy;
+          sSum += dx;
+          if (dx >= 6) strongRows += 1;
+        }
+        const denom = Math.max(1, h - 2);
+        energy[x] = (energy[x] ?? 0) + eSum / denom;
+        stepProfile[x] = (stepProfile[x] ?? 0) + sSum / denom;
+        consistentStep[x] = (consistentStep[x] ?? 0) + strongRows / denom;
+      }
+    }
+  }
+  const nFrames = Math.max(1, frames.length);
+  const energyArr: number[] = Array.from(energy, (v) => v / nFrames);
+  const stepArr: number[] = Array.from(stepProfile, (v) => v / nFrames);
+  const consArr: number[] = Array.from(consistentStep, (v) => v / nFrames);
+
+  const outerA = bandMean(energyArr, span * 0.03, span * 0.18);
+  const outerB = bandMean(energyArr, span * 0.82, span * 0.97);
+  const center = bandMean(energyArr, span * 0.35, span * 0.65);
+  const sharpnessRatio = Math.max(outerA, outerB) / Math.max(center, 1e-3);
+
+  const varA = computeBandVariance(frames, w, h, orientation, span * 0.03, span * 0.18);
+  const varB = computeBandVariance(frames, w, h, orientation, span * 0.82, span * 0.97);
+  const varC = computeBandVariance(frames, w, h, orientation, span * 0.35, span * 0.65);
+  const solidBars = varA < 10 && varB < 10 && varC > 80;
+
+  let bestSeam = 0;
+  const searchZones: Array<[number, number]> = [
+    [Math.max(4, Math.floor(span * 0.08)), Math.floor(span * 0.44)],
+    [Math.ceil(span * 0.56), Math.min(span - 4, Math.ceil(span * 0.92))],
+  ];
+  for (const [zStart, zEnd] of searchZones) {
+    for (let i = zStart; i < zEnd; i++) {
+      const sVal = stepArr[i] ?? 0;
+      const cVal = consArr[i] ?? 0;
+      if (cVal < 0.6 || ortho < 16) continue;
+      let nSum = 0;
+      let nCount = 0;
+      for (let d = -6; d <= 6; d++) {
+        if (Math.abs(d) <= 1) continue;
+        const ni = i + d;
+        if (ni >= 1 && ni < span - 1) {
+          nSum += stepArr[ni] ?? 0;
+          nCount += 1;
+        }
+      }
+      const localMean = Math.max(0.8, nCount > 0 ? nSum / nCount : 0.8);
+      const strength = sVal / localMean;
+      if (strength > bestSeam) bestSeam = strength;
+    }
+  }
+  return { sharpnessRatio, seamStrength: bestSeam, solidBars };
+}
+
+/**
+ * Performs lightweight CPU motion & framing forensics on a footage clip to detect
+ * solid/blurred pillarboxes, low-resolution framing, and pure 2D affine pan/zoompan
+ * synthesized from static images.
+ */
+export async function inspectFootageMotion(
+  filePath: string,
+  targetResolution: { width: number; height: number } = { width: 1080, height: 1920 },
+): Promise<FootageForensicsInfo> {
+  const info = await inspectMedia(filePath);
+  const shortEdgePx = Math.min(info.width, info.height);
+  const srcAspect = info.width / Math.max(1, info.height);
+  const dstAspect = targetResolution.width / Math.max(1, targetResolution.height);
+  const cropLossRatio = Number((1 - Math.min(srcAspect / dstAspect, dstAspect / srcAspect)).toFixed(4));
+
+  const sampleW = 144;
+  const sampleH = Math.max(64, Math.min(320, Math.round((sampleW / Math.max(0.25, srcAspect)) / 2) * 2));
+  const maxFrames = info.durationSec < 0.8 ? 3 : 5;
+  const frames = info.isImage
+    ? []
+    : await decodeSampleGrayFrames(filePath, info.durationSec, sampleW, sampleH, maxFrames);
+
+  if (frames.length === 0) {
+    return {
+      path: filePath,
+      width: info.width,
+      height: info.height,
+      durationSec: info.durationSec,
+      shortEdgePx,
+      cropLossRatio,
+      hasBlurredPillarbox: false,
+      borderSharpnessRatio: 1,
+      seamStrength: 0,
+      nonAffineMotionScore: 0,
+      alignedResidualRatio: 0,
+      suspectedStaticPan: info.isImage === true,
+    };
+  }
+
+  const horiz = measureSeamAndSharpness(frames, sampleW, sampleH, "h");
+  const vert = measureSeamAndSharpness(frames, sampleW, sampleH, "v");
+  const borderSharpnessRatio = Number(Math.min(horiz.sharpnessRatio, vert.sharpnessRatio).toFixed(4));
+  const seamStrength = Number(Math.max(horiz.seamStrength, vert.seamStrength).toFixed(4));
+  const hasBlurredPillarbox =
+    horiz.solidBars ||
+    vert.solidBars ||
+    (horiz.sharpnessRatio <= 0.35 && horiz.seamStrength >= 2.6) ||
+    (vert.sharpnessRatio <= 0.35 && vert.seamStrength >= 2.6);
+
+  let nonAffineMotionScore = 0;
+  let alignedResidualRatio = 1;
+  let suspectedStaticPan = false;
+  const textureStd = computeMeanGrayStd(frames, sampleW, sampleH);
+
+  if (frames.length >= 3 && info.durationSec >= 1.0 && textureStd > 8) {
+    const maxShiftX = Math.max(12, Math.round(sampleW * 0.25));
+    const maxShiftY = Math.max(12, Math.round(Math.min(sampleW, sampleH) * 0.2));
+    let rawSum = 0;
+    let alignedSum = 0;
+    let pairCount = 0;
+
+    for (let i = 0; i + 1 < frames.length; i++) {
+      const prev = frames[i]!;
+      const curr = frames[i + 1]!;
+      const rawMad = computeInteriorMad(prev, curr, sampleW, sampleH, 0, 0, 1.0, 2);
+      let bestMad = rawMad;
+      let bestDx = 0;
+      let bestDy = 0;
+      let bestScale = 1.0;
+
+      for (let scale = 0.92; scale <= 1.0801; scale += 0.04) {
+        for (let dy = -maxShiftY; dy <= maxShiftY; dy += 6) {
+          for (let dx = -maxShiftX; dx <= maxShiftX; dx += 6) {
+            const mad = computeInteriorMad(prev, curr, sampleW, sampleH, dx, dy, scale, 4);
+            if (mad < bestMad) {
+              bestMad = mad;
+              bestDx = dx;
+              bestDy = dy;
+              bestScale = scale;
+            }
+          }
+        }
+      }
+      const cDx = bestDx;
+      const cDy = bestDy;
+      const cScale = bestScale;
+      for (let scale = cScale - 0.03; scale <= cScale + 0.0301; scale += 0.01) {
+        for (let dy = cDy - 4; dy <= cDy + 4; dy += 2) {
+          for (let dx = cDx - 4; dx <= cDx + 4; dx += 2) {
+            const mad = computeInteriorMad(prev, curr, sampleW, sampleH, dx, dy, scale, 3);
+            if (mad < bestMad) {
+              bestMad = mad;
+              bestDx = dx;
+              bestDy = dy;
+              bestScale = scale;
+            }
+          }
+        }
+      }
+      const fDx = bestDx;
+      const fDy = bestDy;
+      const fScale = bestScale;
+      for (let scale = fScale - 0.008; scale <= fScale + 0.0081; scale += 0.004) {
+        for (let dy = fDy - 1; dy <= fDy + 1; dy += 1) {
+          for (let dx = fDx - 1; dx <= fDx + 1; dx += 1) {
+            const mad = computeInteriorMad(prev, curr, sampleW, sampleH, dx, dy, scale, 2);
+            if (mad < bestMad) {
+              bestMad = mad;
+              bestDx = dx;
+              bestDy = dy;
+              bestScale = scale;
+            }
+          }
+        }
+      }
+      rawSum += rawMad;
+      alignedSum += bestMad;
+      pairCount += 1;
+    }
+
+    const meanRawMad = pairCount > 0 ? rawSum / pairCount : 0;
+    const meanAlignedMad = pairCount > 0 ? alignedSum / pairCount : 0;
+    nonAffineMotionScore = Number(meanAlignedMad.toFixed(4));
+    alignedResidualRatio = Number((meanRawMad > 0.5 ? meanAlignedMad / meanRawMad : 0).toFixed(4));
+    suspectedStaticPan =
+      meanRawMad < 1.2 || meanAlignedMad < 3.5 || alignedResidualRatio < 0.25;
+  }
+
+  return {
+    path: filePath,
+    width: info.width,
+    height: info.height,
+    durationSec: info.durationSec,
+    shortEdgePx,
+    cropLossRatio,
+    hasBlurredPillarbox,
+    borderSharpnessRatio,
+    seamStrength,
+    nonAffineMotionScore,
+    alignedResidualRatio,
+    suspectedStaticPan,
+  };
+}
+
+/**
+ * Strips an opaque uniform corner-colored background from a logo image using
+ * 4-corner BFS flood-fill, trims empty margins with 4% padding, applies a soft 1px
+ * alpha feather on boundary edges, and optionally upscales cleanly via Lanczos.
+ */
+export async function cleanOpaqueLogo(
+  inputPath: string,
+  outputPath: string,
+  options?: { tolerance?: number; upscaleMinWidth?: number },
+): Promise<CleanLogoResult> {
+  const tolerance = options?.tolerance ?? 32;
+  const upscaleMinWidth = options?.upscaleMinWidth ?? 512;
+  if (!Number.isFinite(tolerance) || tolerance < 0 || tolerance > 255) {
+    throw new Error(`Invalid cleanOpaqueLogo tolerance (${String(tolerance)}): expected [0, 255].`);
+  }
+  if (!Number.isFinite(upscaleMinWidth) || upscaleMinWidth < 0 || upscaleMinWidth > 4096) {
+    throw new Error(`Invalid cleanOpaqueLogo upscaleMinWidth (${String(upscaleMinWidth)}): expected [0, 4096].`);
+  }
+
+  const info = await inspectMedia(inputPath);
+  const { width, height } = info;
+  const cornerRgb: [number, number, number] = info.cornerRgb ?? [255, 255, 255];
+  const rgba = Buffer.from(await decodeFirstFrameRgba(inputPath, width, height));
+  const [refR, refG, refB] = cornerRgb;
+
+  const total = width * height;
+  const visited = new Uint8Array(total);
+  const removed = new Uint8Array(total);
+  const queue = new Int32Array(total);
+  let head = 0;
+  let tail = 0;
+
+  const colorDist = (idx: number): number => {
+    const off = idx * 4;
+    const dR = (rgba[off] ?? 0) - refR;
+    const dG = (rgba[off + 1] ?? 0) - refG;
+    const dB = (rgba[off + 2] ?? 0) - refB;
+    return Math.sqrt(dR * dR + dG * dG + dB * dB);
+  };
+
+  const trySeed = (x: number, y: number): void => {
+    const idx = y * width + x;
+    if (visited[idx]) return;
+    visited[idx] = 1;
+    const a = rgba[idx * 4 + 3] ?? 255;
+    if (a < 250 || colorDist(idx) <= tolerance) {
+      queue[tail++] = idx;
+    }
+  };
+
+  for (let x = 0; x < width; x++) {
+    trySeed(x, 0);
+    trySeed(x, height - 1);
+  }
+  for (let y = 1; y < height - 1; y++) {
+    trySeed(0, y);
+    trySeed(width - 1, y);
+  }
+
+  let strippedPixels = 0;
+  while (head < tail) {
+    const idx = queue[head++]!;
+    if (!removed[idx]) {
+      removed[idx] = 1;
+      rgba[idx * 4 + 3] = 0;
+      strippedPixels += 1;
+    }
+    const x = idx % width;
+    const y = (idx - x) / width;
+    const neighbors: Array<[number, number]> = [
+      [x - 1, y],
+      [x + 1, y],
+      [x, y - 1],
+      [x, y + 1],
+    ];
+    for (const [nx, ny] of neighbors) {
+      if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+      const nIdx = ny * width + nx;
+      if (visited[nIdx]) continue;
+      visited[nIdx] = 1;
+      const a = rgba[nIdx * 4 + 3] ?? 255;
+      if (a < 250 || colorDist(nIdx) <= tolerance) {
+        queue[tail++] = nIdx;
+      }
+    }
+  }
+
+  // Soft 1px alpha feather on foreground pixels touching stripped background.
+  const featherTol = tolerance * 2.2;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const idx = y * width + x;
+      if (removed[idx]) continue;
+      const off = idx * 4;
+      const a = rgba[off + 3] ?? 255;
+      if (a === 0) continue;
+      const touchesBg =
+        (x > 0 && removed[idx - 1]) ||
+        (x + 1 < width && removed[idx + 1]) ||
+        (y > 0 && removed[idx - width]) ||
+        (y + 1 < height && removed[idx + width]);
+      if (!touchesBg) continue;
+      const dist = colorDist(idx);
+      if (dist <= featherTol) {
+        const factor = Math.max(0.15, Math.min(1, dist / Math.max(1, featherTol)));
+        rgba[off + 3] = Math.round(a * factor);
+      }
+    }
+  }
+
+  // Compute tight bounding box with 4% padding.
+  let minX = width;
+  let minY = height;
+  let maxX = -1;
+  let maxY = -1;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const a = rgba[(y * width + x) * 4 + 3] ?? 0;
+      if (a > 12) {
+        if (x < minX) minX = x;
+        if (y < minY) minY = y;
+        if (x > maxX) maxX = x;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  const hasContent = maxX >= minX && maxY >= minY;
+  const rawCropW = hasContent ? maxX - minX + 1 : width;
+  const rawCropH = hasContent ? maxY - minY + 1 : height;
+  const padX = hasContent ? Math.max(2, Math.round(rawCropW * 0.04)) : 0;
+  const padY = hasContent ? Math.max(2, Math.round(rawCropH * 0.04)) : 0;
+  const cropX = hasContent ? Math.max(0, minX - padX) : 0;
+  const cropY = hasContent ? Math.max(0, minY - padY) : 0;
+  const cropW = hasContent ? Math.min(width - cropX, maxX - cropX + 1 + padX) : width;
+  const cropH = hasContent ? Math.min(height - cropY, maxY - cropY + 1 + padY) : height;
+
+  const cropped = Buffer.allocUnsafe(cropW * cropH * 4);
+  for (let y = 0; y < cropH; y++) {
+    const srcStart = ((cropY + y) * width + cropX) * 4;
+    rgba.copy(cropped, y * cropW * 4, srcStart, srcStart + cropW * 4);
+  }
+
+  const outW = upscaleMinWidth > 0 && cropW < upscaleMinWidth ? Math.round(upscaleMinWidth) : cropW;
+  const outH = outW !== cropW ? Math.max(1, Math.round((cropH * outW) / Math.max(1, cropW))) : cropH;
+
+  await mkdir(path.dirname(path.resolve(outputPath)), { recursive: true });
+  const args = [
+    "-y",
+    "-v",
+    "error",
+    "-f",
+    "rawvideo",
+    "-pix_fmt",
+    "rgba",
+    "-s",
+    `${cropW}x${cropH}`,
+    "-i",
+    "pipe:0",
+    ...(outW !== cropW || outH !== cropH ? ["-vf", `scale=${outW}:${outH}:flags=lanczos`] : []),
+    "-frames:v",
+    "1",
+    "-f",
+    "image2",
+    outputPath,
+  ];
+  await new Promise<void>((resolve, reject) => {
+    const proc = spawn("ffmpeg", args, { stdio: ["pipe", "ignore", "pipe"] });
+    let stderrBuf = "";
+    proc.stderr.on("data", (chunk: Buffer) => {
+      stderrBuf += chunk.toString("utf8");
+    });
+    proc.on("error", reject);
+    proc.on("close", (code) => {
+      if (code === 0) resolve();
+      else reject(new Error(`cleanOpaqueLogo FFmpeg encode failed (code ${code}): ${stderrBuf.trim()}`));
+    });
+    proc.stdin.end(cropped);
+  });
+
+  return {
+    inputPath,
+    outputPath,
+    width: outW,
+    height: outH,
+    strippedPixels,
+    cornerRgb,
+  };
 }

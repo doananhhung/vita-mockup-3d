@@ -1377,6 +1377,7 @@ async function decodeSingleFootageFrame(
     holdEndFrame: footage.holdEndFrame,
     dim: footage.dim,
     vignette: footage.vignette,
+    ...(footage.grade ? { grade: footage.grade } : {}),
   });
   try {
     let current: Buffer | null = null;
@@ -1966,6 +1967,7 @@ async function decodeSampledFootageFrames(
       holdEndFrame: footage.holdEndFrame,
       dim: footage.dim,
       vignette: footage.vignette,
+      ...(footage.grade ? { grade: footage.grade } : {}),
     });
     try {
       for (let lf = 0; lf <= maxLocal; lf++) {
@@ -2546,6 +2548,7 @@ async function encodeFootageShotFrames(
     holdEndFrame: footage.holdEndFrame,
     dim: footage.dim,
     vignette: footage.vignette,
+    ...(footage.grade ? { grade: footage.grade } : {}),
   });
   const blackFrame = new Uint8Array(width * height * 3);
   try {

@@ -583,7 +583,7 @@ async function testCliAnalyzeAppDeep(screenClipPath, workDir) {
 
 async function main() {
   const pkgJson = JSON.parse(await readFile(path.join(PKG_ROOT, "package.json"), "utf8"));
-  const [major, minor, patch] = String(pkgJson.version).split(".").map(Number);
+  const [major, minor, patch] = String(pkgJson.version).split("-")[0].split(".").map(Number);
   assert.ok(
     Number.isInteger(major) && Number.isInteger(minor) && Number.isInteger(patch) && (major > 3 || (major === 3 && minor >= 1)),
     `Expected package.json version >= 3.1.0, got ${pkgJson.version}`,

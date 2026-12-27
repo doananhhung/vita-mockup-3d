@@ -33,11 +33,14 @@ const FORBIDDEN_PATTERNS = [
   },
   { label: "stale v3.1.0 tarball URL/name", regex: /vita-mockup-3d-3\.1\.0\.tgz/ },
   { label: "stale v2.6.0 tarball URL/name", regex: /vita-mockup-3d-2\.6\.0\.tgz/ },
+  { label: "stale v4.0.0 tarball URL/name", regex: /vita-mockup-3d-4\.0\.0\.tgz/ },
+  { label: "forbidden budget-conscious credit cap phrasing", regex: /budget-conscious/i },
+  { label: "forbidden 1 focused Diffusion cap phrasing", regex: /1 focused Diffusion/i },
   { label: "forbidden file:/// URI inside workspace doc", regex: /file:\/\/\//i },
 ];
 
 const REQUIRED_DOC_SET_MARKERS = [
-  { label: "v4.0.0 version marker", test: (text) => text.includes("v4.0.0") },
+  { label: "v5.0.0 version marker", test: (text) => text.includes("v5.0.0") },
   { label: "curl sandbox install marker", test: (text) => /\bcurl\b/.test(text) },
   { label: "preserve_total timing mode", test: (text) => text.includes("preserve_total") },
   { label: "localStartSec shot-relative window", test: (text) => text.includes("localStartSec") },
@@ -46,10 +49,21 @@ const REQUIRED_DOC_SET_MARKERS = [
   { label: "align-voice --audio fallback", test: (text) => /align-voice\s+.*--audio/.test(text) },
   { label: "OVERLAY_OUTSIDE_SHOT_WINDOW critique code", test: (text) => text.includes("OVERLAY_OUTSIDE_SHOT_WINDOW") },
   { label: "FOOTAGE_TEXT_NO_CONTRAST_GUARD critique code", test: (text) => text.includes("FOOTAGE_TEXT_NO_CONTRAST_GUARD") },
+  { label: "FOOTAGE_PILLARBOX_OR_BLUR_PAD critique code", test: (text) => text.includes("FOOTAGE_PILLARBOX_OR_BLUR_PAD") },
+  { label: "FOOTAGE_LOW_RESOLUTION critique code", test: (text) => text.includes("FOOTAGE_LOW_RESOLUTION") },
+  { label: "FOOTAGE_SUSPECTED_STATIC_PAN critique code", test: (text) => text.includes("FOOTAGE_SUSPECTED_STATIC_PAN") },
   { label: "AUDIO_EXCEEDS_VIDEO_DURATION critique code", test: (text) => text.includes("AUDIO_EXCEEDS_VIDEO_DURATION") },
   { label: "OPAQUE_LOGO_ON_COLORED_BG critique code", test: (text) => text.includes("OPAQUE_LOGO_ON_COLORED_BG") },
+  { label: "clean-logo CLI command", test: (text) => text.includes("clean-logo") },
+  { label: "audit-render CLI command", test: (text) => text.includes("audit-render") },
+  { label: "generate_video tool direction", test: (text) => text.includes("generate_video") },
+  { label: "generate_image 9:16 recomposition direction", test: (text) => text.includes("generate_image") },
+  { label: "--footage-cutaway CLI flag", test: (text) => text.includes("--footage-cutaway") },
+  { label: "--footage-closing CLI flag", test: (text) => text.includes("--footage-closing") },
+  { label: "--narrative-arc CLI flag", test: (text) => text.includes("--narrative-arc") },
   { label: "recommendedLogoAction hygiene field", test: (text) => text.includes("recommendedLogoAction") },
   { label: "likelyOpaqueCard hygiene field", test: (text) => text.includes("likelyOpaqueCard") },
+  { label: "cinemaRecommendation hygiene field", test: (text) => text.includes("cinemaRecommendation") },
   { label: "resolveAdaptiveStoryAxes helper", test: (text) => text.includes("resolveAdaptiveStoryAxes") },
   { label: "VinFast reference fidelity example", test: (text) => text.includes("VinFast") },
   {
@@ -63,12 +77,13 @@ const REQUIRED_DOC_SET_MARKERS = [
 ];
 
 const VERIFY_RUNBOOK_REQUIRED = [
-  "vita-mockup-3d-4.0.0.tgz",
+  "vita-mockup-3d-5.0.0-rc.1.tgz",
   "v4-audio-media-voice.mjs",
   "v4-text-fx.mjs",
   "v4-core-contract.mjs",
   "v4-cli-pure-primitives.mjs",
   "v4-docs-audit.mjs",
+  "v5-cinema-hybrid.mjs",
   "v31-ui-analyzer.mjs",
   "v31-story-grammar.mjs",
 ];
@@ -120,6 +135,11 @@ async function run() {
     }
   }
 
+  const agentGuideBytes = Buffer.byteLength(contents.get("AGENT_GUIDE.md") ?? "", "utf8");
+  if (agentGuideBytes > 12000) {
+    failures.push(`[SIZE] AGENT_GUIDE.md is ${agentGuideBytes} bytes (must be <= 12000 bytes so 1 sandbox cat never truncates it)`);
+  }
+
   const combinedText = Array.from(contents.values()).join("\n");
   for (const marker of REQUIRED_DOC_SET_MARKERS) {
     if (!marker.test(combinedText)) {
@@ -150,6 +170,7 @@ async function run() {
       {
         ok: true,
         auditedFiles: AUDITED_FILES.length,
+        agentGuideBytes,
         forbiddenRulesChecked: FORBIDDEN_PATTERNS.length,
         requiredMarkersVerified: REQUIRED_DOC_SET_MARKERS.length,
         verifyRunbookTokensVerified: VERIFY_RUNBOOK_REQUIRED.length + 1,

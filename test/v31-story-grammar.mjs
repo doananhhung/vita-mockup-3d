@@ -482,11 +482,21 @@ async function prepareMatchingMediaFixtures(workDir) {
   ctx.textBaseline = "middle";
   ctx.fillText("VITA", 92, 50);
   await writeFile(transparentLogoPath, canvas.toBuffer("image/png"));
-  return { shortVoPath, transparentLogoPath };
+  const wideHookPath = path.join(workDir, "diffusion-hook-16x9.mp4");
+  await execFileAsync(
+    "ffmpeg",
+    [
+      "-y", "-v", "error", "-i", DIFFUSION_HOOK_PATH, "-t", "3.0",
+      "-vf", "crop=iw:round(iw*9/16/2)*2:0:round((ih-iw*9/16)/2),scale=1280:720:flags=lanczos,format=yuv420p",
+      "-c:v", "libx264", "-crf", "20", "-preset", "veryfast", wideHookPath,
+    ],
+    { maxBuffer: 8 * 1024 * 1024 },
+  );
+  return { shortVoPath, transparentLogoPath, wideHookPath };
 }
 
 async function testBonusAxesMediaAndAspects(uiMap, workDir) {
-  const { shortVoPath, transparentLogoPath } = await prepareMatchingMediaFixtures(workDir);
+  const { shortVoPath, transparentLogoPath, wideHookPath } = await prepareMatchingMediaFixtures(workDir);
   const variants = [
     {
       name: "editorial_warm_16x9_full_media",
@@ -497,7 +507,7 @@ async function testBonusAxesMediaAndAspects(uiMap, workDir) {
         textPack: "pointer_annotated",
         fxPack: "diagonal_loupe",
         aspectRatio: "16:9",
-        diffusionHookPath: DIFFUSION_HOOK_PATH,
+        diffusionHookPath: wideHookPath,
         voiceoverPath: shortVoPath,
         bgmPath: BGM_PATH,
         logoPath: transparentLogoPath,

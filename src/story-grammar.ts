@@ -102,6 +102,23 @@ export interface StoryCopyOverrides {
   closingHeadline?: string;
 }
 
+export type NarrativeArcId =
+  | "auto"
+  | "hook_demo_proof"
+  | "pov_journey"
+  | "problem_relief"
+  | "editorial_montage"
+  | "feature_escalation";
+
+export const NARRATIVE_ARC_IDS: readonly NarrativeArcId[] = [
+  "auto",
+  "hook_demo_proof",
+  "pov_journey",
+  "problem_relief",
+  "editorial_montage",
+  "feature_escalation",
+] as const;
+
 export interface ComposeFromAppOptions {
   uiMap: UiStoryboardMap;
   style?: StoryStyleId;
@@ -110,6 +127,9 @@ export interface ComposeFromAppOptions {
   fxPack?: FxPackId;
   diffusionHookPath?: string;
   diffusionHookDurationSec?: number;
+  diffusionCutawayPaths?: string[];
+  diffusionClosingPath?: string;
+  narrativeArc?: NarrativeArcId;
   voiceoverPath?: string;
   bgmPath?: string;
   brand?: string;
@@ -1351,6 +1371,7 @@ function buildCameraShots(params: {
           holdEndFrame: true,
           dim: 0.22,
           vignette: 0.24,
+          sourceKind: "diffusion",
         },
       }
     : {
@@ -2481,10 +2502,197 @@ function assertValidAxis<T extends string>(value: string, valid: readonly T[], n
   return value as T;
 }
 
+function resolveEffectiveNarrativeArc(
+  requested: NarrativeArcId | undefined,
+  uiMap: UiStoryboardMap,
+  cutawayCount: number,
+): Exclude<NarrativeArcId, "auto"> {
+  if (requested && requested !== "auto") {
+    return assertValidAxis(requested, NARRATIVE_ARC_IDS, "narrativeArc") as Exclude<NarrativeArcId, "auto">;
+  }
+  if (cutawayCount >= 2) return "editorial_montage";
+  if (cutawayCount === 1) return "pov_journey";
+  if (uiMap.events.some((ev) => ev.eventKind === "modal_popup")) return "problem_relief";
+  if (uiMap.events.length >= 4) return "feature_escalation";
+  return "hook_demo_proof";
+}
+
+function makeCutawayFootageShot(params: {
+  id: string;
+  clipPath: string;
+  durationSec: number;
+  fxPack: FxPackId;
+  beatIndex: number;
+  tokens: ResolvedStyleTokens;
+  isCompact: boolean;
+}): ShotInput {
+  return {
+    id: params.id,
+    kind: "footage",
+    durationSec: params.durationSec,
+    edgeScrims: [
+      { position: "top", colorRgb: [10, 14, 24], opacity: 0.48, heightRatio: 0.34 },
+      { position: "bottom", colorRgb: [10, 14, 24], opacity: 0.42, heightRatio: 0.28 },
+    ],
+    footage: {
+      path: path.resolve(params.clipPath),
+      startSec: 0,
+      playbackRate: 1.0,
+      fit: "cover",
+      keepAudio: false,
+      holdEndFrame: true,
+      dim: 0.14,
+      vignette: 0.22,
+      sourceKind: "diffusion",
+    },
+    transitionIn: buildTransitionForBeat(params.fxPack, params.beatIndex, params.tokens, params.isCompact),
+  };
+}
+
+function applyNarrativeArcAndFootage(params: {
+  shots: ShotInput[];
+  overlays: OverlayInput[];
+  arc: Exclude<NarrativeArcId, "auto">;
+  cutawayPaths: readonly string[];
+  closingPath?: string;
+  fxPack: FxPackId;
+  tokens: ResolvedStyleTokens;
+  isCompact: boolean;
+}): { shots: ShotInput[]; overlays: OverlayInput[] } {
+  const byId = new Map<string, ShotInput>(params.shots.map((s) => [s.id, s]));
+  const hook = byId.get("hook")!;
+  const establish = byId.get("establish")!;
+  const hotspot = byId.get("hotspot_hero")!;
+  const feature = byId.get("feature_depth")!;
+  const proof = byId.get("proof_metric")!;
+  const closing = byId.get("closing_flow")!;
+  const endcard = byId.get("endcard")!;
+
+  let ordered: ShotInput[];
+  switch (params.arc) {
+    case "pov_journey":
+      ordered = [hook, establish, hotspot, feature, proof, closing, endcard];
+      establish.durationSec = 2.4;
+      hotspot.durationSec = 2.8;
+      break;
+    case "problem_relief":
+      ordered = [hook, proof, establish, hotspot, feature, closing, endcard];
+      proof.durationSec = 2.4;
+      feature.durationSec = 2.8;
+      break;
+    case "editorial_montage":
+      ordered = [hook, hotspot, establish, proof, feature, closing, endcard];
+      hook.durationSec = Math.max(hook.durationSec, 2.2);
+      break;
+    case "feature_escalation":
+      ordered = [hook, establish, feature, hotspot, closing, proof, endcard];
+      hotspot.durationSec = 2.9;
+      break;
+    case "hook_demo_proof":
+    default:
+      ordered = [hook, establish, hotspot, feature, proof, closing, endcard];
+      break;
+  }
+
+  const clippedCutaways = params.cutawayPaths.slice(0, 3).map((clipPath, idx) =>
+    makeCutawayFootageShot({
+      id: `cutaway_${idx + 1}`,
+      clipPath,
+      durationSec: 2.4,
+      fxPack: params.fxPack,
+      beatIndex: idx + 2,
+      tokens: params.tokens,
+      isCompact: params.isCompact,
+    }),
+  );
+
+  if (clippedCutaways.length > 0) {
+    const result: ShotInput[] = [];
+    // Interleave Diffusion cutaways naturally between 3D device beats for dynamic hybrid pacing.
+    const insertAfterIndices = [1, 3, 5];
+    let cIdx = 0;
+    for (let i = 0; i < ordered.length; i++) {
+      result.push(ordered[i]!);
+      if (cIdx < clippedCutaways.length && insertAfterIndices.includes(i)) {
+        result.push(clippedCutaways[cIdx]!);
+        cIdx += 1;
+      }
+    }
+    while (cIdx < clippedCutaways.length) {
+      result.splice(Math.max(1, result.length - 1), 0, clippedCutaways[cIdx]!);
+      cIdx += 1;
+    }
+    ordered = result;
+  }
+
+  // Ensure first shot never carries a transitionIn.
+  if (ordered[0] && ordered[0].transitionIn) {
+    delete ordered[0].transitionIn;
+  }
+
+  let updatedOverlays = params.overlays;
+  if (params.closingPath) {
+    const endIdx = ordered.findIndex((s) => s.id === "endcard");
+    if (endIdx >= 0) {
+      const upgradedEndcard: ShotInput = {
+        id: "endcard",
+        kind: "footage",
+        durationSec: Math.max(2.6, endcard.durationSec),
+        edgeScrims: [
+          { position: "top", colorRgb: [10, 14, 24], opacity: 0.62, heightRatio: 0.48 },
+          { position: "bottom", colorRgb: [10, 14, 24], opacity: 0.66, heightRatio: 0.52 },
+        ],
+        footage: {
+          path: path.resolve(params.closingPath),
+          startSec: 0,
+          playbackRate: 1.0,
+          fit: "cover",
+          keepAudio: false,
+          holdEndFrame: true,
+          dim: 0.28,
+          vignette: 0.26,
+          sourceKind: "diffusion",
+        },
+        ...(endcard.transitionIn ? { transitionIn: endcard.transitionIn } : {}),
+      };
+      ordered[endIdx] = upgradedEndcard;
+      updatedOverlays = params.overlays.map((ov) => {
+        if (ov.shotId !== "endcard") return ov;
+        if (ov.kind === "headline" || ov.kind === "subheadline" || ov.kind === "eyebrow") {
+          return {
+            ...ov,
+            colorRgb: [248, 250, 252] as RgbTuple,
+            textShadow: true,
+          };
+        }
+        return ov;
+      });
+    }
+  }
+
+  // Avoid duplicate adjacent motion presets if reordering caused two device shots with same preset to touch.
+  let prevDevicePreset: string | undefined;
+  const fallbackRotation = ["hero_three_quarter", "orbit_showcase", "tilt_settle", "focus_zoom"] as const;
+  let fbIdx = 0;
+  for (const shot of ordered) {
+    if (shot.kind !== "device" || !shot.motion) continue;
+    const curPreset = shot.motion.preset;
+    if (curPreset && curPreset === prevDevicePreset) {
+      const nextPreset = fallbackRotation.find((p) => p !== curPreset) ?? fallbackRotation[fbIdx % fallbackRotation.length]!;
+      fbIdx += 1;
+      shot.motion = { ...shot.motion, preset: nextPreset };
+    }
+    prevDevicePreset = shot.motion.preset;
+  }
+
+  return { shots: ordered, overlays: updatedOverlays };
+}
+
 /**
  * Generates a complete, strict-critique-clean (`0 errors`, `0 warnings`) `schemaVersion: "2.0"`
- * commercial scene from a measured `UiStoryboardMap` and 4 orthogonal creative axes
- * (`style` x `cameraPack` x `textPack` x `fxPack`).
+ * commercial scene from a measured `UiStoryboardMap`, 4 orthogonal creative axes
+ * (`style` x `cameraPack` x `textPack` x `fxPack`), and optional multi-clip Diffusion
+ * footage interleaved via `narrativeArc`.
  */
 export function composeFromApp(options: ComposeFromAppOptions): SceneConfigV2Input {
   if (!options || !options.uiMap || !options.uiMap.media || !options.uiMap.media.path.trim()) {
@@ -2510,6 +2718,10 @@ export function composeFromApp(options: ComposeFromAppOptions): SceneConfigV2Inp
     "textPack",
   );
   const fxPack = assertValidAxis(options.fxPack ?? adaptiveAxes.fxPack, FX_PACK_IDS, "fxPack");
+  const cutawayPaths = (options.diffusionCutawayPaths ?? []).filter((p) => p.trim().length > 0);
+  const effectiveArc = resolveEffectiveNarrativeArc(options.narrativeArc, uiMap, cutawayPaths.length);
+  const hasMultiFootage =
+    Boolean(options.diffusionHookPath) || cutawayPaths.length > 0 || Boolean(options.diffusionClosingPath);
 
   const aspectRatio: AspectRatioId = options.aspectRatio ?? "9:16";
   if (!Object.hasOwn(ASPECT_RESOLUTIONS, aspectRatio)) {
@@ -2546,7 +2758,7 @@ export function composeFromApp(options: ComposeFromAppOptions): SceneConfigV2Inp
   const tokens = buildStyleTokens(style, uiMap.recommendedPalette, aspectNum);
   const beats = selectNarrativeBeats(uiMap);
 
-  const { shots, textSafeDeviceShotIds } = buildCameraShots({
+  const { shots: baseShots, textSafeDeviceShotIds } = buildCameraShots({
     cameraPack,
     fxPack,
     tokens,
@@ -2585,7 +2797,18 @@ export function composeFromApp(options: ComposeFromAppOptions): SceneConfigV2Inp
     proofShotId: "proof_metric",
   });
 
-  const transitionTimingMode = options.voiceoverPath ? "preserve_total" : "overlap";
+  const { shots, overlays } = applyNarrativeArcAndFootage({
+    shots: baseShots,
+    overlays: [...textOverlays, ...fxOverlays],
+    arc: effectiveArc,
+    cutawayPaths,
+    ...(options.diffusionClosingPath ? { closingPath: options.diffusionClosingPath } : {}),
+    fxPack,
+    tokens,
+    isCompact,
+  });
+
+  const transitionTimingMode = options.voiceoverPath || hasMultiFootage ? "preserve_total" : "overlap";
 
   const audio = buildAudioConfig({
     shots,
@@ -2615,7 +2838,7 @@ export function composeFromApp(options: ComposeFromAppOptions): SceneConfigV2Inp
       colorRgb: [...s.colorRgb] as RgbTuple,
     })),
     shots,
-    overlays: [...textOverlays, ...fxOverlays],
+    overlays,
     audio,
   };
 

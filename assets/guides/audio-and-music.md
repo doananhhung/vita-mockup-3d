@@ -37,4 +37,4 @@ Dùng khung 4 yếu tố bằng tiếng Anh: `[Genre & Mood] + [Tempo BPM] + [Co
 - **GenZ năng động:** `"Upbeat futuristic hyper-clean pop beat, snappy claps, punchy synth bass, 124 BPM, energetic drops on the beat, no vocals, instrumental"`
 - **Đời sống tông ấm:** `"Warm acoustic indie lo-fi commercial, gentle nylon guitar, soft Rhodes piano, light brush drums, 96 BPM, inviting sunrise mood, no vocals, instrumental"`
 
-Chỉ sinh 1 bản BGM phù hợp cho mỗi video ngắn để tiết kiệm ngân sách, rồi gán cùng BPM vào `beatSync: { bpm: <BPM> }`.
+Chỉ sinh 1 bản BGM phù hợp cho mỗi video ngắn để âm thanh đồng nhất, rồi gán cùng BPM vào `beatSync: { bpm: <BPM> }`.

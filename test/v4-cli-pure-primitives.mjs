@@ -107,7 +107,7 @@ async function main() {
   try {
     // 1. Repository & package.json hygiene
     const pkg = JSON.parse(await readFile(path.join(PKG_ROOT, "package.json"), "utf8"));
-    assert.equal(pkg.version, "4.0.0", "package.json version must be 4.0.0");
+    assert.match(pkg.version, /^(4|5)\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/, "package.json version must be >= 4.0.0");
     assert.equal("test:director" in pkg.scripts, false, "test:director script must be removed");
     assert.equal("previews:director" in pkg.scripts, false, "previews:director script must be removed");
     await assertNotExists("assets/director");
