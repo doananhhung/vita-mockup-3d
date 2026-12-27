@@ -1,44 +1,42 @@
-# vita-mockup-3d
+# vita-mockup-3d (`v4.0.0`)
 
 CPU-only 3-step 3D device mockup commercial video renderer built in Rust (WebAssembly SIMD `v128`) and TypeScript for GPU-free sandboxes such as Vita Dream (Linux ARM64, 2 vCPU).
 
-## 2-Track Quickstart (`v2.6.0`)
+## 3-Track Pure-Primitive Quickstart (`v4.0.0`)
 
-[Browse 15 AI Director storyboards](./assets/director/gallery.jpg) | [Agent skill](./skills/vita-video-director/SKILL.md) | [Text index](./llms.txt) | [Playbook](./AGENT_GUIDE.md)
+[Agent skill](./skills/vita-video-director/SKILL.md) | [Text index](./llms.txt) | [Playbook](./AGENT_GUIDE.md)
 
 | Track | Best For | Workflow |
 | :--- | :--- | :--- |
-| **Track A: Multi-Act App Ad** | Screen recordings (`.mp4` / `.mov`), 10-25s storytelling commercials | `preflight` -> `analyze-app clip.mp4 --out app-map.png` -> `guide storytelling-and-copy` -> `compose --theme <recommendedTheme> --blueprint launch_multi_act --aspect 9:16 --out v1.json` -> `validate --critique` -> `contact-sheet` -> `render` |
-| **Track B: AI Director Storyboard** | Static screenshots (`.png` / `.jpg`), fast 8s `--eco` promos | `preflight` -> `templates --query notes` -> `story --template notes --screen shot.png [--eco] --out v1.json` -> `validate --critique` -> `contact-sheet` -> `render` |
+| **Track D: Adaptive Story Grammar** | Raw screen recordings (`.mp4` / `.mov`), hotspot-bound commercials | `preflight` -> `grammars` -> `analyze-app <clip.mp4> --deep --heatmap ui-heatmap.png` -> `compose-from-app <clip.mp4> --style <style> --camera-pack <camera> --text-pack <text> --fx-pack <fx> --aspect 9:16 --out scene.v1.json` (or omit axes for `resolveAdaptiveStoryAxes`) -> `critique --strict` -> `contact-sheet` -> `render` |
+| **Track A: Manual Multi-Act Ad** | Custom multi-act app commercials, 10-25s storytelling | `preflight` -> `analyze-app <clip.mp4> --out app-map.png` -> `guide storytelling-and-copy` -> `compose --theme <recommendedTheme> --blueprint launch_multi_act --aspect 9:16 --out v1.json` -> `validate --critique --strict` -> `contact-sheet` -> `render` |
+| **Track C: Hybrid Footage + 3D Demo** | Real photos/Diffusion hook + 3D app feature demos + voiceover | `inspect` every input -> `analyze-app --deep` -> `analyze-voice` / `align-voice --audio` -> `kind: "footage"` + `kind: "device"` with `probe --uv-grid` -> `validate --critique --strict` -> `contact-sheet` -> `render` |
 
-Try a quick Track B silent demo from a built checkout (replace `--demo` with one `--screen FILE` per input; `--eco` locks single-phone poses for fast composite reuse):
+**Zero-Hint Intent Routing:** When given `[UI screen recording + real product/context photos + logo]` in a short prompt (even without naming "Diffusion" or "voiceover"), agents automatically install via `curl` -> local `.tgz`, run `inspect` on every input (`likelyOpaqueCard` / `hasTransparentPixels` / `recommendedLogoAction`), run `analyze-app --deep`, generate 1 cohesive VO + `analyze-voice`/`align-voice --audio` (since Vita Dream Sandbox `transcribe_audio` omits `words[]`), 1 focused Diffusion hook/closing, and 1 BGM, and compose purely from UI hotspots and primitives.
 
-```sh
-node dist/cli.js templates --query notes
-node dist/cli.js story --template notes --demo --out notes-demo.json
-node dist/cli.js validate notes-demo.json --critique
-node dist/cli.js render --scene notes-demo.json --draft --out draft.mp4
-```
+**Reference Asset Fidelity:** Never silently censor, erase, or distort authentic brand or partner logos or real product/vehicle details in reference photos (for example, Green SM vehicles are VinFast cars, so preserve authentic VinFast emblems and steering wheel details). Auto-clean only OS screen-capture noise on phone recordings (`screenPatchRects` + `cleanEndSec`). For optional cosmetic elements (such as foreign license plates or corner editorial watermarks), keep them intact and provide a concise post-delivery optional suggestion.
 
 ## AI Agent Quickstart (Read First)
 
-Do not grep `dist/schema.d.ts` or write manual `ffmpeg`/`PIL` frame-inspection scripts. Use the built-in CLI loop directly (read [AGENT_GUIDE.md](./AGENT_GUIDE.md) for full details):
+Do not grep `dist/schema.d.ts` or write manual `ffmpeg`/`PIL` frame-check or alpha-check scripts. Use the built-in CLI loop directly (read [AGENT_GUIDE.md](./AGENT_GUIDE.md) for full details):
 
 | Step | Command | Purpose |
 | :--- | :--- | :--- |
-| 1. Setup & Schema | `npx vita-mockup-3d preflight` / `npx vita-mockup-3d schema` | Verify runtime and print the compact JSON schema (`< 80` lines) |
-| 2. Dissect & Start | `npx vita-mockup-3d analyze-app clip.mp4 --out app-map.png` then `compose --theme midnight_dark --blueprint launch_multi_act --aspect 9:16 --out scene.v1.json` | Map UI segments/activity/palette from the app clip (or `analyze-ref` for a reference video) and scaffold a multi-act scene |
-| 3. Check & Inspect | `npx vita-mockup-3d validate scene.v1.json --critique` & `probe --scene scene.v1.json --time 2.5 --out probe.png` | Catch overlaps/contrast (`0` errors) and inspect 1 Full HD frame with `0.1-0.9` coordinate grid (`< 1s`) |
-| 4. Sheet & Render | `npx vita-mockup-3d contact-sheet --scene scene.v1.json --out sheet.png` then `render --scene scene.v1.json --out final.mp4` | `render` auto-runs `critique` before encoding (`--skip-critique` to override) |
-| 5. Before/After QA | `npx vita-mockup-3d diff-scene v1.json v2.json` & `compare a.mp4 b.mp4 --out cmp.png --diff-mask` | Verify targeted edits side-by-side with SSIM and pixel diff heatmap |
+| 1. Setup & Hygiene | `npx vita-mockup-3d preflight` / `inspect <file>` / `schema` | Verify runtime, check still-image logo hygiene (`recommendedLogoAction`), print compact JSON schema |
+| 2. Dissect & Compose | `npx vita-mockup-3d analyze-app <clip.mp4> --deep --heatmap ui-heatmap.png` then `compose-from-app <clip.mp4> --out scene.v1.json` | Detect hotspots, `cleanEndSec`, and status-bar pills; auto-adapt 4 axes via `resolveAdaptiveStoryAxes` |
+| 3. Voice & Timing | `npx vita-mockup-3d analyze-voice vo.wav` & `align-voice transcript.json --audio vo.wav --scene scene.v1.json --out scene.v1.aligned.json` | `silencedetect` beat alignment when `transcribe_audio` omits `words[]` |
+| 4. Check & Inspect | `npx vita-mockup-3d validate scene.v1.json --critique --strict` & `probe --scene scene.v1.json --time 2.5 --uv-grid --out probe.png` | Print `timelineSummary`, catch timing/contrast/audio/logo/monotony issues, inspect 1 Full HD frame (`< 1s`) |
+| 5. Sheet, Render & Diff | `contact-sheet` -> `render` / `diff-scene v1.json v2.json` / `compare a.mp4 b.mp4 --out cmp.png --diff-mask` | `render` auto-runs `critique` before encoding (`--skip-critique` to override) |
 
-## Core 3-Step Architecture (`v2.6.0`)
+## Core 3-Step Architecture (`v4.0.0`)
 
-`vita-mockup-3d` separates rendering into three cache-aware steps so screen swaps, background tweaks, copy edits, transitions, and music changes never re-render 3D geometry unnecessarily:
+`vita-mockup-3d` separates rendering into three cache-aware steps so screen swaps, background tweaks, copy edits, per-shot scrims, transitions, and music changes never re-render 3D geometry unnecessarily:
 
-1. **Step 1 (3D Body, Lighting & Projection, Cached):** Reuses prepared Rust `Scene` and baked shadow textures across frames inside `MockupSession`. Supports `schemaVersion: "2.0"` multi-shot storyboards (`shots[]` up to `32`, `kind: "device"` or zero-cost `kind: "graphic"`), multi-device layers (`shot.devices[]`, 1-4 devices sorted by `zIndex`), normalized `viewport` camera solving, `framing`, `focusRect`, `beatSync`, 6 calibrated studio lighting presets plus spherical custom lights, exact 4x RGSS MSAA screen masks, and 3x3 planar homographies stored per device in RAM/disk LRU cache.
-2. **Step 2 (Linear Screen Composite, DOF & Backgrounds, Cached):** Trims and normalizes VFR/CFR screen clips in source time (`screenSegment`), filters UI pixels in linear light via clamped anisotropic filtering without ACES tone-mapping distortion, applies per-device optical premultiplied bokeh curves (`blurKeyframes`, `opacityKeyframes`), composites over `transparent`, `solid`, `linear_gradient`, `radial_gradient`, `mesh_gradient`, or `image` backgrounds layered with ambient `backgroundOrbs[]`, and commits a lightweight intermediate MP4 (`Step2Cache`) sharing the global disk LRU budget.
-3. **Step 3 (Kinetic Typography, Data Graphics, Transitions & Audio):** Dynamically loads `@napi-rs/canvas` (reusing Sandbox `NODE_PATH` installations), renders anti-slop Vietnamese typography (`editorial_clean`, `minimal_keynote`, `editorial_serif`, `bold_campaign`), 2D keyframes (`OverlayKeyframe2D`), `char_blur_in` / `word_stagger` / `blur_in` / `spring_pop`, animated `donut_chart`, hero `counter` (`fontSizePx <= 420`, `staggerSec`), wide iOS `callout` cards (`minWidthRatio`, `metaRightText`), logos with `glow`, `edgeScrims`, and 7 `xfade` shot transitions in a single FFmpeg pass with zero temporary PNGs on disk, while mixing `clipAudio`, `bgm`, `voiceover` (with automatic `sidechaincompress` ducking), and up to `32` `sfx[]` cues.
+1. **Step 1 (3D Body, Lighting & Projection, Cached):** Reuses prepared Rust `Scene` and baked shadow textures inside `MockupSession`. Supports `schemaVersion: "2.0"` multi-shot storyboards (`shots[]` up to `32`, `kind: "device"`, zero-cost `kind: "graphic"`, and `kind: "footage"`), multi-device layers (`shot.devices[]`, 1-4 devices sorted by `zIndex`), `transitionTimingMode: "overlap"` (default) vs `"preserve_total"` (pads `shot[i].frameCount` by `nextShot.transitionIn.overlapFrames` so `outputDurationSec === sum(baseFrameCounts)/fps`), normalized `viewport` camera solving, `framing`, `focusRect`, `beatSync`, 6 lighting presets plus spherical lights, 4x RGSS MSAA screen masks, and 3x3 planar homographies in RAM/disk LRU cache.
+2. **Step 2 (Linear Screen Composite, Pass-2 FX & Backgrounds, Cached):** Trims and normalizes VFR/CFR screen clips (`screenSegment`), applies Pass-2 `screenPatchRects` (`mode: "edge_sample"` / `"solid"`), `screenDimKeyframes`, `screenBlurKeyframes`, `screenRedactRects`, linear-light clamped anisotropic filtering, per-device optical bokeh (`blurKeyframes`, `opacityKeyframes`), backgrounds with `backgroundOrbs[]`, and commits an intermediate MP4 (`Step2Cache`) sharing the global disk LRU budget.
+3. **Step 3 (Kinetic Typography, Per-Shot Scrims, Transitions & 48 kHz Audio):** Dynamically loads `@napi-rs/canvas`, renders Vietnamese typography presets (`editorial_clean`, `minimal_keynote`, `editorial_serif`, `bold_campaign`), shot-relative `localStartSec`/`localEndSec` overlay windows, per-shot `shot.edgeScrims` (frameless typography with `textShadow: true` on footage, explicit `[]` on bright 3D shots), `highlightSweep.direction` (`"left_to_right"` \| `"right_to_left"`), `odometer.digitHeightFactor` (`[0.8, 2.0]`) and `odometer.staggerPerDigit` (`[0, 0.5]`), `callout_pointer`, `lens_magnifier`, `route_trace`, `pulse_beacon`, `ui_popout`, `donut_chart`, `counter`, `motion_asset`, transitions, and FFmpeg audio mixing (`clipAudio`, `bgm`, `voiceover` with `ducking`, up to `32` `sfx[]` cues, and `normalizeLoudness: true` forcing `-14 LUFS` at `48 kHz` stereo).
+
+`critiqueScene` returns `timelineSummary` alongside v4.0.0 checks: `OVERLAY_OUTSIDE_SHOT_WINDOW` (`error`), `FOOTAGE_TEXT_NO_CONTRAST_GUARD` (`warning`), `AUDIO_EXCEEDS_VIDEO_DURATION` (`warning`), and `OPAQUE_LOGO_ON_COLORED_BG` (`warning`).
 
 Full backwards compatibility is preserved for `schemaVersion: "1.0"` scenes and v1 APIs.
 
@@ -57,10 +55,10 @@ Standard install:
 npm install vita-mockup-3d
 ```
 
-Restricted sandboxes (`EALLOWREMOTE`):
+Restricted sandboxes (`EALLOWREMOTE` requires `curl` -> local `.tgz`; never run bare `npm install https://...`):
 
 ```bash
-curl -fsSL -o vita-mockup-3d.tgz https://github.com/doananhhung/vita-mockup-3d/releases/download/v2.6.0/vita-mockup-3d-2.6.0.tgz
+curl -fsSL -o vita-mockup-3d.tgz https://github.com/doananhhung/vita-mockup-3d/releases/download/v4.0.0/vita-mockup-3d-4.0.0.tgz
 npm install --no-audit --no-fund ./vita-mockup-3d.tgz
 rm -f ./vita-mockup-3d.tgz
 ```
@@ -71,36 +69,33 @@ rm -f ./vita-mockup-3d.tgz
 # 1. Verify runtime, WASM SIMD, FFmpeg, Canvas fonts, and bundled assets
 npx vita-mockup-3d preflight
 
-# 2. List bundled devices, lighting/typography presets, recipes, and guide topics
+# 2. List bundled devices, lighting/typography presets, recipes, grammars, and guides
 npx vita-mockup-3d devices
-
-# 3. Read concise domain theory by topic (8 topics: workflow | storytelling-and-copy | lighting | camera-and-shots | color-and-background | typography | audio-and-music | recipes)
+npx vita-mockup-3d grammars
 npx vita-mockup-3d guide storytelling-and-copy
 
-# 4. Inspect a screen recording (technical metadata + functional segments/activity/palette)
-npx vita-mockup-3d inspect ./recording.mp4
-npx vita-mockup-3d analyze-app ./recording.mp4 --out ./app-map.png
+# 3. Inspect every input (video metadata + still-image logo hygiene) and deep-analyze recordings
+npx vita-mockup-3d inspect ./logo.png
+npx vita-mockup-3d analyze-app ./recording.mp4 --deep --heatmap ./ui-heatmap.png
 
-# 5. Validate schema AND run aesthetic critique with platform safe-zone checks
-npx vita-mockup-3d validate ./scene.v2.json --critique --safe-zone tiktok
-npx vita-mockup-3d critique ./scene.v2.json --safe-zone tiktok
+# 4. Compose adaptively from measured UI hotspots (resolveAdaptiveStoryAxes when flags omitted)
+npx vita-mockup-3d compose-from-app ./recording.mp4 --style <style> --camera-pack <camera> --text-pack <text> --fx-pack <fx> --aspect 9:16 --out ./scene.v1.json
 
-# 6. Render a 3x3 3-step contact sheet with dashed TikTok/Reels/Shorts safe-zone guides
-npx vita-mockup-3d contact-sheet --scene ./scene.v2.json --out ./sheet.png --safe-zone tiktok
+# 5. Align voiceover when transcribe_audio omits word timestamps
+npx vita-mockup-3d analyze-voice ./vo.wav
+npx vita-mockup-3d align-voice ./transcript.json --audio ./vo.wav --scene ./scene.v1.json --out ./scene.v1.aligned.json
 
-# 7. Render fast draft MP4 or final 1080p H.264 MP4
-npx vita-mockup-3d render --scene ./scene.v2.json --out ./draft.mp4 --draft
-npx vita-mockup-3d render --scene ./scene.v2.json --out ./final.mp4
+# 6. Validate strictly (prints timelineSummary), render contact sheet, and encode MP4
+npx vita-mockup-3d validate ./scene.v1.aligned.json --critique --strict --safe-zone tiktok
+npx vita-mockup-3d contact-sheet --scene ./scene.v1.aligned.json --out ./sheet.png --safe-zone tiktok
+npx vita-mockup-3d render --scene ./scene.v1.aligned.json --out ./draft.mp4 --draft
+npx vita-mockup-3d render --scene ./scene.v1.aligned.json --out ./final.mp4
 
-# 8. Visual Self-Correction & Reference Verification (v2.3.0)
+# 7. Visual Self-Correction & Benchmarks
 npx vita-mockup-3d analyze-ref ./reference.mp4 --out ./ref-storyboard.png
-npx vita-mockup-3d probe --scene ./scene.v2.json --time 10.6 --out ./probe.png
+npx vita-mockup-3d probe --scene ./scene.v1.aligned.json --time 3.2 --uv-grid --out ./probe.png
 npx vita-mockup-3d diff-scene ./scene.v1.json ./scene.v2.json
 npx vita-mockup-3d compare ./v1.mp4 ./v2.mp4 --out ./compare.png --diff-mask
-npx vita-mockup-3d compose --theme midnight_dark --blueprint launch_multi_act --aspect 9:16 --out ./scene.v1.json
-
-# 9. Run standardized benchmarks (v1 GS-1 or v2 3-shot commercial)
-npx vita-mockup-3d bench --duration 5 --aniso-ab
 npx vita-mockup-3d bench --v2 --duration 8
 ```
 
@@ -124,7 +119,7 @@ const scene = getRecipeTemplate("fintech_trust");
 scene.screenClip = { path: "./recording.mp4", keepAudio: false };
 
 const report = await critiqueScene({ scene, safeZone: "tiktok" });
-if (!report.ok) console.log(report.issues);
+if (!report.ok) console.log(report.issues, report.timelineSummary);
 
 await renderContactSheet({ scene, outputPath: "./out/sheet.png", safeZone: "tiktok" });
 const video = await renderVideo({ scene, outputPath: "./out/final.mp4" });

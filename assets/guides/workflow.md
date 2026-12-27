@@ -1,39 +1,45 @@
-# Quy Trình Tương Tác & Dựng Video 3 Bước (`workflow`)
+# Quy Trình Tương Tác & Dựng Video 3 Bước (`workflow`, `v4.0.0`)
 
-## Hai Chế Độ Làm Việc Với Người Dùng
+## Giao Thức Đạo Diễn Lai Ưu Tiên UI (Zero-Hint Intent Routing)
 
-1. **Chế độ hỏi làm rõ 1 vòng (mặc định):** Khi người dùng gửi clip màn hình kèm mô tả ngắn, hỏi gọn 1 vòng tối đa 3 đến 4 câu qua công cụ `Ask to clarify`:
-   - Mục tiêu video (giới thiệu tính năng, tải app, ra mắt bản mới).
-   - Phong cách hình ảnh (tối giản sáng, công nghệ nền tối, ấm áp, năng động, tài chính tin cậy).
-   - Tỷ lệ xuất (9:16 TikTok/Reels/Shorts, 4:5 Feed, 1:1, 16:9).
-   - Nhu cầu chữ quảng cáo, nhạc nền và giọng đọc.
-2. **Chế độ tự làm thẳng:** Khi người dùng nói rõ "làm luôn đừng hỏi lại" hoặc đã ghi đủ thông tin, chạy `analyze-app <clip.mp4> --out app-map.png`, đọc `guide storytelling-and-copy`, khởi tạo khung đa hồi bằng `compose --theme <recommendedTheme> --blueprint launch_multi_act` (hoặc `feature_macro_dof`) rồi dựng ngay.
+Khi người dùng gửi `[clip quay màn hình UI + ảnh sản phẩm/bối cảnh thật + logo]` kèm mô tả ngắn (dù không nhắc chữ "Diffusion" hay "voiceover"), tự động chạy luồng thương mại lai bằng nguyên thủy `v4.0.0`:
 
-## Trình Tự Thực Thi Chuẩn
+1. **Cài gói cục bộ trong Sandbox (`EALLOWREMOTE`):** Tải tệp nén bằng `curl` rồi chạy `npm install --no-audit --no-fund ./vita-mockup-3d.tgz`. Không chạy trần `npm install https://...`.
+2. **Kiểm tra mọi tệp đầu vào bằng `inspect`:** Đọc trực tiếp `isImage`, `hasAlphaChannel`, `hasTransparentPixels`, `opaqueCornerUniformity`, `cornerRgb`, `likelyOpaqueCard` và `recommendedLogoAction` (`"ready"` hoặc `"strip_solid_bg_or_match_bg"`). Không tự viết script PIL để kiểm tra nền trong suốt.
+3. **Bóc tách UI chuyên sâu:** Chạy `npx vita-mockup-3d analyze-app <clip.mp4> --deep --heatmap ui-heatmap.png` để lấy `cleanEndSec`, `detectedStatusBarArtifacts`, `hotspotUvRect`, `safeTextRegions` và `recommendedPalette`.
+4. **Sinh tài nguyên mới tiết kiệm ngân sách:**
+   - **1 voiceover liền mạch:** Chạy `analyze-voice <vo.wav>` và `align-voice --audio` vì `transcribe_audio` của Vita Dream Sandbox không trả `words[]`.
+   - **1 clip Diffusion tập trung** cho hook mở đầu hoặc cảnh kết (nối match-cut mượt sang cảnh 3D).
+   - **1 nhạc nền không lời (BGM)** khớp BPM qua `beatSync`, bật `normalizeLoudness: true` (xuất `48 kHz` stereo).
+5. **Dựng cảnh thuần từ hotspot và nguyên thủy:** Dùng `compose-from-app` (bỏ cờ trục để `resolveAdaptiveStoryAxes` tự chọn hoặc truyền `<style> <camera> <text> <fx>`).
 
-1. Chạy `npx vita-mockup-3d preflight`, `npx vita-mockup-3d inspect <clip.mp4>` và `npx vita-mockup-3d analyze-app <clip.mp4> --out app-map.png` một lần đầu phiên để xác nhận thời lượng, VFR, bảng màu chủ đạo (`recommendedPalette`) và khoảnh khắc UI chuyển động mạnh nhất (`heroSegmentIndex`).
-2. Đọc `npx vita-mockup-3d guide storytelling-and-copy` để chọn 2 đến 3 điểm đắt giá (tránh liệt kê từng tab), sau đó tra thêm chủ đề cần chỉnh (`lighting`, `camera-and-shots`, `color-and-background`, `typography`, `audio-and-music`, `recipes`).
-3. Khởi tạo tệp phiên bản `scene.v1.json` từ `compose` (không ghi đè bản đã duyệt; mỗi lần sửa tăng lên `scene.v2.json`, `scene.v3.json`).
-4. Chạy `npx vita-mockup-3d validate scene.v1.json --critique` để bắt sớm cả lỗi hình học/tương phản lẫn cảnh báo đơn điệu/trùng hiệu ứng (`MONOTONOUS_SHOT_LAYOUT`, `REPETITIVE_MOTION_PRESET`, `MISSING_VISUAL_VARIETY`, `TEXT_ON_EVERY_SHOT`, `REPETITIVE_OVERLAY_ANIMATION`). Chỉ thêm `--safe-zone tiktok` khi xuất riêng cho TikTok.
-5. Xuất lưới 3x3 kiểm tra bằng mắt trước khi render MP4: `npx vita-mockup-3d contact-sheet --scene scene.v1.json --out sheet.v1.png`.
-6. Xuất nhanh bản nháp `--draft` khi cần duyệt chuyển động, sau đó xuất MP4 thành phẩm.
+## Nguyên Tắc Cứng Về Bảo Toàn Tài Sản Tham Chiếu
 
-## Vòng Lặp Tự Nhận Lỗi & Đối Chiếu Thị Giác (`v2.3.0`)
+> [!IMPORTANT]
+> Không bao giờ âm thầm che, làm mờ, xóa hay bóp méo logo thương hiệu/đối tác thật hoặc chi tiết sản phẩm/phương tiện thật trong ảnh tham chiếu do người dùng cung cấp. Ví dụ thực tế: xe Green SM là xe VinFast nên bắt buộc giữ nguyên logo VinFast và chi tiết vô lăng thật.
 
-1. **Khi có video mẫu tham chiếu:** Chạy `npx vita-mockup-3d analyze-ref <ref.mp4> --out ref.png` để trích mốc cắt cảnh, bảng màu và độ sáng từng cảnh trước khi viết JSON.
-2. **Khi người dùng báo lỗi ở một mốc giây:** Chạy `npx vita-mockup-3d probe --scene scene.v1.json --time <giây> --out probe.png` để render 1 khung Full HD phủ lưới tọa độ `0.1-0.9` và khung `overlayId` trong dưới 1 giây.
-3. **Trước và sau khi vá `scene.v2.json`:** Chạy `npx vita-mockup-3d diff-scene scene.v1.json scene.v2.json` để biết đúng bước cần render lại và danh sách mốc giây cần đối chiếu, rồi chạy `npx vita-mockup-3d compare <a.mp4> <b.mp4> --out cmp.png --diff-mask` để xác minh thay đổi song song kèm điểm SSIM.
+- **Chỉ tự động làm sạch rác hệ điều hành trên clip quay màn hình:** Dùng `screenPatchRects` cho chấm đỏ ghi màn hình và cắt `endSec <= cleanEndSec` để bỏ thanh Control Center.
+- **Chi tiết thẩm mỹ tùy chọn trong ảnh tham chiếu** (như biển số nước ngoài hoặc watermark góc ảnh biên tập): giữ nguyên bản gốc khi xuất video và gửi kèm một gợi ý tùy chọn ngắn gọn sau bàn giao (**post-delivery optional suggestion**) hỏi người dùng có muốn sửa riêng cảnh đó hay không.
+
+## Trình Tự Thực Thi Chuẩn (`v4.0.0`)
+
+1. Chạy `preflight`, `inspect` trên từng ảnh/video và `analyze-app <clip.mp4> --deep --heatmap ui-heatmap.png`.
+2. Đọc `guide storytelling-and-copy` và chạy `grammars` nếu cần xem các trục; tra thêm các chủ đề khác theo đúng phần cần chỉnh (`lighting`, `camera-and-shots`, `color-and-background`, `typography`, `audio-and-music`, `recipes`).
+3. Khởi tạo `scene.v1.json` (mỗi vòng sửa tăng phiên bản `scene.v2.json`, không ghi đè bản đã duyệt) qua `compose-from-app <clip.mp4> --style <style> --camera-pack <camera> --text-pack <text> --fx-pack <fx> --aspect 9:16 --out scene.v1.json` hoặc bỏ cờ trục để `resolveAdaptiveStoryAxes` tự thích ứng.
+4. Khi khớp thời lượng với giọng đọc, đặt `transitionTimingMode: "preserve_total"` (mặc định `"overlap"` rút ngắn tổng thời lượng theo phần chồng cảnh), kiểm tra `timelineSummary`, và ưu tiên `localStartSec`/`localEndSec` theo `shotId` thay vì `startSec`/`endSec` tuyệt đối.
+5. Chạy `npx vita-mockup-3d validate scene.v1.json --critique --strict` để bắt sớm 4 mã mới của `v4.0.0` (`OVERLAY_OUTSIDE_SHOT_WINDOW`, `FOOTAGE_TEXT_NO_CONTRAST_GUARD`, `AUDIO_EXCEEDS_VIDEO_DURATION`, `OPAQUE_LOGO_ON_COLORED_BG`) cùng 5 cảnh báo chống đơn điệu.
+6. Kiểm tra lưới 3x3 bằng `contact-sheet`, xem cận tọa độ bằng `probe --uv-grid`, duyệt nhanh bằng `--draft`, rồi render thành phẩm MP4.
+
+## Vòng Lặp Tự Kiểm Chứng & So Sánh
+
+1. **Video tham chiếu:** `npx vita-mockup-3d analyze-ref <ref.mp4> --out ref.png`.
+2. **Soi 1 khung Full HD kèm lưới UV:** `npx vita-mockup-3d probe --scene scene.v1.json --time <giây> --uv-grid --out probe.png`.
+3. **Lập kế hoạch sửa & đối chiếu:** `diff-scene scene.v1.json scene.v2.json` phân loại đúng bước mất cache (`shot.edgeScrims` là `step3_only`; `transitionTimingMode` là `step1`), sau đó `compare <a.mp4> <b.mp4> --out cmp.png --diff-mask` trả điểm SSIM.
 
 ## Nguyên Tắc Tái Dùng Bộ Đệm 3 Bước
 
 | Bước | Thành phần quyết định cache | Khi chỉnh sửa |
 | :--- | :--- | :--- |
-| Bước 1 (3D & Ánh sáng) | Thiết bị, độ phân giải, `viewport` / `framing`, `shots[]` & `devices[]`, góc quay, đèn, bóng | Chỉ chạy lại đúng thiết bị/cảnh thay đổi; cảnh `kind: "graphic"` bỏ qua Bước 1 (`0ms`). |
-| Bước 2 (Màn hình & Nền) | Clip màn hình, `screenSegment`, phản chiếu kính, `background`, `backgroundOrbs`, `blurKeyframes`, `opacityKeyframes` | Giữ nguyên Bước 1, chỉ ghép lại Bước 2. |
-| Bước 3 (Chữ & Âm thanh) | `overlays` (bao gồm `donut_chart`, `counter`, `callout`, `keyframes` 2D), `typographyPreset`, `edgeScrims`, `transitionIn`, `audio` & `sfx[]` | Trúng đệm Bước 1 và Bước 2, chỉ chạy Bước 3 trong vài giây. |
-
-## Phối Hợp Công Cụ Hệ Sinh Thái Vita
-
-- Tạo ảnh nền bằng `Generate images`, sau đó đưa vào `background.type: "image"` kèm `blur`, `dim`, `vignette`.
-- Tạo nhạc nền không lời bằng `Generate music` rồi nối vào `audio.bgm`.
-- Tạo giọng đọc tiếng Việt bằng `Generate speech` rồi nối vào `audio.voiceover` (tự bật `ducking` hạ nhạc khi có lời).
+| Bước 1 (3D & Ánh sáng) | Thiết bị, độ phân giải, `viewport` / `framing`, `shots[]` & `devices[]`, góc quay, đèn, bóng, `transitionTimingMode` | Chỉ chạy lại đúng thiết bị/cảnh thay đổi; cảnh `kind: "graphic"` và `kind: "footage"` bỏ qua Bước 1 (`0ms`). |
+| Bước 2 (Màn hình & Nền) | Clip màn hình, `screenSegment`, `screenPatchRects`, `screenDimKeyframes`, `screenBlurKeyframes`, `screenRedactRects`, phản chiếu kính, `background`, `backgroundOrbs`, `blurKeyframes`, `opacityKeyframes` | Giữ nguyên Bước 1, chỉ ghép lại Bước 2. |
+| Bước 3 (Chữ & Âm thanh) | `overlays` (`localStartSec`/`localEndSec`, `highlightSweep.direction`, `odometer.digitHeightFactor`, `odometer.staggerPerDigit`), `typographyPreset`, `edgeScrims` cấp scene và `shot.edgeScrims`, `transitionIn`, `audio` & `sfx[]` (tối đa `32`), `normalizeLoudness` (`48 kHz` stereo) | Trúng đệm Bước 1 và Bước 2, chỉ chạy Bước 3 trong vài giây. |
