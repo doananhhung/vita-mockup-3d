@@ -326,7 +326,9 @@ function appendFinalAudioMix(
   mixInputs: string[],
   normalizeLoudness: boolean,
 ): string {
-  const postChain = normalizeLoudness ? "alimiter=limit=0.95,loudnorm=I=-14:TP=-1.5:LRA=11" : "alimiter=limit=0.95";
+  const postChain = normalizeLoudness
+    ? "alimiter=limit=0.95,loudnorm=I=-14:TP=-1.5:LRA=11,aformat=sample_rates=48000:channel_layouts=stereo"
+    : "alimiter=limit=0.95";
   if (mixInputs.length === 1) {
     filterParts.push(`${mixInputs[0]!}${postChain}[a_out]`);
   } else {

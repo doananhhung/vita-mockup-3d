@@ -13,6 +13,7 @@ const ffprobeStreamSchema = z.object({
   r_frame_rate: z.string().optional(),
   avg_frame_rate: z.string().optional(),
   duration: z.string().optional(),
+  nb_frames: z.string().optional(),
   pix_fmt: z.string().optional(),
   sample_rate: z.string().optional(),
   channels: z.number().int().optional(),
@@ -41,6 +42,194 @@ export interface MediaInfo {
   isVfr: boolean;
   hasAudio: boolean;
   audioCodec?: string;
+  isImage?: boolean;
+  hasAlphaChannel?: boolean;
+  hasTransparentPixels?: boolean;
+  opaqueCornerUniformity?: number;
+  cornerRgb?: [number, number, number];
+  likelyOpaqueCard?: boolean;
+  recommendedLogoAction?: "ready" | "strip_solid_bg_or_match_bg";
+}
+
+interface ImageHygieneInfo {
+  isImage: true;
+  hasAlphaChannel: boolean;
+  hasTransparentPixels: boolean;
+  opaqueCornerUniformity: number;
+  cornerRgb: [number, number, number];
+  likelyOpaqueCard: boolean;
+  recommendedLogoAction: "ready" | "strip_solid_bg_or_match_bg";
+}
+
+const STILL_IMAGE_CODECS = new Set(["png", "webp", "mjpeg", "jpeg", "gif", "bmp"]);
+const VIDEO_CONTAINER_FORMATS = new Set(["mov", "mp4", "m4a", "matroska", "webm", "avi", "flv", "mpegts"]);
+const IMAGE_ALPHA_PIX_FMT_RE = /^(?:rgba|bgra|argb|abgr|ya\d|yuva|gbrap|ayuv|p\d*a|pal8)/i;
+
+function isStillImageStream(params: {
+  codecName: string;
+  formatName: string | undefined;
+  durationSec: number;
+  nbFrames: string | undefined;
+  hasAudio: boolean;
+}): boolean {
+  if (params.hasAudio) return false;
+  const codec = params.codecName.trim().toLowerCase();
+  const formatTokens = (params.formatName ?? "")
+    .split(",")
+    .map((token) => token.trim().toLowerCase())
+    .filter((token) => token.length > 0);
+  if (formatTokens.some((token) => VIDEO_CONTAINER_FORMATS.has(token))) {
+    return false;
+  }
+  if (STILL_IMAGE_CODECS.has(codec)) {
+    return true;
+  }
+  const nbFramesNum = params.nbFrames !== undefined ? Number(params.nbFrames) : NaN;
+  const isSingleFrame = !Number.isFinite(nbFramesNum) || nbFramesNum <= 1;
+  const looksLikeImageFormat = formatTokens.some((token) => token === "image2" || token.endsWith("_pipe"));
+  return isSingleFrame && looksLikeImageFormat && params.durationSec <= 0.05;
+}
+
+function histogramMedian(hist: Uint32Array, total: number): number {
+  if (total <= 0) return 0;
+  const mid = Math.floor((total - 1) / 2);
+  let acc = 0;
+  for (let v = 0; v < 256; v++) {
+    acc += hist[v] ?? 0;
+    if (acc > mid) return v;
+  }
+  return 0;
+}
+
+async function decodeFirstFrameRgba(filePath: string, width: number, height: number): Promise<Buffer> {
+  const args = ["-v", "error", "-i", filePath, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"];
+  const proc = spawn("ffmpeg", args, { stdio: ["ignore", "pipe", "pipe"] });
+  const chunks: Buffer[] = [];
+  let stderrBuf = "";
+  proc.stdout.on("data", (chunk: Buffer) => chunks.push(chunk));
+  proc.stderr.on("data", (chunk: Buffer) => {
+    stderrBuf += chunk.toString("utf8");
+  });
+  const code = await new Promise<number | null>((resolve, reject) => {
+    proc.on("error", reject);
+    proc.on("close", resolve);
+  });
+  if (code !== 0) {
+    throw new Error(
+      `Failed to decode still image "${filePath}" for hygiene inspection (ffmpeg code ${code}): ${stderrBuf.trim()}`,
+    );
+  }
+  const decoded = Buffer.concat(chunks);
+  const expected = width * height * 4;
+  if (decoded.byteLength !== expected) {
+    throw new Error(
+      `Decoded still image "${filePath}" produced ${decoded.byteLength} bytes, expected ${expected} (${width}x${height}x4)`,
+    );
+  }
+  return decoded;
+}
+
+async function inspectStillImageHygiene(
+  filePath: string,
+  width: number,
+  height: number,
+  pixelFormat: string,
+): Promise<ImageHygieneInfo> {
+  const rgba = await decodeFirstFrameRgba(filePath, width, height);
+  let hasTransparentPixels = false;
+  for (let i = 3; i < rgba.byteLength; i += 4) {
+    if ((rgba[i] ?? 255) < 250) {
+      hasTransparentPixels = true;
+      break;
+    }
+  }
+
+  const stripW = Math.max(1, Math.round(width * 0.05));
+  const stripH = Math.max(1, Math.round(height * 0.05));
+  const histR = new Uint32Array(256);
+  const histG = new Uint32Array(256);
+  const histB = new Uint32Array(256);
+  const allHistR = new Uint32Array(256);
+  const allHistG = new Uint32Array(256);
+  const allHistB = new Uint32Array(256);
+  let totalCornerPixels = 0;
+  let opaqueCornerPixels = 0;
+
+  for (let y = 0; y < height; y++) {
+    const inVertStrip = y < stripH || y >= height - stripH;
+    if (!inVertStrip) continue;
+    const rowOff = y * width;
+    for (let x = 0; x < width; x++) {
+      const inHorizStrip = x < stripW || x >= width - stripW;
+      if (!inHorizStrip) continue;
+      const off = (rowOff + x) * 4;
+      const r = rgba[off] ?? 0;
+      const g = rgba[off + 1] ?? 0;
+      const b = rgba[off + 2] ?? 0;
+      const a = rgba[off + 3] ?? 255;
+      totalCornerPixels += 1;
+      allHistR[r] = (allHistR[r] ?? 0) + 1;
+      allHistG[g] = (allHistG[g] ?? 0) + 1;
+      allHistB[b] = (allHistB[b] ?? 0) + 1;
+      if (a >= 250) {
+        opaqueCornerPixels += 1;
+        histR[r] = (histR[r] ?? 0) + 1;
+        histG[g] = (histG[g] ?? 0) + 1;
+        histB[b] = (histB[b] ?? 0) + 1;
+      }
+    }
+  }
+
+  const refCount = opaqueCornerPixels > 0 ? opaqueCornerPixels : totalCornerPixels;
+  const cornerRgb: [number, number, number] =
+    opaqueCornerPixels > 0
+      ? [histogramMedian(histR, refCount), histogramMedian(histG, refCount), histogramMedian(histB, refCount)]
+      : [
+          histogramMedian(allHistR, refCount),
+          histogramMedian(allHistG, refCount),
+          histogramMedian(allHistB, refCount),
+        ];
+
+  let uniformOpaqueCorners = 0;
+  if (totalCornerPixels > 0) {
+    const [refR, refG, refB] = cornerRgb;
+    for (let y = 0; y < height; y++) {
+      const inVertStrip = y < stripH || y >= height - stripH;
+      if (!inVertStrip) continue;
+      const rowOff = y * width;
+      for (let x = 0; x < width; x++) {
+        const inHorizStrip = x < stripW || x >= width - stripW;
+        if (!inHorizStrip) continue;
+        const off = (rowOff + x) * 4;
+        const a = rgba[off + 3] ?? 255;
+        if (a < 250) continue;
+        const dR = Math.abs((rgba[off] ?? 0) - refR);
+        const dG = Math.abs((rgba[off + 1] ?? 0) - refG);
+        const dB = Math.abs((rgba[off + 2] ?? 0) - refB);
+        if (Math.max(dR, dG, dB) <= 18) {
+          uniformOpaqueCorners += 1;
+        }
+      }
+    }
+  }
+
+  const opaqueCornerUniformity =
+    totalCornerPixels > 0 ? Number((uniformOpaqueCorners / totalCornerPixels).toFixed(4)) : 0;
+  const hasAlphaChannel = IMAGE_ALPHA_PIX_FMT_RE.test(pixelFormat);
+  const likelyOpaqueCard = !hasTransparentPixels && opaqueCornerUniformity >= 0.85;
+  const recommendedLogoAction: "ready" | "strip_solid_bg_or_match_bg" = likelyOpaqueCard
+    ? "strip_solid_bg_or_match_bg"
+    : "ready";
+
+  return {
+    isImage: true,
+    hasAlphaChannel,
+    hasTransparentPixels,
+    opaqueCornerUniformity,
+    cornerRgb,
+    likelyOpaqueCard,
+    recommendedLogoAction,
+  };
 }
 
 function parseRationalFps(raw: string | undefined): number {
@@ -57,6 +246,7 @@ function parseRationalFps(raw: string | undefined): number {
 
 /**
  * Inspects a video or image file via `ffprobe` to detect resolution, duration, VFR, and audio.
+ * Still images are additionally inspected with a 1-frame RGBA decode for transparency and corner-card hygiene.
  */
 export async function inspectMedia(filePath: string): Promise<MediaInfo> {
   const { stdout } = await execFileAsync(
@@ -74,19 +264,32 @@ export async function inspectMedia(filePath: string): Promise<MediaInfo> {
   const avgFps = parseRationalFps(video.avg_frame_rate);
   const isVfr = rFps > 0 && avgFps > 0 && Math.abs(rFps - avgFps) / Math.max(rFps, avgFps) > 0.02;
   const durationSec = Number(video.duration ?? parsed.format?.duration ?? "0") || 0;
+  const videoCodec = video.codec_name ?? "unknown";
+  const pixelFormat = video.pix_fmt ?? "unknown";
+  const isImage = isStillImageStream({
+    codecName: videoCodec,
+    formatName: parsed.format?.format_name,
+    durationSec,
+    nbFrames: video.nb_frames,
+    hasAudio: Boolean(audio),
+  });
+  const imageHygiene = isImage
+    ? await inspectStillImageHygiene(filePath, video.width, video.height, pixelFormat)
+    : undefined;
 
   return {
     path: filePath,
     width: video.width,
     height: video.height,
-    videoCodec: video.codec_name ?? "unknown",
-    pixelFormat: video.pix_fmt ?? "unknown",
+    videoCodec,
+    pixelFormat,
     durationSec,
     rFrameRate: rFps,
     avgFrameRate: avgFps,
     isVfr,
     hasAudio: Boolean(audio),
     ...(audio?.codec_name ? { audioCodec: audio.codec_name } : {}),
+    ...(imageHygiene ?? {}),
   };
 }
 
