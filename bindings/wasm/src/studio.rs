@@ -43,16 +43,17 @@ impl ModelProfile {
 
     fn body(self, name: &str, m: &mut Material) {
         let (metal, rough, rgb) = match (self, name) {
-            (Self::Pro, "Anodized aluminum") => (0.76, 0.31, [0.217, 0.042, 0.058]),
-            (Self::Pro, "Metal tint") => (0.84, 0.21, [0.24, 0.044, 0.052]),
+            (Self::Pro, "Anodized aluminum") => (0.80, 0.32, [0.204, 0.039, 0.052]),
+            (Self::Pro, "Metal tint") => (0.87, 0.21, [0.22, 0.04, 0.048]),
             (Self::Pro, "Frosted glass") => (0.035, 0.52, [0.08, 0.014, 0.023]),
-            (Self::Pro | Self::Duo, "LED") => (0.0, 0.42, [0.72, 0.66, 0.48]),
-            (Self::Duo, "Titanium") => (0.86, 0.28, [0.64, 0.66, 0.69]),
-            (Self::Duo, "Frosted glass") => (0.035, 0.49, [0.72, 0.74, 0.77]),
-            (Self::Duo, "Metal tint") => (0.74, 0.25, [0.52, 0.55, 0.60]),
-            (Self::Galaxy, "Material_169") => (0.18, 0.45, [0.34, 0.43, 0.52]),
-            (Self::Galaxy, "Material_195") => (0.84, 0.29, [0.69, 0.79, 0.89]),
-            (Self::Galaxy, "Material_164") => (0.84, 0.23, [0.40, 0.52, 0.65]),
+            (Self::Duo, "LED") => (0.03, 0.38, [0.58, 0.49, 0.30]),
+            (Self::Pro, "LED") => (0.0, 0.42, [0.72, 0.66, 0.48]),
+            (Self::Duo, "Titanium") => (0.89, 0.26, [0.48, 0.51, 0.55]),
+            (Self::Duo, "Frosted glass") => (0.05, 0.49, [0.61, 0.63, 0.66]),
+            (Self::Duo, "Metal tint") => (0.80, 0.24, [0.42, 0.45, 0.50]),
+            (Self::Galaxy, "Material_169") => (0.20, 0.46, [0.30, 0.38, 0.47]),
+            (Self::Galaxy, "Material_195") => (0.89, 0.26, [0.48, 0.56, 0.66]),
+            (Self::Galaxy, "Material_164") => (0.88, 0.22, [0.32, 0.41, 0.52]),
             _ => return,
         };
         m.color = Rgb::linear(rgb[0], rgb[1], rgb[2]);
@@ -86,13 +87,18 @@ impl ModelProfile {
             return;
         }
         match name {
+            "LED lens" | "LED lens int" if matches!(self, Self::Duo) => {
+                m.opacity = 0.18;
+                m.color = Rgb::linear(0.66, 0.60, 0.49);
+                m.env_intensity = 0.54;
+            }
             "Camera sapphire miror" => {
                 m.opacity = 0.22;
-                m.roughness = 0.072;
+                m.roughness = 0.095;
                 m.metalness = 0.07;
                 m.color = Rgb::linear(0.008, 0.019, 0.039);
-                m.env_intensity = 0.68;
-                m.clearcoat = 0.27;
+                m.env_intensity = 0.56;
+                m.clearcoat = 0.22;
                 m.clearcoat_roughness = 0.075;
             }
             "Camera Lens" => {

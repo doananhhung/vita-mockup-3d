@@ -37,6 +37,12 @@ To reproduce a v2 scene from contrib.1, set the original light preset explicitly
 
 Use screen segments with fit set to contain when the source aspect differs. The wider Duo interior and the portrait cover have different ratios. The supplied finishes are artistic profiles. Check a real reference before using them to represent a specific retail color.
 
+## Reflections during a turn
+
+The Studio M environment uses wider, dimmer side panels and a softer horizontal falloff to spread specular highlights across more frames. The generator bakes this change into the HDR file. Other environments keep their own lighting. The body and optics profiles apply across lighting presets when the corresponding effects are enabled.
+
+When reviewing a change, compare a full turn with identical camera poses and source media. Check the rear panel as it crosses a light, the camera rings and the Duo flash. Check the display separately with both dark and light content. A change in whole-frame brightness also reflects changes in the projected silhouette.
+
 ## Maintenance
 
 Preserve the original GLBs. Review material names, model dimensions and screen UVs before replacing a mesh. Re-run the studio-m and foldable tests. Changing the profile math also requires a cache version change. The six-panel studio environment was generated procedurally. Run `python scripts/build-studio-m.py` with NumPy to regenerate it.

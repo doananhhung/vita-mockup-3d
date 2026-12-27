@@ -1,6 +1,11 @@
 # Changelog
 
-## 3.0.0-contrib.3 - Unreleased
+## Unreleased
+
+- Softened moving reflections in Studio M and adjusted the finishes and camera optics of the three bundled phones. Screen glass and shadow formulas are unchanged.
+- Pass 1 cache format is now 9. Regenerate cached frames. Reopen older project bundles with the build that created them.
+
+## 3.0.0-contrib.3
 
 - Added the experimental project/v1 Node and CLI interfaces for brief or scene input, scoped edits, recording review, local bundles and output checks.
 - Added validateProjectScene for duration, format, CTA and moment constraints. See [Hybrid projects](docs/project-v1.md) for limits.

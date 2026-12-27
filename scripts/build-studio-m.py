@@ -22,13 +22,13 @@ def environment(width=1024):
         up = np.cross(normal, right)
         front = rays @ normal
         distance = np.maximum(0.001, front)
-        edge = (abs(rays @ right) / distance / w)**8 + (abs(rays @ up) / distance / h)**6
+        edge = (abs(rays @ right) / distance / w)**4 + (abs(rays @ up) / distance / h)**6
         mask = np.exp(-np.minimum(60, edge)) * (front > 0)
         rgb[:] += mask[..., None] * power * np.array(color)
 
-    panel([-0.85, 0.55, 1], 0.31, 0.81, 3.3, [1, 0.974, 0.96])
-    panel([1, 0.22, 0.29], 0.08, 1.8, 6.8, [0.9, 0.96, 1])
-    panel([-1, 0.1, -0.42], 0.135, 2, 5, [1, 0.93, 0.85])
+    panel([-0.85, 0.55, 1], 0.36, 0.81, 2.45, [1, 0.974, 0.96])
+    panel([1, 0.22, 0.29], 0.145, 1.8, 3.2, [0.9, 0.96, 1])
+    panel([-1, 0.1, -0.42], 0.19, 2, 3.15, [1, 0.93, 0.85])
     panel([0.32, 1, -0.35], 1.1, 0.23, 4, [1, 1, 1])
     panel([0.05, 0.36, -1], 0.54, 0.75, 1.4, [0.95, 0.98, 1])
     panel([0.6, -0.85, 0.15], 0.63, 0.065, 2, [0.85, 0.92, 1])
