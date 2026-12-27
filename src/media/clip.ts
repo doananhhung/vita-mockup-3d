@@ -3,7 +3,10 @@
  * and where the picture sits on the device screen. Video, preview and contact sheet all use it.
  */
 
-export type ClipFitMode = "contain" | "cover";
+export type ClipFitMode = "contain" | "cover" | "safe";
+
+/** Conservative centred content box. Keep full-bleed and legacy scenes unchanged. */
+export const SAFE_SCREEN_SCALE = 0.86;
 
 export type RenderWarningCode =
   | "CLIP_PADDED"
@@ -216,6 +219,13 @@ export function fitClip(
   const ratio = source.width / source.height / screenAspect;
   const visibleSource = { x: 0, y: 0, width: source.width, height: source.height };
   const screenRect = { x: 0, y: 0, width: texture.width, height: texture.height };
+  if (fit === "safe") {
+    screenRect.width = Math.max(1, Math.floor(texture.width * SAFE_SCREEN_SCALE * Math.min(1, ratio)));
+    screenRect.height = Math.max(1, Math.floor(texture.height * SAFE_SCREEN_SCALE / Math.max(1, ratio)));
+    screenRect.x = Math.floor((texture.width - screenRect.width) / 2);
+    screenRect.y = Math.floor((texture.height - screenRect.height) / 2);
+    return { fit, source, texture, visibleSource, screenRect };
+  }
   const bars =
     ratio > 1 ? texture.height - Math.round(texture.height / ratio) : texture.width - Math.round(texture.width * ratio);
   if (fit === "cover" || bars <= 2 * HAIRLINE_PX) {
@@ -258,6 +268,7 @@ export function screenFilters(fit: ScreenFit, padRgb: readonly number[], inputMa
 
 function fitWarnings({ fit, source, texture, visibleSource, screenRect }: ScreenFit): RenderWarning[] {
   const size = (s: Size): string => `${Math.round(s.width)}x${Math.round(s.height)}`;
+  if (fit === "safe") return [];
   if (fit === "contain") {
     const vertical = texture.height - screenRect.height;
     const horizontal = texture.width - screenRect.width;

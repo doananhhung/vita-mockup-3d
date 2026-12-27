@@ -1,5 +1,20 @@
 # AGENT_GUIDE.md: Operating `vita-mockup-3d` in Vita Dream Sandbox
 
+For a trusted Sandbox bundle, run `node setup.mjs` before editing. Keep the CLI path printed by setup. Run `node CLI` from the project directory. Never use the parent workspace for installation. For a loose tarball create a fresh project with a private package.json first. New direct and compose recordings default to safe fit with white padding. For hand-authored website scenes explicitly use safe fit and match padRgb to the page. Inspect displayRisks for projected cropping at sampled frames and motion keys. Review intentional close-ups against the required controls. To retain the renderer, export with `handoff scene.json --tarball renderer.tgz --out editable`. Send the entire fresh folder, excluding cache and runtime directories.
+
+### Verify claims against the final MP4
+
+For each caption about a selected option, price or completed action, identify the supporting UI state in the recording. On the exported timeline inspect the first and last visible caption frames, both sides of each UI change and any transition in between. Include fades and held frames. A contact sheet can miss a two-frame mismatch. For example, if the selected colour still reads Sky Blue, delay Urban Mint until the selection and car both change. End it before the next selection. Omit a redundant caption if the UI already says it. If the evidence is unclear, use neutral wording or ask for confirmation.
+
+After a cut, retime, recording swap or camera edit, check again in the rendered MP4. Record the checked time ranges and any uncertainty. Neither `validate --critique` nor `moments --confirm` verifies the meaning of copy. See `guide storytelling-and-copy` for a frame-by-frame check.
+
+### Screen controls and editable handoff
+
+Check the first and last visible UI in each shot. In a v2 scene, set `screenSegment.fit` to `"safe"` for a website with controls near the camera or corners. Set `padRgb` to the surrounding app colour, e.g. `[255,255,255]` for white. Use the same choice on `coverScreenSegment` if applicable. Safe fit centres the complete recording at 86% of its contained size. Review small type again after scaling. `validate scene.json --critique` lists potential display risks separately from social platform safe zones. These are framing reminders, not OCR or a camera visibility guarantee.
+
+Render only the number of videos requested. For editable delivery, run `vita-mockup-3d handoff scene.json --out editable` from the scene working directory. Use a fresh output directory. Zip the complete folder, including scene.json, assets, README.txt and manifest.json. Reopen from inside the extracted folder. Keep each draft in a separate folder. Only include assets you may redistribute. System fonts, the renderer and external authoring scripts are not embedded. Preserve the matching renderer for unpublished builds.
+
+
 For iterative drafts and scoped edits, see [Hybrid projects](docs/project-v1.md). Use a separate project root, explicit frame constraints and one version per idea. Review recording evidence before confirming. Only record an approval when the creator chose that version.
 
 For schema 2.0, start with [Studio M](docs/studio-m.md). Keep the selected device and light rig when editing. Adjust `lighting.effects` selectively. Set `glassReflectionIntensity` to 0 for a glare-free display. Use `fit: "contain"` for a portrait recording on the Duo main screen and supply a cover clip when available.
@@ -10,7 +25,7 @@ Follow this playbook when building 3D device mockup commercials in a CPU-only sa
 
 1. **Install the package file:** if you were given a `vita-mockup-3d-*.tgz`, install that file and do not download another one, because a release with a similar number may lack features described here. Without a file, take the newest one from the project's GitHub releases page.
    ```bash
-   npm install --no-audit --no-fund ./vita-mockup-3d-*.tgz
+   npm install --prefix . --workspaces=false --ignore-scripts --no-audit --no-fund ./vita-mockup-3d-*.tgz
    ```
 2. **Never grep `dist/scene/schema.d.ts`:** Run `npx vita-mockup-3d schema` (or `schema overlay` / `schema shot`) for the complete compact JSON field reference (`< 80` lines).
 3. **Never write ad-hoc `ffmpeg`/`PIL` frame-check scripts:** Use `npx vita-mockup-3d probe --scene scene.v1.json --time 2.5 --out probe.png` (1 Full HD frame with `0.1-0.9` grid + `overlayId`/`screen` boxes in `< 1s`), `contact-sheet`, `analyze-ref <ref.mp4>`, `diff-scene`, and `compare <a.mp4> <b.mp4> --out cmp.png --diff-mask`. Looking at the recording itself is another matter: `analyze-app` gives the times of its changes, and a frame taken out with FFmpeg at such a time shows a tap.

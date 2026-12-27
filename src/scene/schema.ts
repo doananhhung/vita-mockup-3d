@@ -523,7 +523,7 @@ export const screenSegmentSchema = strictV2({
     holdEndFrame: z.boolean().default(true),
     keepAudio: z.boolean().default(true),
     /** `contain` shows the whole clip and pads; `cover` fills the screen and crops centrally. */
-    fit: z.enum(["contain", "cover"]).default("contain"),
+    fit: z.enum(["contain", "cover", "safe"]).default("contain"),
     padRgb: rgbTupleSchema.default([0, 0, 0]),
   })
   .refine((seg) => seg.endSec === undefined || seg.endSec > seg.startSec, {

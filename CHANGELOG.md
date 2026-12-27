@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.0.0-rc.2
+
+- Inset new recordings in direct and compose. Existing scenes keep their fit.
+- Report possible UI cropping at sampled frames and camera motion keys in displayRisks.
+- Export editable scenes with relative asset paths and hashes. Use handoff --tarball to include a matching renderer and an isolated installer.
+- Add final-frame checks for captions that describe a changing UI state.
+
 ## 3.0.0-rc.1
 
 - Reuse one decoded phone body per compositor for held poses within the configured cache budget. Adapt inflation buffers to recent frames.

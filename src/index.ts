@@ -204,7 +204,7 @@ export { hashRecording, type IssueFix, type MomentIssue, type MomentIssueCode, t
 export { analyzeRecording, type AnalyzeRecordingOptions, type RecordingAnalysis, type RecordingEvent } from "./director/recording.js";
 export { confirmRecordings, reviewMoments, swapRecording, type MomentMatch, type ReviewMomentsResult, type SwapRecordingResult } from "./director/swap.js";
 export {
-  APPROVAL_PARTS, approveScene, compareWithApproval, isApproval, keepApprovedFiles, parseApprovalParts, restoreApproved,
+  APPROVAL_PARTS, handoffScene, approveScene, compareWithApproval, isApproval, keepApprovedFiles, parseApprovalParts, restoreApproved,
   type ApprovalAllowance, type ApprovalChange, type ApprovalPart, type ApprovalReport, type RestoredScene, type SceneApproval,
 } from "./director/approved.js";
 export { adBriefSchema, directAd, draftBrief, type AdBrief, type AdBriefInput, type DirectAdOptions, type DirectAdResult, type DirectorDecision } from "./director/direct.js";

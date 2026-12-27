@@ -2,6 +2,23 @@
 
 Máy tính được góc quay, thời lượng và chỗ đặt chữ. Chọn điều đáng kể và viết lời là việc của người làm hoặc Agent. Tài liệu này giúp phần đó. Phần viết chữ dựa trên hướng dẫn của Hùng Đoàn trong bản 2.5.0.
 
+## Đối chiếu chữ quảng cáo với màn hình
+
+Với mỗi dòng chữ mô tả trạng thái cụ thể, xác định chi tiết nào trên màn hình chứng minh điều đó. Tên màu phải khớp cả lựa chọn và màu xe. Giá phải đúng phiên bản sản phẩm. Chỉ hiện “Đã thanh toán” khi giao diện xác nhận thành công.
+
+1. Xác định lúc trạng thái bắt đầu và kết thúc trong clip nguồn. Sau khi cắt, đổi tốc độ hoặc giữ hình, đối chiếu lại theo thời gian của MP4 xuất ra.
+2. Xem khung đầu và cuối còn thấy chữ, kể cả lúc chữ mờ dần. Xem từng khung quanh mỗi lần UI đổi trong khoảng đó. Kiểm tra cả khi camera phóng to hoặc chữ che nhãn gốc.
+3. Nếu chữ xuất hiện sớm, lùi thời điểm hiện. Nếu UI đổi trước khi chữ biến mất, kết thúc chữ sớm hơn. Bỏ nhãn lặp lại khi người xem đã đọc được trên màn hình. Nếu chưa đủ căn cứ, dùng lời trung tính hoặc hỏi lại.
+4. Render lại và ghi mốc đã kiểm tra cùng chỗ còn nghi ngờ. Lặp lại sau khi đổi clip, camera, nhịp cắt hoặc nội dung chữ.
+
+Ví dụ ở 30 fps, nếu khung 52 và 53 còn là Sky Blue, khung 54 mới đổi sang Urban Mint thì nhãn Urban Mint chỉ được xuất hiện từ giây 1,8. Để xem các khung 52–55, đếm từ 0, chạy lệnh sau với tên MP4 thực tế.
+
+```sh
+ffmpeg -v error -i output.mp4 -vf "select='between(n,52,55)'" -fps_mode passthrough -start_number 52 check-%03d.png
+```
+
+`validate --critique` kiểm tra bố cục. `moments --confirm` ghi nhận các mốc. Cả hai đều chưa xác minh được ý nghĩa của câu chữ.
+
 ## Chọn điều để kể
 
 Đừng đi lần lượt từng tab. Xem `analyze-app`, rồi trả lời ba câu:

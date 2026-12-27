@@ -1,5 +1,14 @@
 # vita-mockup-3d
 
+For a trusted Sandbox bundle, run `node setup.mjs` before editing. Keep the CLI path printed by setup. Run `node CLI` from the project directory. Never use the parent workspace for installation. For a loose tarball create a fresh project with a private package.json first. New direct and compose recordings default to safe fit with white padding. For hand-authored website scenes explicitly use safe fit and match padRgb to the page. Inspect displayRisks for projected cropping at sampled frames and motion keys. Review intentional close-ups against the required controls. To retain the renderer, export with `handoff scene.json --tarball renderer.tgz --out editable`. Send the entire fresh folder, excluding cache and runtime directories.
+
+### Screen controls and editable handoff
+
+Check the first and last visible UI in each shot. In a v2 scene, set `screenSegment.fit` to `"safe"` for a website with controls near the camera or corners. Set `padRgb` to the surrounding app colour, e.g. `[255,255,255]` for white. Use the same choice on `coverScreenSegment` if applicable. Safe fit centres the complete recording at 86% of its contained size. Review small type again after scaling. `validate scene.json --critique` lists potential display risks separately from social platform safe zones. These are framing reminders, not OCR or a camera visibility guarantee.
+
+Render only the number of videos requested. For editable delivery, run `vita-mockup-3d handoff scene.json --out editable` from the scene working directory. Use a fresh output directory. Zip the complete folder, including scene.json, assets, README.txt and manifest.json. Reopen from inside the extracted folder. Keep each draft in a separate folder. Only include assets you may redistribute. System fonts, the renderer and external authoring scripts are not embedded. Preserve the matching renderer for unpublished builds.
+
+
 [Studio M settings and migration](docs/studio-m.md) covers the default v2 finish, camera glass, screen reflections and floating shadows for all three bundled devices.
 
 CPU-only 3-step 3D device mockup commercial video renderer built in Rust (WebAssembly SIMD `v128`) and TypeScript for GPU-free sandboxes such as Vita Dream (Linux ARM64, 2 vCPU).
@@ -46,7 +55,7 @@ npm install vita-mockup-3d
 Restricted sandboxes (`EALLOWREMOTE`): install a package file that you were given, or one downloaded from the project's GitHub releases page.
 
 ```bash
-npm install --no-audit --no-fund ./vita-mockup-3d-*.tgz
+npm install --prefix . --workspaces=false --ignore-scripts --no-audit --no-fund ./vita-mockup-3d-*.tgz
 ```
 
 This text describes the package it comes with. Older releases have fewer devices and do not know `action`, `cutout` or `foldKeyframes`.

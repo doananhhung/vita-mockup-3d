@@ -200,7 +200,7 @@ function turnedAwaySec(shot: BlueprintShotInput): number {
 /** Gives each phone shot the next part of the recording. Shots after its end show the last picture. */
 function playThroughShots(shots: BlueprintShotInput[], clip: RecordingInput, wideClip: RecordingInput | undefined): void {
   const part = (recording: RecordingInput, startSec: number) => ({
-    path: recording.path, startSec: Number(Math.max(0, Math.min(startSec, recording.durationSec - 0.1)).toFixed(3)), fit: "cover" as const, keepAudio: false,
+    path: recording.path, startSec: Number(Math.max(0, Math.min(startSec, recording.durationSec - 0.1)).toFixed(3)), fit: "safe" as const, padRgb: [255, 255, 255] as [number, number, number], keepAudio: false,
   });
   let startSec = 0;
   let wideStartSec = 0;
@@ -466,7 +466,7 @@ const SCHEMA_SECTIONS: Readonly<Record<Exclude<SchemaSectionId, "all">, string>>
     '- backgroundOrbs?: [{ colorRgb, centerX, centerY, opacity?: 0..1, radius?: 0.05..2, driftX?, driftY? }] (max 6; override with [] per shot)',
     '- edgeScrims?: [{ position: "top"|"bottom", colorRgb?, opacity?: 0..0.85, heightRatio?: 0.1..0.6 }] (max 2)',
     '- screenClip?: ScreenSegment (for shots without their own screenSegment)',
-    '- ScreenSegment: { path, startSec?, endSec?, playAtSec? (seconds into the shot; the first picture waits until then), playbackRate?: 0.25..4, holdEndFrame?, keepAudio?, fit?: "contain"|"cover", padRgb? }',
+    '- ScreenSegment: { path, startSec?, endSec?, playAtSec? (seconds into the shot; the first picture waits until then), playbackRate?: 0.25..4, holdEndFrame?, keepAudio?, fit?: "contain"|"cover"|"safe", padRgb? (use safe for UI near a camera or rounded corner, match padRgb to the app background) }',
     '- beatSync?: { bpm?: 40..240, beatTimesSec?: number[], offsetSec?, snapMode?: "nearest"|"floor"|"ceil" } (bpm or beatTimesSec)',
     '- shots: Shot[] (1..32, total <= 60s), overlays?: Overlay[] (max 64), audio?: Audio',
     '- purpose?: "feature_demo"|"tutorial"|"brand"|"device"|"mood" (what the video is for. feature_demo has to show a result, tutorial an action and its result, both with a rect in recordings; the others promise nothing about the app. A scene with recordings and no purpose counts as feature_demo; one that plays a recording and has neither is refused)',

@@ -159,6 +159,10 @@ const COMMANDS: Record<string, CommandSpec> = {
     switches: ["--overwrite"],
     positionals: 1,
   },
+  handoff: {
+    usage: "handoff <scene.json> --out <new-folder> [--tarball <file.tgz>]",
+    values: ["--out", "--tarball"], switches: [], positionals: 1,
+  },
   approve: {
     usage: "approve <scene.json> --save <approved.json> [--keep-files <folder>] [--overwrite]",
     values: ["--save", "--keep-files"],
@@ -873,6 +877,13 @@ async function main(): Promise<void> {
       return handleMoments(rest);
     case "swap-recording":
       return handleSwapRecording(rest);
+    case "handoff": {
+      const folder = parseFlag(rest, "--out");
+      if (!folder || !rest[0] || rest[0].startsWith("--")) throw new Error(usage("handoff"));
+      const { handoffScene } = await import("./director/approved.js");
+      console.log(JSON.stringify(await handoffScene(await readAndValidateScene(rest[0]), folder, parseFlag(rest, "--tarball") ?? undefined), null, 2));
+      return;
+    }
     case "approve":
       return handleApprove(rest);
     case "direct":
@@ -893,7 +904,7 @@ async function main(): Promise<void> {
       return handleBench(rest);
     default:
       console.error(
-        "Commands: preflight | schema [scene|shot|overlay|audio] | devices | guide [topic] [--json] | compose [--theme ...] [--blueprint ...] [--aspect ...] [--clip <f>] [--wide-clip <f>] [--device <id>] [--out <f>] | inspect <file> | cutout <file> --rect x,y,w,h --out <png> | analyze-app <recording> [--out <png>] | moments <scene.json> [--out <png>] [--confirm --save <f>] | swap-recording <scene.json> --from <f> --to <f> --save <f> [--out <png>] | approve <scene.json> --save <f> [--keep-files <dir>] | restore <approved.json> --save <f> | reformat <scene.json> --aspect 4:5 --save <f> | direct <brief.json> --save <f> | direct --draft <recording> --save <brief.json> | improve <scene.json> --save <f> | analyze-ref <ref.mp4> [--out <png>] | compare <a.mp4> <b.mp4> --out <png> [--times ...] [--diff-mask] | probe --scene <f> --out <png> [--time N | --shot id] | diff-scene <v1.json> <v2.json> [--allow <parts>] | validate <scene.json> [--critique] | critique <scene.json> | preview --scene <f> --out <png> | contact-sheet --scene <f> --out <png> | render --scene <f> --out <mp4> [--draft] [--approved <f> --allow <parts>] [--skip-critique] | bench [--v2]",
+        "Commands: preflight | schema [scene|shot|overlay|audio] | devices | guide [topic] [--json] | compose [--theme ...] [--blueprint ...] [--aspect ...] [--clip <f>] [--wide-clip <f>] [--device <id>] [--out <f>] | inspect <file> | cutout <file> --rect x,y,w,h --out <png> | analyze-app <recording> [--out <png>] | moments <scene.json> [--out <png>] [--confirm --save <f>] | swap-recording <scene.json> --from <f> --to <f> --save <f> [--out <png>] | handoff <scene.json> --out <new-folder> | approve <scene.json> --save <f> [--keep-files <dir>] | restore <approved.json> --save <f> | reformat <scene.json> --aspect 4:5 --save <f> | direct <brief.json> --save <f> | direct --draft <recording> --save <brief.json> | improve <scene.json> --save <f> | analyze-ref <ref.mp4> [--out <png>] | compare <a.mp4> <b.mp4> --out <png> [--times ...] [--diff-mask] | probe --scene <f> --out <png> [--time N | --shot id] | diff-scene <v1.json> <v2.json> [--allow <parts>] | validate <scene.json> [--critique] | critique <scene.json> | preview --scene <f> --out <png> | contact-sheet --scene <f> --out <png> | render --scene <f> --out <mp4> [--draft] [--approved <f> --allow <parts>] [--skip-critique] | bench [--v2]",
       );
       process.exitCode = 1;
   }

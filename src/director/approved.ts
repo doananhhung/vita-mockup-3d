@@ -2,7 +2,8 @@
  * Keeps what has been approved. An approval records a scene as it was resolved, with the content of every
  * file it uses, so a later version can be compared with what was really approved and not only by its text.
  */
-import { copyFile, mkdir, stat } from "node:fs/promises";
+import { copyFile, mkdir, stat, writeFile } from "node:fs/promises";
+import { PACKAGE_ROOT } from "../package-root.js";
 import path from "node:path";
 import { getBuildInfo, type BuildInfo } from "../build-info.js";
 import { publishOutput } from "../media/publish.js";
@@ -355,11 +356,67 @@ export async function restoreApproved(approval: SceneApproval, folder?: string):
     throw new Error(`These files are not as they were approved, and ${folder === undefined ? "no folder with copies was given" : `"${folder}" has no copy of them`}: ${lost.join(", ")}. Put the original files back.`);
   }
   const from = new Map(replaced.map(({ path: file, kept }) => [file, kept]));
+  const sameBuild = approval.build ? approval.build.fingerprint === (await getBuildInfo()).fingerprint : "unknown";
+  return { scene: relocate(approval.scene, from), replaced, sameBuild };
+}
+
+function relocate(scene: AnySceneConfigInput, from: Map<string, string>): AnySceneConfigInput {
   const swap = (value: unknown, field?: string): unknown => {
     if (Array.isArray(value)) return value.map((item) => swap(item));
     if (value !== null && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([name, item]) => [name, swap(item, name)]));
     return typeof value === "string" && field !== undefined && FILE_FIELDS.has(field) ? (from.get(value) ?? value) : value;
   };
-  const sameBuild = approval.build ? approval.build.fingerprint === (await getBuildInfo()).fingerprint : "unknown";
-  return { scene: swap(approval.scene) as AnySceneConfigInput, replaced, sameBuild };
+  return swap(scene) as AnySceneConfigInput;
+}
+
+/** Export an editable scene and its referenced assets. Never overwrite an existing project. */
+export async function handoffScene(scene: AnySceneConfigInput, folder: string, tarball?: string) {
+  const approval = await approveScene(scene);
+  const mapped = new Map<string, string>();
+  const files = new Map<string, string>();
+  for (const [source, digest] of Object.entries(approval.files)) {
+    const dest = "assets/" + keptName(source, digest);
+    mapped.set(source, dest);
+    files.set(dest, digest);
+  }
+  const portable = relocate(scene, mapped);
+  const build = await getBuildInfo();
+  await mkdir(folder);
+  await keepApprovedFiles(approval, path.join(folder, "assets"));
+  for (const [dest, digest] of files) {
+    if (await hashRecording(path.join(folder, dest)) !== digest) throw new Error("Copy mismatch: " + dest);
+  }
+  const save = (file: string, data: string) => writeFile(path.join(folder, file), data, { flag: "wx" });
+  const data = JSON.stringify(portable, null, 2);
+  await save("scene.json", data);
+  const assetCount = files.size;
+  await save("package.json", JSON.stringify({ name: "device-render-project", private: true }, null, 2));
+  if (tarball) {
+    const digest = await hashRecording(tarball);
+    const dest = path.join(folder, "renderer.tgz");
+    await copyFile(tarball, dest);
+    if (await hashRecording(dest) !== digest) throw new Error("Tarball copy mismatch");
+    files.set("renderer.tgz", digest);
+    await copyFile(path.join(PACKAGE_ROOT, "docs/setup.mjs"), path.join(folder, "setup.mjs"));
+  }
+  await save("README.txt", [
+    "Run from this directory with Node 20+, ffmpeg and ffprobe on PATH.",
+    ...(tarball ? [
+      "Verify the trusted project before editing. Run node setup.mjs once in the unmodified project.",
+      "Use the printed CLI path in place of CLI below. Do not zip .runtime-* or node_modules.",
+      "node CLI validate scene.json --critique",
+      "node CLI render --scene scene.json --out output.mp4",
+      "After edits use node CLI handoff scene.json --tarball renderer.tgz --out new-project",
+    ] : [
+      "Use the exact build. For published releases run inside the extracted project only:",
+      'npm install --prefix . --workspaces=false --ignore-scripts vita-mockup-3d@' + build.version + ' @napi-rs/canvas@1.0.13',
+      "node node_modules/vita-mockup-3d/dist/cli.js validate scene.json --critique",
+      "node node_modules/vita-mockup-3d/dist/cli.js render --scene scene.json --out output.mp4",
+    ]),
+    "Edit scene.json to make another version. The original authoring scripts are not required.",
+    "Check the build fingerprint in manifest.json and supply any system fonts used by this scene.",
+  ].join("\n"));
+  files.set("scene.json", await hashRecording(path.join(folder, "scene.json")));
+  await save("manifest.json", JSON.stringify({ build, sha256: Object.fromEntries(files) }, null, 2));
+  return { folder, assets: assetCount, build };
 }

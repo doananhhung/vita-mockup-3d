@@ -423,7 +423,17 @@ function assemble(material: Material, plans: Plan[], picked: number[]): SceneCon
   plans.forEach((plan, i) => {
     const { shot, texts } = plan.takes[picked[i]!]!;
     for (const { fromSec, ...text } of texts) overlays.push(fromSec === undefined ? text : { ...text, startSec: round(at + fromSec), endSec: round(at + shot.durationSec) });
-    shots.push(shot);
+    // Only new authored scenes get the inset. Existing projects retain their fit.
+    const next = structuredClone(shot);
+    for (const layer of [next, ...(next.devices ?? [])]) {
+      for (const segment of [layer.screenSegment, layer.coverScreenSegment]) {
+        if (segment && segment.fit === undefined) {
+          segment.fit = "safe";
+          segment.padRgb ??= [255, 255, 255];
+        }
+      }
+    }
+    shots.push(next);
     at += shot.durationSec;
   });
   return structuredClone({

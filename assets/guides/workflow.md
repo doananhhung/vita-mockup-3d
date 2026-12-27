@@ -19,7 +19,10 @@
    Có bản quay ứng dụng thì bắt đầu bằng `direct --draft <clip> --save brief.json`, điền ý nghĩa từng thay đổi và câu chữ, rồi `direct brief.json --save scene.v1.json`. Lỗi về vị trí, thời điểm và độ dài để `improve` sửa; xem mục "Make an ad" trong `AGENT_GUIDE.md`.
 4. Chạy `npx vita-mockup-3d validate scene.v1.json --critique --safe-zone tiktok` để bắt sớm lỗi chữ đè máy, thiếu tương phản, hoặc lọt vùng nút che.
 5. Xuất lưới 3x3 kiểm tra bằng mắt trước khi render MP4: `npx vita-mockup-3d contact-sheet --scene scene.v1.json --out sheet.v1.png --safe-zone tiktok`.
+   Đánh dấu lúc mỗi tên sản phẩm, giá hoặc trạng thái trên màn hình thay đổi. Dùng các mốc này khi kiểm tra MP4.
+
 6. Xuất nhanh bản nháp `--draft` khi cần duyệt chuyển động, sau đó xuất MP4 thành phẩm.
+7. Trước khi giao, xem từng khung quanh mốc chuyển trạng thái và hai đầu mỗi dòng chữ trên MP4. Đối chiếu chữ với UI theo `guide storytelling-and-copy`. Sửa chữ hoặc thời điểm nếu lệch, xuất và kiểm tra lại.
 
 ## Vòng Lặp Tự Nhận Lỗi & Đối Chiếu Thị Giác (`v2.3.0`)
 

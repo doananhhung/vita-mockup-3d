@@ -1120,7 +1120,29 @@ function renderSingleDeviceFramePass1(
   return { cachedFrame, pass1Ms, screenWidthPx: parsedMeta.screens[0]?.projected_width_px ?? 0 };
 }
 
+/** Project a guarded UV rectangle on each visible planar piece, before raster clipping. */
+export function croppedEdges(matrix: number[], range: [number, number], inset: number, width: number, height: number): string[] {
+  const m = invert3(matrix);
+  const edges = new Set<string>();
+  const left = Math.max(inset, range[0]), right = Math.min(1 - inset, range[1]);
+  if (left >= right) return [];
+  if (!m) return ["unprojectable"];
+  for (const u of [left, right]) for (const v of [inset, 1 - inset]) {
+    const w = m[6]! * u + m[7]! * v + m[8]!;
+    if (w <= 1e-5) return ["unprojectable"];
+    const x = (m[0]! * u + m[1]! * v + m[2]!) / w;
+    const y = (m[3]! * u + m[4]! * v + m[5]!) / w;
+    if (x < 0) edges.add("left");
+    if (x > width) edges.add("right");
+    if (y < 0) edges.add("top");
+    if (y > height) edges.add("bottom");
+  }
+  return [...edges];
+}
+
 export interface ProjectedCheckpoint {
+  displayCrops?: { display: string; edges: string[] }[];
+  cropOnly?: boolean;
   shotId: string;
   shotIndex: number;
   deviceLayerId?: string;
@@ -1222,6 +1244,14 @@ function projectSingleCheckpoint(
     shotId: shot.id, shotIndex: shot.shotIndex, deviceLayerId: device.id, outputFrameIndex,
     timeSec: outputFrameIndex / probeTimeline.fps, yawDeg: pose.deviceRotationDeg[1], viewAngleDeg: viewAngleDeg(pose),
     effectiveBlurPx: computeEffectiveDeviceBlurPx(device, localFrame, probeTimeline.fps, fullWidth, fullHeight),
+    displayCrops: parsed.screens.flatMap(screen => {
+      const cover = screen.screen_id === 1;
+      const segment = cover ? device.coverScreenSegment ?? device.screenSegment : device.screenSegment;
+      if (!screen.visible || !segment) return [];
+      const edges = croppedEdges(screen.homography_px_to_uv, screen.u_range, segment.fit === "safe" ? 0.07 : 0,
+        probeTimeline.resolution.width, probeTimeline.resolution.height);
+      return edges.length ? [{ display: cover ? "cover" : "screen", edges }] : [];
+    }),
     screenVisible: Boolean(scr?.visible),
     screenBbox: scaleBbox(scr?.screen_bbox, scaleX, scaleY),
     deviceBbox: scaleBbox({ x: parsed.bboxX, y: parsed.bboxY, w: parsed.bboxW, h: parsed.bboxH }, scaleX, scaleY),
@@ -1265,8 +1295,18 @@ function collectShotCheckpoints(params: {
     const sKey = `${device.deviceId}|${hdrAsset.hdrPath}`;
     const session = params.sessionsByKey.get(sKey) ?? new params.wasm!.MockupSession(modelAssets.glbBytes, hdrAsset.hdrBytes, foldRigJson(modelAssets.meta));
     params.sessionsByKey.set(sKey, session);
-    for (const lf of frames) {
-      results.push(projectSingleCheckpoint(session, params.probeTimeline, params.shot, device, lf, params.probeRuntime, params.scaleX, params.scaleY, modelAssets.meta));
+    const samples = new Set(frames);
+    if (params.probeTimeline.schemaVersion === "2.0" && (device.screenSegment || device.coverScreenSegment)) {
+      const last = params.shot.frameCount - 1;
+      samples.add(0).add(last).add(Math.floor(last / 2));
+      for (const key of device.motion.keyframes ?? []) {
+        samples.add(Math.min(last, Math.max(0, Math.round(key.timeSec * params.probeTimeline.fps))));
+      }
+    }
+    for (const lf of samples) {
+      const point = projectSingleCheckpoint(session, params.probeTimeline, params.shot, device, lf, params.probeRuntime, params.scaleX, params.scaleY, modelAssets.meta);
+      if (!frames.includes(lf)) point.cropOnly = true;
+      results.push(point);
     }
   }
   return results;

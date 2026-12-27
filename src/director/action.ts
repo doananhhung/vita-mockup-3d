@@ -1,3 +1,4 @@
+import { SAFE_SCREEN_SCALE } from "../media/clip.js";
 /**
  * Turns "the agent did X in this part of the recording" into ordinary camera keyframes for a still,
  * readable close-up. Pure: numbers in, keyframes out.
@@ -23,7 +24,7 @@ export interface ActionShotInput {
   screenCentreMeters?: Vec3;
   /** Size of the recording as displayed (after rotation). */
   recording: { width: number; height: number };
-  fit: "contain" | "cover";
+  fit: "contain" | "cover" | "safe";
   action: { startSec: number; endSec: number; rect: ActionRect; textPx?: number; tilt?: ActionTilt };
   /** `endSec` is the end of the segment, or the length of the recording when the segment has none. */
   segment: { startSec: number; endSec?: number; playAtSec?: number | undefined; playbackRate: number };
@@ -165,7 +166,7 @@ export function solveActionShot(input: ActionShotInput): ActionShot {
     fail(shotId, "action.rect", action.rect, `Keep it inside the ${sw}x${sh} recording.`);
   }
   // Metres per recording pixel.
-  const m = (fit === "cover" ? Math.max : Math.min)(screen.widthMeters / sw, screen.heightMeters / sh);
+  const m = (fit === "cover" ? Math.max : Math.min)(screen.widthMeters / sw, screen.heightMeters / sh) * (fit === "safe" ? SAFE_SCREEN_SCALE : 1);
   const visibleW = Math.min(sw, screen.widthMeters / m);
   const visibleH = Math.min(sh, screen.heightMeters / m);
   const cropX = (sw - visibleW) / 2;

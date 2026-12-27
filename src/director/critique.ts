@@ -77,6 +77,8 @@ export interface CritiqueReport {
   ok: boolean;
   schemaVersion: "1.0" | "2.0";
   safeZoneChecked: SafeZonePresetId;
+  /** A framing advisory, independent of platform safe zones and copy checks. */
+  displayRisks?: { shotId: string; deviceId: string; display: string; message: string }[];
   sampledCheckpoints: number;
   elapsedMs: number;
   errorCount: number;
@@ -859,7 +861,8 @@ export async function critiqueScene(options: CritiqueSceneOptions): Promise<Crit
   const { timeline, warnings: actionWarnings } = await applyActions(normalizeScene(options.scene));
   const runtime = resolveRuntimeConfig(options.runtime);
   const safeZone: SafeZonePresetId = options.safeZone ?? timeline.safeZone;
-  const checkpoints = await projectSceneCheckpoints(timeline, runtime);
+  const projected = await projectSceneCheckpoints(timeline, runtime);
+  const checkpoints = projected.filter(point => !point.cropOnly);
   const measurer = await createOverlayMeasurer({
     width: timeline.resolution.width,
     height: timeline.resolution.height,
@@ -914,12 +917,34 @@ export async function critiqueScene(options: CritiqueSceneOptions): Promise<Crit
   } finally {
     await probe.close();
   }
+  const displayRisks = timeline.shots.flatMap(shot => shot.devices.flatMap(device =>
+    ([["screen", device.screenSegment], ["cover", device.coverScreenSegment]] as const)
+      .filter(([, segment]) => segment && segment.fit !== "safe")
+      .map(([display]) => ({
+        shotId: shot.id, deviceId: device.deviceId, display,
+        message: 'Check the camera opening and rounded corners on a preview. For edge controls use fit "safe" and set padRgb to the app background.',
+      }))));
+  const reported = new Set<string>();
+  for (const point of projected) {
+    const device = timeline.shots[point.shotIndex]!.devices.find(d => d.id === point.deviceLayerId);
+    if (!device) continue;
+    for (const crop of point.displayCrops ?? []) {
+      const key = JSON.stringify([point.shotId, device.id, crop.display, crop.edges]);
+      if (reported.has(key)) continue;
+      reported.add(key);
+      displayRisks.push({ shotId: point.shotId, deviceId: device.deviceId,
+        display: crop.display === "cover" ? "cover" : "screen",
+        message: "Frame " + point.outputFrameIndex + " (" + point.timeSec.toFixed(3) + "s), layer " + device.id +
+          ": projected UI bounds exceed " + crop.edges.join(", ") + ". Check required controls in preview. Recenter or pull back unless the crop is intentional." });
+    }
+  }
   const errorCount = issues.filter((item) => item.severity === "error").length;
   const warningCount = issues.length - errorCount;
   return {
     ok: errorCount === 0,
     schemaVersion: timeline.schemaVersion,
     safeZoneChecked: safeZone,
+    ...(timeline.schemaVersion === "2.0" && displayRisks.length ? { displayRisks } : {}),
     sampledCheckpoints: checkpoints.length,
     elapsedMs: Number((performance.now() - t0).toFixed(1)),
     errorCount,
