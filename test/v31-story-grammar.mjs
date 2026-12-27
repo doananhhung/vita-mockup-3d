@@ -18,11 +18,15 @@
 
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdir, readFile, rm } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+
+const require = createRequire(import.meta.url);
+const { createCanvas } = require("@napi-rs/canvas");
 
 import {
   analyzeAppDeep,
@@ -32,6 +36,7 @@ import {
   FX_PACK_IDS,
   listStoryGrammars,
   normalizeScene,
+  resolveAdaptiveStoryAxes,
   STORY_STYLE_IDS,
   TEXT_PACK_IDS,
 } from "../dist/index.js";
@@ -218,19 +223,146 @@ function assertSceneCleanTrimAndPatches(scene, uiMap, label) {
     `${label}: default generated scene must not contain hardcoded app/brand names`);
 }
 
+function buildSyntheticUiMap(baseMap, overrides) {
+  return {
+    ...baseMap,
+    recommendedPalette: {
+      ...baseMap.recommendedPalette,
+      ...overrides.recommendedPalette,
+    },
+    segments: overrides.segments,
+    events: overrides.segments.flatMap((s) => s.events),
+  };
+}
+
+function makeSyntheticSegment(index, startSec, endSec, eventKind, avgLuminance, mood = "light", activityScore = 0.3, dominantRgb = [245, 245, 245]) {
+  return {
+    index,
+    startSec,
+    endSec,
+    durationSec: endSec - startSec,
+    midSec: (startSec + endSec) * 0.5,
+    eventKind,
+    isOsArtifact: false,
+    isHeroMoment: index === 0,
+    activityScore,
+    avgLuminance,
+    mood,
+    dominantRgb,
+    accentRgb: [100, 110, 120],
+    hotspotUvRect: [0.25, 0.35, 0.5, 0.2],
+    recommendedFocusUvRect: [0.2, 0.3, 0.6, 0.3],
+    safeTextRegions: [],
+    events: [
+      {
+        id: `ev-${index}`,
+        timeSec: startSec + 0.1,
+        startSec,
+        endSec,
+        durationSec: endSec - startSec,
+        eventKind,
+        confidence: 0.9,
+        changedPixelRatio: 0.15,
+        peakCellDelta: 30,
+        hotspotUvRect: [0.25, 0.35, 0.5, 0.2],
+        segmentIndex: index,
+      },
+    ],
+    reason: "synthetic",
+  };
+}
+
 function testGrammarCatalogAndValidation(uiMap) {
   const catalog = listStoryGrammars();
   assert.deepEqual(catalog.axes.style.map((x) => x.id), [...STORY_STYLE_IDS]);
   assert.deepEqual(catalog.axes.cameraPack.map((x) => x.id), [...CAMERA_PACK_IDS]);
   assert.deepEqual(catalog.axes.textPack.map((x) => x.id), [...TEXT_PACK_IDS]);
   assert.deepEqual(catalog.axes.fxPack.map((x) => x.id), [...FX_PACK_IDS]);
-  assert.ok(catalog.starterCombos.length >= 4, "listStoryGrammars must expose >= 4 curated starter combos");
-  for (const combo of catalog.starterCombos) {
-    assert.ok(STORY_STYLE_IDS.includes(combo.style));
-    assert.ok(CAMERA_PACK_IDS.includes(combo.cameraPack));
-    assert.ok(TEXT_PACK_IDS.includes(combo.textPack));
-    assert.ok(FX_PACK_IDS.includes(combo.fxPack));
-  }
+  assert.equal("starterCombos" in catalog, false, "v4.0.0 listStoryGrammars must remove starterCombos");
+  assert.equal(typeof catalog.selectionPrinciple, "string", "selectionPrinciple must be a string");
+  assert.ok(catalog.selectionPrinciple.length >= 20, "selectionPrinciple must explain pure orthogonal composition");
+
+  // Adaptive axis resolution across diverse synthetic UI profiles
+  const profiles = {
+    darkModalApp: buildSyntheticUiMap(uiMap, {
+      recommendedPalette: { mode: "dark", recommendedTheme: "midnight_dark", dominantRgb: [16, 20, 32], accentPalette: [[56, 189, 248]] },
+      segments: [
+        makeSyntheticSegment(0, 0.5, 2.5, "modal_popup", 0.12, "dark", 0.65, [16, 20, 32]),
+        makeSyntheticSegment(1, 2.5, 4.5, "modal_popup", 0.14, "dark", 0.58, [18, 22, 34]),
+        makeSyntheticSegment(2, 4.5, 6.5, "screen_transition", 0.15, "dark", 0.6, [18, 22, 34]),
+        makeSyntheticSegment(3, 6.5, 8.5, "screen_transition", 0.16, "dark", 0.55, [18, 22, 34]),
+      ],
+    }),
+    minimalSwissLight: buildSyntheticUiMap(uiMap, {
+      recommendedPalette: { mode: "light", recommendedTheme: "apple_light", dominantRgb: [246, 246, 248], accentPalette: [[130, 134, 140]] },
+      segments: [
+        makeSyntheticSegment(0, 0.5, 2.5, "static_read", 0.9, "light", 0.2, [246, 246, 248]),
+        makeSyntheticSegment(1, 2.5, 4.5, "tap_control", 0.88, "light", 0.28, [246, 246, 248]),
+        makeSyntheticSegment(2, 4.5, 6.5, "static_read", 0.91, "light", 0.18, [246, 246, 248]),
+        makeSyntheticSegment(3, 6.5, 8.5, "static_read", 0.9, "light", 0.2, [246, 246, 248]),
+      ],
+    }),
+    warmFeedApp: buildSyntheticUiMap(uiMap, {
+      recommendedPalette: { mode: "light", recommendedTheme: "apple_light", dominantRgb: [248, 224, 196], accentPalette: [[217, 119, 6]] },
+      segments: [
+        makeSyntheticSegment(0, 0.5, 2.5, "scroll_feed", 0.78, "light", 0.35, [248, 224, 196]),
+        makeSyntheticSegment(1, 2.5, 4.5, "scroll_feed", 0.76, "light", 0.4, [248, 224, 196]),
+        makeSyntheticSegment(2, 4.5, 6.5, "scroll_feed", 0.79, "light", 0.36, [248, 224, 196]),
+        makeSyntheticSegment(3, 6.5, 8.5, "tap_control", 0.75, "light", 0.32, [248, 224, 196]),
+      ],
+    }),
+    fintechCoolTapModal: buildSyntheticUiMap(uiMap, {
+      recommendedPalette: { mode: "light", recommendedTheme: "fintech_ice", dominantRgb: [222, 236, 250], accentPalette: [[37, 99, 235]] },
+      segments: [
+        makeSyntheticSegment(0, 0.5, 2.5, "tap_control", 0.82, "light", 0.45, [222, 236, 250]),
+        makeSyntheticSegment(1, 2.5, 4.5, "tap_control", 0.8, "light", 0.42, [222, 236, 250]),
+        makeSyntheticSegment(2, 4.5, 6.5, "modal_popup", 0.79, "light", 0.48, [222, 236, 250]),
+        makeSyntheticSegment(3, 6.5, 8.5, "tap_control", 0.81, "light", 0.46, [222, 236, 250]),
+      ],
+    }),
+    vibrantTapApp: buildSyntheticUiMap(uiMap, {
+      recommendedPalette: { mode: "light", recommendedTheme: "apple_light", dominantRgb: [242, 245, 243], accentPalette: [[0, 178, 120]] },
+      segments: [
+        makeSyntheticSegment(0, 0.5, 2.5, "tap_control", 0.72, "light", 0.58, [242, 245, 243]),
+        makeSyntheticSegment(1, 2.5, 4.5, "tap_control", 0.7, "light", 0.62, [242, 245, 243]),
+        makeSyntheticSegment(2, 4.5, 6.5, "tap_control", 0.74, "light", 0.55, [242, 245, 243]),
+        makeSyntheticSegment(3, 6.5, 8.5, "static_read", 0.73, "light", 0.35, [242, 245, 243]),
+      ],
+    }),
+  };
+
+  const resolvedKeys = Object.entries(profiles).map(([name, prof]) => {
+    const axes = resolveAdaptiveStoryAxes(prof);
+    assert.ok(STORY_STYLE_IDS.includes(axes.style), `${name}: invalid style ${axes.style}`);
+    assert.ok(CAMERA_PACK_IDS.includes(axes.cameraPack), `${name}: invalid cameraPack ${axes.cameraPack}`);
+    assert.ok(TEXT_PACK_IDS.includes(axes.textPack), `${name}: invalid textPack ${axes.textPack}`);
+    assert.ok(FX_PACK_IDS.includes(axes.fxPack), `${name}: invalid fxPack ${axes.fxPack}`);
+    // Determinism check
+    assert.deepEqual(resolveAdaptiveStoryAxes(prof), axes, `${name}: adaptive resolution must be deterministic`);
+    return { name, axes, sig: `${axes.style}|${axes.cameraPack}|${axes.textPack}|${axes.fxPack}` };
+  });
+  const uniqueSigs = new Set(resolvedKeys.map((r) => r.sig));
+  assert.equal(uniqueSigs.size, resolvedKeys.length, `Expected all synthetic profiles to yield distinct combos: ${JSON.stringify(resolvedKeys)}`);
+  const seenStyles = new Set(resolvedKeys.map((r) => r.axes.style));
+  assert.equal(seenStyles.size, STORY_STYLE_IDS.length, `Expected all 5 styles reachable, got: ${[...seenStyles].join(", ")}`);
+
+  // Verify composeFromApp uses resolveAdaptiveStoryAxes when axes are omitted
+  const omittedScene = composeFromApp({ uiMap: profiles.darkModalApp });
+  assert.equal(omittedScene.lighting?.preset, "dual_color_accent", "omitted axes on darkModalApp must resolve to dark_neon_pulse");
+  assert.equal(omittedScene.shots.find((s) => s.id === "hotspot_hero")?.motion?.preset, "diagonal_macro_glide");
+
+  // Verify audio & transitionTimingMode contracts with/without voiceoverPath & bgmPath
+  const noAudioScene = composeFromApp({ uiMap });
+  assert.equal(noAudioScene.transitionTimingMode, "overlap");
+  assert.equal(noAudioScene.audio?.normalizeLoudness, false);
+
+  const bgmOnlyScene = composeFromApp({ uiMap, bgmPath: BGM_PATH });
+  assert.equal(bgmOnlyScene.transitionTimingMode, "overlap");
+  assert.equal(bgmOnlyScene.audio?.normalizeLoudness, true);
+
+  const voScene = composeFromApp({ uiMap, voiceoverPath: VOICEOVER_PATH });
+  assert.equal(voScene.transitionTimingMode, "preserve_total");
+  assert.equal(voScene.audio?.normalizeLoudness, true);
 
   // Error validation checks
   assert.throws(() => composeFromApp({ uiMap, style: "nonexistent" }), /Unknown style/);
@@ -331,7 +463,30 @@ async function testFourCombosAndDivergence(uiMap) {
   return { generated, pairwise };
 }
 
-async function testBonusAxesMediaAndAspects(uiMap) {
+async function prepareMatchingMediaFixtures(workDir) {
+  const shortVoPath = path.join(workDir, "voiceover-4s.mp3");
+  await execFileAsync(
+    "ffmpeg",
+    ["-y", "-v", "error", "-i", VOICEOVER_PATH, "-t", "4.0", "-c:a", "libmp3lame", "-b:a", "128k", shortVoPath],
+    { maxBuffer: 8 * 1024 * 1024 },
+  );
+  const transparentLogoPath = path.join(workDir, "logo-transparent.png");
+  const canvas = createCanvas(256, 96);
+  const ctx = canvas.getContext("2d");
+  ctx.clearRect(0, 0, 256, 96);
+  ctx.fillStyle = "#1c1610";
+  ctx.beginPath();
+  ctx.arc(48, 48, 28, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.font = "bold 36px sans-serif";
+  ctx.textBaseline = "middle";
+  ctx.fillText("VITA", 92, 50);
+  await writeFile(transparentLogoPath, canvas.toBuffer("image/png"));
+  return { shortVoPath, transparentLogoPath };
+}
+
+async function testBonusAxesMediaAndAspects(uiMap, workDir) {
+  const { shortVoPath, transparentLogoPath } = await prepareMatchingMediaFixtures(workDir);
   const variants = [
     {
       name: "editorial_warm_16x9_full_media",
@@ -343,9 +498,9 @@ async function testBonusAxesMediaAndAspects(uiMap) {
         fxPack: "diagonal_loupe",
         aspectRatio: "16:9",
         diffusionHookPath: DIFFUSION_HOOK_PATH,
-        voiceoverPath: VOICEOVER_PATH,
+        voiceoverPath: shortVoPath,
         bgmPath: BGM_PATH,
-        logoPath: LOGO_PATH,
+        logoPath: transparentLogoPath,
         brand: "Ứng dụng mẫu",
         cta: "Trải nghiệm ngay",
       },
@@ -404,10 +559,57 @@ async function testBonusAxesMediaAndAspects(uiMap) {
     );
     if (v.opts.diffusionHookPath) {
       assert.equal(scene.shots[0].kind, "footage", `${v.name}: diffusionHookPath must create opening footage shot`);
+      assert.deepEqual(
+        scene.shots[0].edgeScrims,
+        [{ position: "top", colorRgb: [10, 14, 24], opacity: 0.62, heightRatio: 0.36 }],
+        `${v.name}: hook footage shot must attach per-shot top edgeScrim`,
+      );
+      for (const s of scene.shots.slice(1)) {
+        assert.equal(s.edgeScrims, undefined, `${v.name}: non-hook shot "${s.id}" must not inherit hook edgeScrim`);
+      }
+      assert.equal(scene.edgeScrims?.length ?? 0, 0, `${v.name}: scene-level edgeScrims must stay empty on light styles`);
+      const hookTextOverlays = scene.overlays.filter((o) => o.shotId === "hook");
+      assert.ok(hookTextOverlays.length >= 1, `${v.name}: expected hook overlays`);
+      for (const ov of hookTextOverlays) {
+        assert.equal(ov.backdrop, undefined, `${v.name}/${ov.id}: diffusion hook overlay must be frameless (no backdrop)`);
+        assert.equal(ov.textShadow, true, `${v.name}/${ov.id}: diffusion hook overlay must enable textShadow`);
+        assert.equal(ov.slot, "top_safe", `${v.name}/${ov.id}: diffusion hook overlay must sit at top_safe`);
+      }
+      assert.equal(scene.transitionTimingMode, "preserve_total", `${v.name}: voiceoverPath must set preserve_total`);
+      assert.equal(scene.audio?.normalizeLoudness, true, `${v.name}: voiceoverPath/bgmPath must enable normalizeLoudness`);
       assert.equal(scene.audio?.ducking?.enabled, true, `${v.name}: voiceover + bgm must enable ducking`);
       assert.ok(scene.overlays.some((o) => o.kind === "logo"), `${v.name}: logoPath must create logo overlay`);
     }
     summaries.push({ name: v.name, ok: critique.ok, errors: critique.errorCount, warnings: critique.warningCount });
+  }
+
+  // Verify frameless diffusion hook passes strict critique across ALL 4 text packs in 9:16
+  for (const textPack of TEXT_PACK_IDS) {
+    const hookScene = composeFromApp({
+      uiMap,
+      style: "kinetic_mobility",
+      cameraPack: "dynamic_whip",
+      textPack,
+      fxPack: "diagonal_loupe",
+      aspectRatio: "9:16",
+      diffusionHookPath: DIFFUSION_HOOK_PATH,
+    });
+    assert.deepEqual(
+      hookScene.shots[0].edgeScrims,
+      [{ position: "top", colorRgb: [10, 14, 24], opacity: 0.62, heightRatio: 0.36 }],
+    );
+    for (const s of hookScene.shots.slice(1)) {
+      assert.equal(s.edgeScrims, undefined);
+    }
+    for (const ov of hookScene.overlays.filter((o) => o.shotId === "hook")) {
+      assert.equal(ov.backdrop, undefined, `diffusion_${textPack}/${ov.id}: must have no backdrop`);
+      assert.equal(ov.textShadow, true, `diffusion_${textPack}/${ov.id}: must have textShadow: true`);
+      assert.equal(ov.slot, "top_safe", `diffusion_${textPack}/${ov.id}: must sit at top_safe`);
+    }
+    const hookCritique = await critiqueScene({ scene: hookScene, strict: true });
+    assert.equal(hookCritique.errorCount, 0, `diffusion_${textPack} errors: ${JSON.stringify(hookCritique.issues, null, 2)}`);
+    assert.equal(hookCritique.warningCount, 0, `diffusion_${textPack} warnings: ${JSON.stringify(hookCritique.issues, null, 2)}`);
+    summaries.push({ name: `diffusion_9x16_${textPack}`, ok: hookCritique.ok, errors: 0, warnings: 0 });
   }
   return summaries;
 }
@@ -485,7 +687,7 @@ async function main() {
 
     testGrammarCatalogAndValidation(uiMap);
     const { pairwise } = await testFourCombosAndDivergence(uiMap);
-    const bonusVariants = await testBonusAxesMediaAndAspects(uiMap);
+    const bonusVariants = await testBonusAxesMediaAndAspects(uiMap, workDir);
     const cliReport = await testCliCommands(workDir);
 
     console.log(

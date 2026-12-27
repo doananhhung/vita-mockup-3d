@@ -1,14 +1,16 @@
 #!/usr/bin/env node
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
+  alignVoiceWithAudioFallback,
   analyzeAppDeep,
   analyzeAppRecording,
   analyzeReferenceVideo,
+  analyzeVoiceAudio,
+  buildTimelineSummary,
   compareVideos,
   composeFromApp,
   composeSceneBlueprint,
-  composeDirectorTemplate, listDirectorTemplates,
   critiqueScene,
   DEFAULT_DEVICE_ID,
   diffScenes,
@@ -24,12 +26,14 @@ import {
   listStoryGrammars,
   listThemePresets,
   listTypographyPresets,
+  normalizeScene,
   preflight,
   probeSceneFrame,
   readGuideTopic,
   renderContactSheet,
   renderPreview,
   renderVideo,
+  resolveAdaptiveStoryAxes,
   runBenchmark,
   runBenchmarkV2,
   safeZonePresetSchema,
@@ -45,7 +49,7 @@ import {
   type TextPackId,
   type ThemePresetId,
 } from "./index.js";
-import { alignVoiceToScene, probeImageUvGrid } from "./visual.js";
+import { probeImageUvGrid } from "./visual.js";
 
 function parseFlag(args: string[], flag: string): string | undefined {
   const idx = args.indexOf(flag);
@@ -96,7 +100,7 @@ async function handlePreflight(rest: string[]): Promise<void> {
     JSON.stringify(
       {
         ...report,
-        nextStep: "Run `vita-mockup-3d schema` for compact JSON fields, `grammars` to inspect v3.1 4-axis Story Grammars, `analyze-app <clip.mp4> --deep` or `compose-from-app <clip.mp4>` for UI-driven commercials, or `compose` to scaffold a scene.",
+        nextStep: "Run `vita-mockup-3d schema` for compact v4.0.0 JSON fields, `grammars` to inspect 4-axis Story Grammars, `analyze-app <clip.mp4> --deep` or `compose-from-app <clip.mp4>` for adaptive UI-driven commercials, `analyze-voice <audio>` for speech-beat timing, or `align-voice --audio <audio>` for silence-detect fallback.",
       },
       null,
       2,
@@ -186,16 +190,17 @@ async function handleValidate(rest: string[]): Promise<void> {
   const target = findPositionalArg(rest, CRITIQUE_VALUE_FLAGS);
   if (!target) throw new Error("Usage: vita-mockup-3d validate <scene.json> [--critique] [--safe-zone none|tiktok|reels|shorts] [--strict]");
   const valid = await readAndValidateScene(target);
+  const timelineSummary = buildTimelineSummary(normalizeScene(valid));
   if (rest.includes("--critique")) {
     const safeZone = parseSafeZoneFlag(rest);
     const critique = await critiqueScene({ scene: valid, ...(safeZone ? { safeZone } : {}) });
-    console.log(JSON.stringify({ ok: critique.ok, schemaVersion: valid.schemaVersion, critique }, null, 2));
+    console.log(JSON.stringify({ ok: critique.ok, schemaVersion: valid.schemaVersion, timelineSummary, critique }, null, 2));
     if (!critique.ok || (rest.includes("--strict") && critique.warningCount > 0)) {
       process.exitCode = 1;
     }
     return;
   }
-  console.log(JSON.stringify({ ok: true, schemaVersion: valid.schemaVersion, scene: valid }, null, 2));
+  console.log(JSON.stringify({ ok: true, schemaVersion: valid.schemaVersion, timelineSummary, scene: valid }, null, 2));
 }
 
 async function handlePreview(rest: string[]): Promise<void> {
@@ -449,27 +454,84 @@ async function handleProbe(rest: string[]): Promise<void> {
   console.log(JSON.stringify(report, null, 2));
 }
 
-const ALIGN_VOICE_VALUE_FLAGS: ReadonlySet<string> = new Set(["--scene", "--out", "--transcript"]);
+const ANALYZE_VOICE_VALUE_FLAGS: ReadonlySet<string> = new Set(["--noise-db", "--min-silence", "--pad"]);
+
+async function handleAnalyzeVoice(rest: string[]): Promise<void> {
+  const audioPath = findPositionalArg(rest, ANALYZE_VOICE_VALUE_FLAGS);
+  if (!audioPath) {
+    throw new Error("Usage: vita-mockup-3d analyze-voice <audio> [--noise-db -32] [--min-silence 0.25] [--pad 0.04]");
+  }
+  const noiseDb = parseFiniteNumberFlag(rest, "--noise-db");
+  const minSilenceSec = parseFiniteNumberFlag(rest, "--min-silence");
+  const paddingSec = parseFiniteNumberFlag(rest, "--pad");
+  const report = await analyzeVoiceAudio(audioPath, {
+    ...(noiseDb !== undefined ? { noiseDb } : {}),
+    ...(minSilenceSec !== undefined ? { minSilenceSec } : {}),
+    ...(paddingSec !== undefined ? { paddingSec } : {}),
+  });
+  console.log(JSON.stringify(report, null, 2));
+}
+
+async function resolveTextOrFile(textOrFile: string): Promise<string> {
+  try {
+    const info = await stat(textOrFile);
+    if (info.isFile()) {
+      return await readFile(textOrFile, "utf8");
+    }
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT" && code !== "ENOTDIR" && code !== "ENAMETOOLONG" && code !== "EINVAL") {
+      throw err;
+    }
+  }
+  return textOrFile;
+}
+
+const ALIGN_VOICE_VALUE_FLAGS: ReadonlySet<string> = new Set(["--scene", "--out", "--transcript", "--audio", "--text"]);
 
 async function handleAlignVoice(rest: string[]): Promise<void> {
   const transcriptFile = parseFlag(rest, "--transcript") ?? findPositionalArg(rest, ALIGN_VOICE_VALUE_FLAGS);
+  const audioPath = parseFlag(rest, "--audio");
+  const textArg = parseFlag(rest, "--text");
   const sceneFile = parseFlag(rest, "--scene");
   const outFile = parseFlag(rest, "--out");
-  if (!transcriptFile || !sceneFile) {
-    throw new Error("Usage: vita-mockup-3d align-voice <transcript.json> --scene <scene.json> [--out <out.json>]");
+  if ((!transcriptFile && !audioPath) || !sceneFile) {
+    throw new Error(
+      "Usage: vita-mockup-3d align-voice [<transcript.json>] [--transcript <f>] [--audio <file>] [--text <text-or-file>] --scene <scene.json> [--out <out.json>]",
+    );
   }
-  const [transcriptRaw, sceneRaw] = await Promise.all([
-    readFile(transcriptFile, "utf8").then((txt) => JSON.parse(txt) as unknown),
-    readFile(sceneFile, "utf8").then((txt) => JSON.parse(txt) as unknown),
-  ]);
-  const { updatedRawScene, report } = alignVoiceToScene({ transcript: transcriptRaw, scene: sceneRaw });
+  const sceneRaw = JSON.parse(await readFile(sceneFile, "utf8")) as unknown;
+  let transcriptRaw: unknown;
+  if (transcriptFile) {
+    const rawContent = await readFile(transcriptFile, "utf8");
+    try {
+      transcriptRaw = JSON.parse(rawContent) as unknown;
+    } catch (err) {
+      if (!audioPath) {
+        throw err;
+      }
+      transcriptRaw = rawContent;
+    }
+  }
+  const plainText = textArg !== undefined ? await resolveTextOrFile(textArg) : undefined;
+  const { updatedRawScene, report, alignmentSource, voiceBeats } = await alignVoiceWithAudioFallback({
+    ...(transcriptRaw !== undefined ? { transcript: transcriptRaw } : {}),
+    ...(audioPath ? { audioPath } : {}),
+    ...(plainText !== undefined ? { plainText } : {}),
+    scene: sceneRaw,
+  });
+  const payload = {
+    ...report,
+    alignmentSource,
+    ...(voiceBeats ? { voiceBeats } : {}),
+  };
   if (outFile) {
     await mkdir(path.dirname(path.resolve(outFile)), { recursive: true });
     await writeFile(outFile, JSON.stringify(updatedRawScene, null, 2), "utf8");
-    console.log(JSON.stringify({ ...report, outputPath: outFile }, null, 2));
+    console.log(JSON.stringify({ ...payload, outputPath: outFile }, null, 2));
     return;
   }
-  console.log(JSON.stringify(report, null, 2));
+  console.log(JSON.stringify(payload, null, 2));
 }
 
 async function handleDiffScene(rest: string[]): Promise<void> {
@@ -531,12 +593,17 @@ async function handleComposeFromApp(rest: string[]): Promise<void> {
     videoPath,
     ...(sampleIntervalSec !== undefined ? { sampleIntervalSec } : {}),
   });
+  const adaptiveAxes = resolveAdaptiveStoryAxes(uiMap);
+  const resolvedStyle = style ?? adaptiveAxes.style;
+  const resolvedCameraPack = cameraPack ?? adaptiveAxes.cameraPack;
+  const resolvedTextPack = textPack ?? adaptiveAxes.textPack;
+  const resolvedFxPack = fxPack ?? adaptiveAxes.fxPack;
   const scene = composeFromApp({
     uiMap,
-    ...(style ? { style } : {}),
-    ...(cameraPack ? { cameraPack } : {}),
-    ...(textPack ? { textPack } : {}),
-    ...(fxPack ? { fxPack } : {}),
+    style: resolvedStyle,
+    cameraPack: resolvedCameraPack,
+    textPack: resolvedTextPack,
+    fxPack: resolvedFxPack,
     ...(aspectRatio ? { aspectRatio } : {}),
     ...(brand ? { brand } : {}),
     ...(cta ? { cta } : {}),
@@ -556,10 +623,10 @@ async function handleComposeFromApp(rest: string[]): Promise<void> {
         {
           ok: true,
           outputPath: outFile,
-          style: style ?? "kinetic_mobility",
-          cameraPack: cameraPack ?? "dynamic_whip",
-          textPack: textPack ?? "highlight_editorial",
-          fxPack: fxPack ?? "diagonal_loupe",
+          style: resolvedStyle,
+          cameraPack: resolvedCameraPack,
+          textPack: resolvedTextPack,
+          fxPack: resolvedFxPack,
           aspectRatio: aspectRatio ?? "9:16",
           cleanStartSec: uiMap.cleanStartSec,
           cleanEndSec: uiMap.cleanEndSec,
@@ -656,31 +723,12 @@ async function main(): Promise<void> {
       return handleCompare(rest);
     case "probe":
       return handleProbe(rest);
+    case "analyze-voice":
+      return handleAnalyzeVoice(rest);
     case "align-voice":
       return handleAlignVoice(rest);
     case "diff-scene":
       return handleDiffScene(rest);
-    case "templates": {
-      const query = parseFlag(rest, "--query") ?? "";
-      const entries = listDirectorTemplates(query);
-      console.log(JSON.stringify(query ? entries.filter(e => e.score > 0).slice(0,3) : entries));
-      return;
-    }
-    case "story": {
-      const id = parseFlag(rest, "--template");
-      if (!id) throw new Error("Usage: story --template ID (--demo | --screen path [--screen path]) [--eco] [--brand name] [--cta label] [--out file]");
-      const screens = rest.flatMap((arg,i)=>arg==="--screen" ? [parseFlag(rest.slice(i),arg)!] : []);
-      const brand = parseFlag(rest,"--brand"), cta = parseFlag(rest,"--cta");
-      const scene = composeDirectorTemplate(id,{screens,eco:rest.includes("--eco"),demo:rest.includes("--demo"),
-        ...(brand ? {brand} : {}), ...(cta ? {cta} : {})});
-      const file = parseFlag(rest,"--out");
-      if (!file) console.log(JSON.stringify(scene));
-      else {
-        await writeFile(file,JSON.stringify(scene,null,2),{flag:"wx"});
-        console.log(JSON.stringify({ok:true,id,file,shots:scene.shots.length}));
-      }
-      return;
-    }
     case "grammars":
       return handleGrammars();
     case "compose-from-app":
@@ -691,7 +739,7 @@ async function main(): Promise<void> {
       return handleBench(rest);
     default:
       console.error(
-        "Commands: preflight | schema [scene|shot|overlay|audio] | devices | grammars | guide [topic] [--json] | analyze-app <clip.mp4> [--deep [--heatmap <png>]] [--out <png>] | compose-from-app <clip.mp4> [--style ...] [--camera-pack ...] [--text-pack ...] [--fx-pack ...] [--aspect ...] [--brand ...] [--cta ...] [--out <f>] | analyze-ref <ref.mp4> [--out <png>] | compose [--theme ...] [--blueprint ...] [--aspect ...] [--out <f>] | templates [--query words] | story --template ID (--demo | --screen path ...) [--eco] [--brand name] [--cta label] [--out file] | inspect <file> | compare <a.mp4> <b.mp4> --out <png> [--times ...] [--diff-mask] | probe (--scene <f> [--time N | --shot id] [--uv-grid] | --image <png> --uv-grid) --out <png> | align-voice <transcript.json> --scene <f> [--out <f>] | diff-scene <v1.json> <v2.json> | validate <scene.json> [--critique] | critique <scene.json> | preview --scene <f> --out <png> | contact-sheet --scene <f> --out <png> | render --scene <f> --out <mp4> [--draft] [--skip-critique] | bench [--v2]",
+        "Commands: preflight | schema [scene|shot|overlay|audio] | devices | grammars | guide [topic] [--json] | analyze-app <clip.mp4> [--deep [--heatmap <png>]] [--out <png>] | compose-from-app <clip.mp4> [--style ...] [--camera-pack ...] [--text-pack ...] [--fx-pack ...] [--aspect ...] [--brand ...] [--cta ...] [--out <f>] | analyze-ref <ref.mp4> [--out <png>] | compose [--theme ...] [--blueprint ...] [--aspect ...] [--out <f>] | inspect <file> | compare <a.mp4> <b.mp4> --out <png> [--times ...] [--diff-mask] | probe (--scene <f> [--time N | --shot id] [--uv-grid] | --image <png> --uv-grid) --out <png> | analyze-voice <audio> [--noise-db -32] [--min-silence 0.25] [--pad 0.04] | align-voice [<transcript.json>] [--transcript <f>] [--audio <file>] [--text <text-or-file>] --scene <f> [--out <f>] | diff-scene <v1.json> <v2.json> | validate <scene.json> [--critique] | critique <scene.json> | preview --scene <f> --out <png> | contact-sheet --scene <f> --out <png> | render --scene <f> --out <mp4> [--draft] [--skip-critique] | bench [--v2]",
       );
       process.exitCode = 1;
   }

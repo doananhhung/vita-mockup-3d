@@ -74,24 +74,14 @@ export interface StoryGrammarAxisOption<T extends string> {
   signaturePrimitives: readonly string[];
 }
 
-export interface StoryGrammarStarterCombo {
-  id: string;
-  name: string;
-  description: string;
-  style: StoryStyleId;
-  cameraPack: CameraPackId;
-  textPack: TextPackId;
-  fxPack: FxPackId;
-}
-
 export interface StoryGrammarCatalog {
+  selectionPrinciple: string;
   axes: {
     style: StoryGrammarAxisOption<StoryStyleId>[];
     cameraPack: StoryGrammarAxisOption<CameraPackId>[];
     textPack: StoryGrammarAxisOption<TextPackId>[];
     fxPack: StoryGrammarAxisOption<FxPackId>[];
   };
-  starterCombos: StoryGrammarStarterCombo[];
 }
 
 export interface StoryCopyOverrides {
@@ -141,6 +131,8 @@ const ASPECT_RESOLUTIONS: Readonly<Record<AspectRatioId, { width: number; height
 };
 
 const GRAMMAR_CATALOG: StoryGrammarCatalog = {
+  selectionPrinciple:
+    "Pure orthogonal 4-axis composition directly from measured UI geometry, luminance, palette saturation, and interaction events (zero preset brand templates). Omit any axis in composeFromApp() to select it deterministically via resolveAdaptiveStoryAxes(uiMap).",
   axes: {
     style: [
       {
@@ -270,48 +262,126 @@ const GRAMMAR_CATALOG: StoryGrammarCatalog = {
       },
     ],
   },
-  starterCombos: [
-    {
-      id: "kinetic-launch",
-      name: "Kinetic Launch Loupe",
-      description: "Energetic mobility & super-app hero reel with ribbon sweeps, duo stack, and optical loupe.",
-      style: "kinetic_mobility",
-      cameraPack: "dynamic_whip",
-      textPack: "highlight_editorial",
-      fxPack: "diagonal_loupe",
-    },
-    {
-      id: "swiss-precision",
-      name: "Swiss Precision Proof",
-      description: "Clean keynote pacing with hotspot dolly zoom, donut proof chart, and split-curtain beacon FX.",
-      style: "minimal_swiss",
-      cameraPack: "precision_dolly",
-      textPack: "minimal_kinetic",
-      fxPack: "curtain_beacon",
-    },
-    {
-      id: "neon-cinema",
-      name: "Neon Cinema Macro",
-      description: "Nocturnal high-contrast showcase with diagonal macro glass glide, odometer counter, and route trace.",
-      style: "dark_neon_pulse",
-      cameraPack: "cinema_macro",
-      textPack: "split_bold",
-      fxPack: "light_trace",
-    },
-    {
-      id: "tactile-editorial",
-      name: "Tactile Annotated Editorial",
-      description: "Sculpted studio editorial with flat-lay glide, live hotspot pointer cards, and clean whip cuts.",
-      style: "tactile_loupe",
-      cameraPack: "isometric_editorial",
-      textPack: "pointer_annotated",
-      fxPack: "whip_clean",
-    },
-  ],
 };
 
 export function listStoryGrammars(): StoryGrammarCatalog {
   return structuredClone(GRAMMAR_CATALOG);
+}
+
+function rgbRelativeLuminance(rgb: RgbTuple): number {
+  const channel = (c: number): number => {
+    const s = clamp01(c / 255);
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * channel(rgb[0]) + 0.7152 * channel(rgb[1]) + 0.0722 * channel(rgb[2]);
+}
+
+/**
+ * Deterministically selects all 4 orthogonal story grammar axes directly from measured
+ * UI geometry, luminance, palette saturation, and interaction event distribution.
+ */
+export function resolveAdaptiveStoryAxes(uiMap: UiStoryboardMap): {
+  style: StoryStyleId;
+  cameraPack: CameraPackId;
+  textPack: TextPackId;
+  fxPack: FxPackId;
+} {
+  const palette = uiMap.recommendedPalette;
+  const cleanSegments = uiMap.segments.filter(
+    (seg) => !seg.isOsArtifact && seg.eventKind !== "os_chrome_artifact",
+  );
+  const avgLum =
+    cleanSegments.length > 0
+      ? cleanSegments.reduce((sum, seg) => sum + seg.avgLuminance, 0) / cleanSegments.length
+      : rgbRelativeLuminance(palette.dominantRgb);
+  const domRgb: RgbTuple = [
+    clampByte(palette.dominantRgb[0]),
+    clampByte(palette.dominantRgb[1]),
+    clampByte(palette.dominantRgb[2]),
+  ];
+  const domSat = colorSaturation(domRgb);
+  const accentSat = palette.accentPalette.reduce(
+    (maxSat, rgb) => Math.max(maxSat, colorSaturation([rgb[0], rgb[1], rgb[2]])),
+    domSat,
+  );
+  const warmDom = domRgb[0] - domRgb[2] >= 18;
+  const coolDom = domRgb[2] - domRgb[0] >= 14;
+
+  let modalCount = 0;
+  let scrollCount = 0;
+  let tapCount = 0;
+  let transitionCount = 0;
+  let eventCountSeen = 0;
+  for (const seg of cleanSegments) {
+    for (const ev of seg.events) {
+      eventCountSeen += 1;
+      if (ev.eventKind === "modal_popup") modalCount += 1;
+      else if (ev.eventKind === "scroll_feed") scrollCount += 1;
+      else if (ev.eventKind === "tap_control") tapCount += 1;
+      else if (ev.eventKind === "screen_transition") transitionCount += 1;
+    }
+  }
+  if (eventCountSeen === 0) {
+    for (const seg of cleanSegments) {
+      if (seg.eventKind === "modal_popup") modalCount += 1;
+      else if (seg.eventKind === "scroll_feed") scrollCount += 1;
+      else if (seg.eventKind === "tap_control") tapCount += 1;
+      else if (seg.eventKind === "screen_transition") transitionCount += 1;
+    }
+  }
+  const totalEvents = modalCount + scrollCount + tapCount + transitionCount;
+  const avgActivity =
+    cleanSegments.length > 0
+      ? cleanSegments.reduce((sum, seg) => sum + seg.activityScore, 0) / cleanSegments.length
+      : 0;
+
+  let style: StoryStyleId;
+  if (palette.recommendedTheme === "midnight_dark" || palette.mode === "dark" || avgLum < 0.34) {
+    style = "dark_neon_pulse";
+  } else if (palette.recommendedTheme === "fintech_ice" || (coolDom && avgLum >= 0.55)) {
+    style = "tactile_loupe";
+  } else if (warmDom && avgLum >= 0.45) {
+    style = "editorial_warm";
+  } else if (accentSat >= 0.45 || domSat >= 0.3) {
+    style = "kinetic_mobility";
+  } else {
+    style = "minimal_swiss";
+  }
+
+  let cameraPack: CameraPackId;
+  if (modalCount >= 2 || (modalCount > 0 && modalCount >= scrollCount && modalCount >= tapCount)) {
+    cameraPack = "cinema_macro";
+  } else if (scrollCount >= 2 || (scrollCount > 0 && scrollCount > tapCount)) {
+    cameraPack = "isometric_editorial";
+  } else if (tapCount >= 3 || avgActivity >= 0.52) {
+    cameraPack = "dynamic_whip";
+  } else {
+    cameraPack = "precision_dolly";
+  }
+
+  let textPack: TextPackId;
+  if (tapCount >= 2 && modalCount >= 1) {
+    textPack = "pointer_annotated";
+  } else if (palette.recommendedTheme === "midnight_dark" || avgLum < 0.34 || totalEvents >= 6) {
+    textPack = "split_bold";
+  } else if (scrollCount > tapCount || accentSat < 0.25) {
+    textPack = "minimal_kinetic";
+  } else {
+    textPack = "highlight_editorial";
+  }
+
+  let fxPack: FxPackId;
+  if (style === "dark_neon_pulse" || transitionCount >= 2) {
+    fxPack = "light_trace";
+  } else if (modalCount > 0 && tapCount > 0) {
+    fxPack = "diagonal_loupe";
+  } else if (scrollCount > 0) {
+    fxPack = "curtain_beacon";
+  } else {
+    fxPack = "whip_clean";
+  }
+
+  return { style, cameraPack, textPack, fxPack };
 }
 
 // ---------------------------------------------------------------------------
@@ -1271,6 +1341,7 @@ function buildCameraShots(params: {
         id: "hook",
         kind: "footage",
         durationSec: hookDuration,
+        edgeScrims: [{ position: "top", colorRgb: [10, 14, 24], opacity: 0.62, heightRatio: 0.36 }],
         footage: {
           path: path.resolve(diffusionHookPath),
           startSec: 0,
@@ -1623,9 +1694,7 @@ function buildTextOverlays(params: {
   const metricCaption = copy?.proofMetricCaption ?? "tác vụ một chạm";
 
   const hookTextColor: RgbTuple = hasDiffusionHook ? [248, 250, 252] : [...tokens.inkRgb];
-  const hookBackdrop = hasDiffusionHook
-    ? { colorRgb: [12, 16, 26] as RgbTuple, opacity: 0.54, radiusPx: 18, paddingPx: 20 }
-    : undefined;
+  const hookHeadlineSlot = hasDiffusionHook ? "top_safe" : "center";
 
   const hookHeadlineFont = isStackedVertical ? 96 : 82;
   const deviceHeadlineFont = isStackedVertical ? 70 : 56;
@@ -1663,7 +1732,7 @@ function buildTextOverlays(params: {
         lineHeight: 1.3,
         uppercase: true,
         colorRgb: hasDiffusionHook ? [232, 240, 250] : [...tokens.accentInkRgb],
-        ...(hookBackdrop ? { backdrop: hookBackdrop } : {}),
+        ...(hasDiffusionHook ? { textShadow: true } : {}),
         enterAnimation: "blur_in",
         exitAnimation: "none",
       });
@@ -1671,14 +1740,14 @@ function buildTextOverlays(params: {
         id: "ov-hook-headline",
         kind: "headline",
         shotId: "hook",
-        slot: "center",
+        slot: hookHeadlineSlot,
         text: hookHeadline,
         fontSizePx: hookHeadlineFont,
         fontWeight: 800,
         lineHeight: 1.28,
         colorRgb: hookTextColor,
         accentRgb: [...tokens.highlightFillRgb],
-        ...(hookBackdrop ? { backdrop: hookBackdrop } : {}),
+        ...(hasDiffusionHook ? { textShadow: true } : {}),
         enterAnimation: "highlight_sweep",
         enterDurationSec: 0.55,
         exitAnimation: "none",
@@ -1843,7 +1912,7 @@ function buildTextOverlays(params: {
         uppercase: true,
         colorRgb: hasDiffusionHook ? [248, 250, 252] : [...tokens.inkRgb],
         accentRgb: [...tokens.primaryAccent],
-        ...(hookBackdrop ? { backdrop: hookBackdrop } : {}),
+        ...(hasDiffusionHook ? { textShadow: true } : {}),
         enterAnimation: "scale_pop",
         exitAnimation: "none",
       });
@@ -1851,14 +1920,14 @@ function buildTextOverlays(params: {
         id: "ov-hook-headline",
         kind: "headline",
         shotId: "hook",
-        slot: "center",
+        slot: hookHeadlineSlot,
         text: hookHeadline,
         fontSizePx: hookHeadlineFont,
         fontWeight: 800,
         lineHeight: 1.28,
         colorRgb: hookTextColor,
         accentRgb: hasDiffusionHook ? [...tokens.fxPrimaryRgb] : [...tokens.accentInkRgb],
-        ...(hookBackdrop ? { backdrop: hookBackdrop } : {}),
+        ...(hasDiffusionHook ? { textShadow: true } : {}),
         enterAnimation: "split_curtain",
         enterDurationSec: 0.55,
         exitAnimation: "none",
@@ -2001,14 +2070,14 @@ function buildTextOverlays(params: {
         id: "ov-hook-headline",
         kind: "headline",
         shotId: "hook",
-        slot: "center",
+        slot: hookHeadlineSlot,
         text: hookHeadline,
         fontSizePx: hookHeadlineFont,
         fontWeight: 800,
         lineHeight: 1.28,
         colorRgb: hookTextColor,
         accentRgb: hasDiffusionHook ? [...tokens.fxPrimaryRgb] : [...tokens.accentInkRgb],
-        ...(hookBackdrop ? { backdrop: hookBackdrop } : {}),
+        ...(hasDiffusionHook ? { textShadow: true } : {}),
         enterAnimation: "mask_reveal",
         exitAnimation: "none",
       });
@@ -2156,14 +2225,14 @@ function buildTextOverlays(params: {
         id: "ov-hook-headline",
         kind: "headline",
         shotId: "hook",
-        slot: "center",
+        slot: hookHeadlineSlot,
         text: hookHeadline,
         fontSizePx: hookHeadlineFont,
         fontWeight: 800,
         lineHeight: 1.28,
         colorRgb: hookTextColor,
         accentRgb: hasDiffusionHook ? [...tokens.fxPrimaryRgb] : [...tokens.accentInkRgb],
-        ...(hookBackdrop ? { backdrop: hookBackdrop } : {}),
+        ...(hasDiffusionHook ? { textShadow: true } : {}),
         enterAnimation: "word_stagger",
         exitAnimation: "none",
       });
@@ -2307,10 +2376,11 @@ function buildTextOverlays(params: {
 function buildAudioConfig(params: {
   shots: readonly ShotInput[];
   fxPack: FxPackId;
+  transitionTimingMode: "overlap" | "preserve_total";
   voiceoverPath?: string;
   bgmPath?: string;
 }): AudioConfigV2 {
-  const { shots, fxPack, voiceoverPath, bgmPath } = params;
+  const { shots, fxPack, transitionTimingMode, voiceoverPath, bgmPath } = params;
   // Compute approximate output cut boundaries for crisp SFX cue sync.
   const sfx: SfxTrackConfig[] = [];
   let cursor = 0;
@@ -2321,7 +2391,10 @@ function buildAudioConfig(params: {
         shot.transitionIn && shot.transitionIn.type !== "cut"
           ? (shot.transitionIn.durationSec ?? 0.32)
           : 0;
-      const boundarySec = Math.max(0, round3(cursor - overlap * 0.5));
+      const boundarySec =
+        transitionTimingMode === "preserve_total"
+          ? Math.max(0, round3(cursor))
+          : Math.max(0, round3(cursor - overlap * 0.5));
       if (i === 1) {
         sfx.push({
           preset: fxPack === "curtain_beacon" ? "shutter_close" : "whoosh_short",
@@ -2347,7 +2420,10 @@ function buildAudioConfig(params: {
           fadeOutSec: 0.05,
         });
       }
-      cursor = Math.max(0, cursor - overlap) + shot.durationSec;
+      cursor =
+        transitionTimingMode === "preserve_total"
+          ? cursor + shot.durationSec
+          : Math.max(0, cursor - overlap) + shot.durationSec;
     } else {
       cursor += shot.durationSec;
     }
@@ -2390,7 +2466,7 @@ function buildAudioConfig(params: {
         }
       : {}),
     sfx,
-    normalizeLoudness: false,
+    normalizeLoudness: Boolean(voiceoverPath || bgmPath),
   };
 }
 
@@ -2421,18 +2497,19 @@ export function composeFromApp(options: ComposeFromAppOptions): SceneConfigV2Inp
     );
   }
 
-  const style = assertValidAxis(options.style ?? "kinetic_mobility", STORY_STYLE_IDS, "style");
+  const adaptiveAxes = resolveAdaptiveStoryAxes(uiMap);
+  const style = assertValidAxis(options.style ?? adaptiveAxes.style, STORY_STYLE_IDS, "style");
   const cameraPack = assertValidAxis(
-    options.cameraPack ?? "dynamic_whip",
+    options.cameraPack ?? adaptiveAxes.cameraPack,
     CAMERA_PACK_IDS,
     "cameraPack",
   );
   const textPack = assertValidAxis(
-    options.textPack ?? "highlight_editorial",
+    options.textPack ?? adaptiveAxes.textPack,
     TEXT_PACK_IDS,
     "textPack",
   );
-  const fxPack = assertValidAxis(options.fxPack ?? "diagonal_loupe", FX_PACK_IDS, "fxPack");
+  const fxPack = assertValidAxis(options.fxPack ?? adaptiveAxes.fxPack, FX_PACK_IDS, "fxPack");
 
   const aspectRatio: AspectRatioId = options.aspectRatio ?? "9:16";
   if (!Object.hasOwn(ASPECT_RESOLUTIONS, aspectRatio)) {
@@ -2508,9 +2585,12 @@ export function composeFromApp(options: ComposeFromAppOptions): SceneConfigV2Inp
     proofShotId: "proof_metric",
   });
 
+  const transitionTimingMode = options.voiceoverPath ? "preserve_total" : "overlap";
+
   const audio = buildAudioConfig({
     shots,
     fxPack,
+    transitionTimingMode,
     ...(options.voiceoverPath ? { voiceoverPath: options.voiceoverPath } : {}),
     ...(options.bgmPath ? { bgmPath: options.bgmPath } : {}),
   });
@@ -2521,6 +2601,7 @@ export function composeFromApp(options: ComposeFromAppOptions): SceneConfigV2Inp
     resolution,
     fps,
     safeZone,
+    transitionTimingMode,
     lighting: { preset: tokens.lightingPreset },
     shadow: { ...tokens.shadow },
     typographyPreset: tokens.typographyPreset,

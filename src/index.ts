@@ -30,6 +30,7 @@ export {
   audioV2Schema,
   backgroundV2Schema,
   beatSyncSchema,
+  buildTimelineSummary,
   calloutAccentStripeSideSchema,
   calloutLineStyleSchema,
   calloutPointerConfigSchema,
@@ -76,6 +77,7 @@ export {
   transitionIconStyleSchema,
   transitionPortalStyleSchema,
   transitionShapeSchema,
+  transitionTimingModeSchema,
   typographyPresetIdSchema,
   uiPopoutConfigSchema,
   uiPopoutModeSchema,
@@ -141,10 +143,13 @@ export {
   type ShotTransitionType,
   type SplitCurtainConfig,
   type TapRippleConfig,
+  type TimelineShotSummary,
+  type TimelineSummary,
   type TransitionDirection,
   type TransitionIconStyle,
   type TransitionPortalStyle,
   type TransitionShape,
+  type TransitionTimingMode,
   type UiPopoutOverlayConfig,
   type ViewportPlacementConfig,
 } from "./schema.js";
@@ -402,12 +407,15 @@ export {
   type ThemePresetId,
 } from "./guide.js";
 export {
+  alignVoiceWithAudioFallback,
   analyzeAppRecording,
   analyzeReferenceVideo,
   compareVideos,
   computeFrameDiffMetrics,
   diffScenes,
   probeSceneFrame,
+  type AlignVoiceReport,
+  type AlignVoiceWithFallbackResult,
   type AnalyzeAppOptions,
   type AnalyzeAppReport,
   type AnalyzeReferenceOptions,
@@ -426,7 +434,17 @@ export {
   type SceneDiffOverlayEntry,
   type SceneDiffReport,
   type SceneDiffShotEntry,
+  type VoiceAlignmentSource,
 } from "./visual.js";
+export {
+  analyzeVoiceAudio,
+  distributeTextAcrossVoiceBeats,
+  type AnalyzeVoiceAudioOptions,
+  type SyntheticTimedWord,
+  type VoiceAudioBeatReport,
+  type VoicePhraseSegment,
+  type VoiceSilenceGap,
+} from "./voice-beat.js";
 export {
   computeWcagContrastRatio,
   critiqueScene,
@@ -447,18 +465,11 @@ export {
   type RunBenchmarkV2Result,
 } from "./bench.js";
 export {
-  composeDirectorTemplate,
-  DIRECTOR_WORKFLOW_TRACKS,
-  listDirectorTemplates,
-  type ComposeDirectorOptions,
-  type DirectorTemplateEntry,
-  type DirectorWorkflowTrack,
-} from "./director.js";
-export {
   CAMERA_PACK_IDS,
   composeFromApp,
   FX_PACK_IDS,
   listStoryGrammars,
+  resolveAdaptiveStoryAxes,
   STORY_STYLE_IDS,
   TEXT_PACK_IDS,
   type CameraPackId,
@@ -467,7 +478,6 @@ export {
   type StoryCopyOverrides,
   type StoryGrammarAxisOption,
   type StoryGrammarCatalog,
-  type StoryGrammarStarterCombo,
   type StoryStyleId,
   type TextPackId,
 } from "./story-grammar.js";
