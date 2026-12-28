@@ -204,3 +204,30 @@ test("a failed motion check survives a later ordinary audit", async () => {
   assert.equal(checked.status, "FAIL");
   assert.ok(checked.issues.some(i => i.code === "STILL" && i.shot === "title"));
 });
+
+test("changing the accents or case of a single-line CTA keeps the adjacent headline fixed", async () => {
+  const card = (text) => ({
+    ...scene,
+    resolution: { width: 720, height: 1280 },
+    shots: [{
+      ...title("Review your choices"),
+      overlays: [
+        { ...title("Review your choices").overlays[0], fontSizePx: 52, offsetYPx: -100 },
+        { id: "cta", kind: "cta_pill", text, slot: "center", fontSizePx: 40, offsetYPx: 120 },
+      ],
+    }],
+  });
+  const samples = [];
+  for (const text of ["Đăng ký tư vấn", "Khám phá VF 3", "THỬ NGAY", "Go"]) {
+    const file = f("button-" + samples.length + ".png");
+    await previewSequence(card(text), file, [30], root);
+    samples.push(raw(file));
+  }
+  const split = 720 * 640 * 3;
+  const upper = samples[0].subarray(0, split);
+  assert.ok(upper.some((v) => v > 180), "headline is visible");
+  for (const image of samples.slice(1)) {
+    assert.ok(upper.equals(image.subarray(0, split)), "headline pixels moved");
+    assert.ok(!samples[0].subarray(split).equals(image.subarray(split)), "button did not change");
+  }
+});

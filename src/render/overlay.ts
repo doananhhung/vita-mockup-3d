@@ -933,7 +933,9 @@ function measureOverlayBlock(
   const opticalDescent = sampleMetrics.actualBoundingBoxDescent ?? fontSizePx * 0.22;
   const lineHeightPx = Math.round(fontSizePx * overlay.lineHeight);
   const contentW = Math.min(maxBoxW - padX * 2, Math.ceil(maxLineW));
-  const contentH = lines.length === 1 && isPill ? Math.ceil(opticalAscent + opticalDescent) : Math.max(lineHeightPx, lines.length * lineHeightPx);
+  // Keep a single-line pill on a stable em box. Use glyph bounds only to center its label.
+  // A different word or accent must not move other items in the same slot.
+  const contentH = lines.length === 1 && isPill ? Math.ceil(fontSizePx) : Math.max(lineHeightPx, lines.length * lineHeightPx);
   return {
     overlay, anim, lines, ...(richLines ? { richLines } : {}), fontCss, letterSpacingCss, fontSizePx, lineHeightPx,
     opticalAscent, opticalDescent, contentW, contentH, padX, padY,
