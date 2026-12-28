@@ -12,7 +12,7 @@ import {
 import { checkEmphasis } from "../dist/render/card-check.js";
 import { resolveRuntimeConfig } from "../dist/config.js";
 import { splitAtCuts } from "../dist/render/parts.js";
-import { decodeFrames, freshDir, makeClip } from "./helpers.mjs";
+import { decodeFrames, ffmpeg, freshDir, makeClip } from "./helpers.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const dir = freshDir("emphasis");
@@ -129,7 +129,10 @@ test("a preview shows what the video shows, with and without workers", async () 
   const one = await render("one.mp4", 1), two = await render("two.mp4", 2);
   assert.deepEqual(two, one);
   const preview = await picture(scene, 17);
-  const difference = preview.reduce((sum, v, i) => sum + Math.abs(v - one[17][i]), 0) / preview.length;
+  // Older FFmpeg builds ignore the BT.709 tag of the video when they convert to RGB, so name it.
+  const frame = ffmpeg(["-i", file("one.mp4"), "-vf", "select='eq(n,17)',scale=in_color_matrix=bt709:in_range=tv,format=rgb24", "-frames:v", "1", "-f", "rawvideo", "pipe:1"]);
+  assert.equal(frame.length, preview.length);
+  const difference = preview.reduce((sum, v, i) => sum + Math.abs(v - frame[i]), 0) / preview.length;
   assert.ok(difference < 1.5, `mean difference ${difference}`);
 });
 
