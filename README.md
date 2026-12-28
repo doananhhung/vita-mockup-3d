@@ -1,6 +1,10 @@
 # vita-mockup-3d
 
-For new phone ads start with the [short Agent workflow](docs/agent-quickstart.md). Use sequence deliver to render, check and review in one command.
+For a silent ad from one screen recording with measured copy, multiple phones or a live UI card, use [showcase](docs/showcase.md) in RC.6. Review the visible action and the CTA before delivery. For audio, footage or a sequence bundle, use the sequence workflow below.
+
+For a recording with a caption outside the UI, use a [sequence band](docs/sequence.md#captions-and-timing). Check the installed version first. The examples with bands, holds and moving cards require 3.0.0-rc.5 or a compatible later build.
+
+For sequence ads start with the [short Agent workflow](docs/agent-quickstart.md). Use sequence deliver to render, check and review in one command.
 
 For footage, projected UI and editable cuts, see [Sequence workflow](docs/sequence.md).
 

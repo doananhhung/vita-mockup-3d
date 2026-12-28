@@ -14,6 +14,9 @@ const unbuilt = sources.filter((name) => !built.has(name));
 if (built.size > 0) for (const name of unbuilt) problems.push(`src/${name}.ts has not been built`);
 // Left over from a file that is gone.
 for (const name of built) if (!sources.includes(name)) problems.push(`dist/${name}.js has no source`);
+for (const file of files("src/showcase", ".mjs")) {
+  if (!existsSync(at("dist/showcase/" + file))) problems.push("Missing showcase module " + file);
+}
 const { version } = JSON.parse(readFileSync(at("package.json"), "utf8"));
 if (JSON.parse(readFileSync(at("package-lock.json"), "utf8")).version !== version) problems.push("package-lock.json has another version than package.json");
 if (problems.length > 0) {

@@ -23,17 +23,49 @@ const range = {
   matrix: z.enum(["auto", "bt601", "bt709"]).default("auto"),
 };
 const cut = { id: z.string().trim().min(1), durationSec: z.number().positive().max(60) };
+const line = z
+  .string()
+  .trim()
+  .min(1)
+  .max(256)
+  .regex(/^[^\r\n]+$/);
+const colour = z.string().regex(/^#[a-fA-F0-9]{6}$/);
+const composition = {
+  holdSec: z.number().positive().max(30).optional(),
+  band: z
+    .strictObject({
+      edge: z.enum(["top", "bottom"]),
+      size: z.number().min(0.1).max(0.45),
+      text: line,
+      detail: line.optional(),
+      font: z.number().int().positive().max(1024),
+      fg: colour,
+      bg: colour,
+      evidence: z.tuple([time, time]).optional(),
+    })
+    .optional(),
+};
 const popout = z.strictObject({
   rect: z.tuple([unit, unit, unit, unit]),
   startSec: time,
   endSec: time,
   scale: z.number().min(1).max(4).default(1.35),
+  destination: z.tuple([unit, unit]).optional(),
+  shadow: z.enum(["standard", "layered"]).optional(),
+  tap: z
+    .strictObject({
+      anchor: z.enum(["screen", "card"]),
+      point: z.tuple([unit, unit]),
+      timeSec: time,
+    })
+    .optional(),
   lift: z.number().min(-0.5).max(0.5).default(0.04),
   easeSec: time.default(0.2),
 });
 const background = backgroundV2Schema.optional();
 const device = z.strictObject({
   ...cut,
+  ...composition,
   kind: z.literal("device"),
   deviceId: path.optional(),
   background,
@@ -47,6 +79,7 @@ const device = z.strictObject({
 });
 const footage = z.strictObject({
   ...cut,
+  ...composition,
   kind: z.literal("footage"),
   footage: z.strictObject({ ...range, fit: z.enum(["contain", "cover"]).default("contain") }),
 });
@@ -84,7 +117,24 @@ export const sequenceSchema = z
         if (s.overlays.some((o) => o.shotId && o.shotId !== s.id)) issue("Overlay must belong to its own cut");
         continue;
       }
+      if (s.holdSec !== undefined) {
+        duration += s.holdSec;
+        const extra = s.holdSec * fps;
+        if (Math.round(extra) < 1 || Math.abs(extra - Math.round(extra)) > 1e-6) issue("Align holdSec to whole frames");
+        if (
+          shots.some((c) =>
+            c.kind === "device" ? c.screenSegment.keepAudio : c.kind === "footage" && c.footage.keepAudio,
+          )
+        )
+          issue("holdSec requires a silent sequence");
+      }
       const m = s.kind === "device" ? s.screenSegment : s.footage;
+      const evidence = s.band?.evidence;
+      if (
+        evidence &&
+        (m.startSec < evidence[0] - 1e-6 || m.startSec + s.durationSec * m.playbackRate > evidence[1] + 1e-6)
+      )
+        issue("Band evidence must cover the source interval");
       if (m.endSec !== undefined && Math.abs(m.endSec - m.startSec - s.durationSec * m.playbackRate) > 0.001)
         issue("Trim and playback rate must match duration");
       if (s.kind === "device" && s.popout) {
@@ -93,6 +143,17 @@ export const sequenceSchema = z
           startSec,
           endSec,
         } = s.popout;
+        const tap = s.popout.tap;
+        if (
+          tap &&
+          (tap.timeSec < startSec ||
+            tap.timeSec >= endSec ||
+            tap.point[0] < x ||
+            tap.point[0] > x + w ||
+            tap.point[1] < y ||
+            tap.point[1] > y + h)
+        )
+          issue("Tap must fall inside the popout rectangle and time range");
         if (
           !w ||
           !h ||
@@ -110,3 +171,10 @@ export type SequenceInput = z.input<typeof sequenceSchema>;
 export type Sequence = z.output<typeof sequenceSchema>;
 export type Cut = Sequence["shots"][number];
 export type Popout = z.output<typeof popout>;
+
+export function heldFrames(c: Cut, fps: number) {
+  return c.kind === "graphic" ? 0 : Math.round((c.holdSec ?? 0) * fps);
+}
+export function outputFrames(c: Cut, fps: number) {
+  return Math.round(c.durationSec * fps) + heldFrames(c, fps);
+}

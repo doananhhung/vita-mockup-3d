@@ -6,7 +6,7 @@ import { getBuildInfo } from "../build-info.js";
 import { publishOutput } from "../media/publish.js";
 import { assets, prepare, digest, type Finding } from "./project.js";
 import { auditRender, type AuditBrief } from "./audit.js";
-import type { SequenceInput, Sequence } from "./schema.js";
+import { outputFrames, type SequenceInput, type Sequence } from "./schema.js";
 
 const hex = z.string().regex(/^[a-f0-9]{64}$/);
 const record = z.strictObject({
@@ -18,18 +18,21 @@ const record = z.strictObject({
   sourceHashes: z.array(hex),
   shots: z.array(z.strictObject({ id: z.string(), first: z.number(), last: z.number(), hash: hex })),
   parent: hex.optional(),
-  findings: z.array(z.strictObject({
-    level: z.enum(["warning", "error"]),
-    code: z.string(),
-    message: z.string(),
-    shot: z.string().optional(),
-  })).optional(),
+  findings: z
+    .array(
+      z.strictObject({
+        level: z.enum(["warning", "error"]),
+        code: z.string(),
+        message: z.string(),
+        shot: z.string().optional(),
+      }),
+    )
+    .optional(),
 });
 export function mergeFindings(...groups: Finding[][]): Finding[] {
   const unique = new Map<string, Finding>();
   for (const group of groups)
-    for (const issue of group)
-      unique.set(JSON.stringify([issue.level, issue.code, issue.shot, issue.message]), issue);
+    for (const issue of group) unique.set(JSON.stringify([issue.level, issue.code, issue.shot, issue.message]), issue);
   return [...unique.values()];
 }
 export type DeliveryRecord = z.infer<typeof record>;
@@ -65,13 +68,15 @@ export function identity(input: Sequence, hashes: Map<string, string>) {
       shots: shots.map((c) =>
         c.kind === "graphic"
           ? { ...c, overlays: c.overlays.map((o) => (o.text === undefined ? o : { ...o, text: "" })) }
-          : c,
+          : c.band
+            ? { ...c, band: { ...c.band, text: "", detail: c.band.detail === undefined ? undefined : "" } }
+            : c,
       ),
     }),
     sourceHashes: [...new Set(hashes.values())].sort(),
     shots: shots.map((c) => {
       const first = offset;
-      offset += Math.round(c.durationSec * s.fps);
+      offset += outputFrames(c, s.fps);
       return { id: c.id, first, last: offset - 1, hash: fingerprint([base, c]) };
     }),
   };
@@ -114,7 +119,11 @@ export async function verifyDelivery(scene: SequenceInput, video: string, option
   let changed: string[] | undefined;
   if (saved) {
     if (saved.findings === undefined)
-      issues.push({ level: "warning", code: "NO_FINDINGS", message: "Original findings unavailable. Review the export report." });
+      issues.push({
+        level: "warning",
+        code: "NO_FINDINGS",
+        message: "Original findings unavailable. Review the export report.",
+      });
     else for (const { shot, ...issue } of saved.findings) issues.push(shot === undefined ? issue : { ...issue, shot });
     if ((await digest(video)) !== saved.output)
       fail("WRONG_OUTPUT", "Select the original export. Check transcoded copies separately.");
@@ -136,8 +145,7 @@ export async function verifyDelivery(scene: SequenceInput, video: string, option
         if (saved.parent !== prior.output || prior.build.fingerprint !== saved.build.fingerprint)
           fail("WRONG_PARENT", "Select the original parent export and matching renderer.");
         changed = compareCuts(actual, prior);
-        if (options.copyOnly && actual.layout !== prior.layout)
-          fail("NOT_COPY_ONLY", "Only graphic text may change");
+        if (options.copyOnly && actual.layout !== prior.layout) fail("NOT_COPY_ONLY", "Only graphic text may change");
         if (options.allowedShots && changed.some((id) => !options.allowedShots!.includes(id)))
           fail("UNEXPECTED_EDIT", "Review changed cuts: " + changed.join(", "));
       }

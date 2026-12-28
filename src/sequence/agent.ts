@@ -51,6 +51,7 @@ export function deliverSequence(options: DeliverOptions) {
       issues,
       review,
       cuts: r.cuts,
+      cache: { encodedBytes: r.cacheBytes, geometryBytes: r.geometryBytes },
       changed: r.changed,
       analysis,
       frames: r.audit.frames,

@@ -339,6 +339,8 @@ export async function enforceSharedCacheDiskBudget(params: {
       items.push(...(await collectStep2Items(fullPath)));
       continue;
     }
+    // Only geometry buckets belong to this budget. cuts-v1 includes active jobs.
+    if (!/^[a-f0-9]{24}$/.test(name)) continue;
     const bucket = await collectStep1Bucket(fullPath, name);
     if (bucket) items.push(bucket);
   }

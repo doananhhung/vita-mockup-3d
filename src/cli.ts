@@ -118,6 +118,7 @@ const SAFE_ZONES = safeZonePresetSchema.options;
 const SAFE_ZONE_USAGE = `[--safe-zone ${SAFE_ZONES.join("|")}]`;
 
 const COMMANDS: Record<string, CommandSpec> = {
+  showcase: {usage:"showcase check|preview|render <config.json> <output-dir> [--cache dir] [--cache-mib N]"},
   sequence: {usage:"sequence validate|render|audit|preview|bundle|review|deliver <file or folder> [output] [--brief file] [--cache dir] [--workers N] [--frame N]"},
   preflight: { usage: "preflight [--device <id>]", values: ["--device"] },
   devices: { usage: "devices" },
@@ -838,6 +839,7 @@ async function handleBench(rest: string[]): Promise<void> {
 
 async function main(): Promise<void> {
   const [command, ...args] = process.argv.slice(2);
+  if (command === "showcase") return (await import("./showcase/cli.js")).showcaseCLI(args);
   if (command === "sequence") return (await import("./sequence/cli.js")).sequenceCLI(args);
   if (command === "project") return (await import("./project/cli.js")).projectCLI(args);
   const known = command !== undefined && Object.hasOwn(COMMANDS, command);
@@ -906,7 +908,7 @@ async function main(): Promise<void> {
       return handleBench(rest);
     default:
       console.error(
-        "Commands: preflight | schema [scene|shot|overlay|audio] | devices | guide [topic] [--json] | compose [--theme ...] [--blueprint ...] [--aspect ...] [--clip <f>] [--wide-clip <f>] [--device <id>] [--out <f>] | inspect <file> | cutout <file> --rect x,y,w,h --out <png> | analyze-app <recording> [--out <png>] | moments <scene.json> [--out <png>] [--confirm --save <f>] | swap-recording <scene.json> --from <f> --to <f> --save <f> [--out <png>] | handoff <scene.json> --out <new-folder> | approve <scene.json> --save <f> [--keep-files <dir>] | restore <approved.json> --save <f> | reformat <scene.json> --aspect 4:5 --save <f> | direct <brief.json> --save <f> | direct --draft <recording> --save <brief.json> | improve <scene.json> --save <f> | analyze-ref <ref.mp4> [--out <png>] | compare <a.mp4> <b.mp4> --out <png> [--times ...] [--diff-mask] | probe --scene <f> --out <png> [--time N | --shot id] | diff-scene <v1.json> <v2.json> [--allow <parts>] | validate <scene.json> [--critique] | critique <scene.json> | preview --scene <f> --out <png> | contact-sheet --scene <f> --out <png> | render --scene <f> --out <mp4> [--draft] [--approved <f> --allow <parts>] [--skip-critique] | bench [--v2]",
+        "Phone ads: showcase --help | sequence deliver scene.json v1 --cache .cuts --bundle | sequence --help\nCommands: preflight | schema [scene|shot|overlay|audio] | devices | guide [topic] [--json] | compose [--theme ...] [--blueprint ...] [--aspect ...] [--clip <f>] [--wide-clip <f>] [--device <id>] [--out <f>] | inspect <file> | cutout <file> --rect x,y,w,h --out <png> | analyze-app <recording> [--out <png>] | moments <scene.json> [--out <png>] [--confirm --save <f>] | swap-recording <scene.json> --from <f> --to <f> --save <f> [--out <png>] | handoff <scene.json> --out <new-folder> | approve <scene.json> --save <f> [--keep-files <dir>] | restore <approved.json> --save <f> | reformat <scene.json> --aspect 4:5 --save <f> | direct <brief.json> --save <f> | direct --draft <recording> --save <brief.json> | improve <scene.json> --save <f> | analyze-ref <ref.mp4> [--out <png>] | compare <a.mp4> <b.mp4> --out <png> [--times ...] [--diff-mask] | probe --scene <f> --out <png> [--time N | --shot id] | diff-scene <v1.json> <v2.json> [--allow <parts>] | validate <scene.json> [--critique] | critique <scene.json> | preview --scene <f> --out <png> | contact-sheet --scene <f> --out <png> | render --scene <f> --out <mp4> [--draft] [--approved <f> --allow <parts>] [--skip-critique] | bench [--v2]",
       );
       process.exitCode = 1;
   }

@@ -186,7 +186,7 @@ export function createShotFrameComposer(wasm: Pass2Bindings, cache: Pass1Cache, 
     if (!setup.layered) {
       const body = await pass1(0);
       const frameRgb = compositePass2(wasm, body, screens[0] ?? {}, bgRgb, setup.devices[0]!.pass2ParamsJson);
-      const card = setup.popout ? drawPopout(setup.popout, localFrame / fps, body, screens[0]?.main, frameRgb, width, height) : undefined;
+      const card = setup.popout ? drawPopout(setup.popout, localFrame / fps, body, screens[0]?.main, frameRgb, width, height, 3,localFrame) : undefined;
       return { frameRgb, readMs, card };
     }
     let card: boolean | undefined;
@@ -203,7 +203,7 @@ export function createShotFrameComposer(wasm: Pass2Bindings, cache: Pass1Cache, 
         area = blurredArea(area, blurPx, width, height);
       }
       blendRgbaWithOpacityOverRgb24(frameRgb, rgba, opacity, width, area);
-      if (setup.popout) card = drawPopout(setup.popout, localFrame / fps, frame, screens[index]?.main, frameRgb, width, height);
+      if (setup.popout && (setup.popout.index??0)===index) card = drawPopout(setup.popout, localFrame / fps, frame, screens[index]?.main, frameRgb, width, height, 3,localFrame);
     }
     return { frameRgb, readMs, card };
   }

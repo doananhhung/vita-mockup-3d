@@ -24,3 +24,7 @@ These are unofficial models. Device names and logos belong to their respective o
 ## Fonts
 
 `assets/fonts/` contains four weights of [Be Vietnam Pro](https://github.com/bettergui/BeVietnamPro), Copyright 2021 The Be Vietnam Pro Project Authors, unchanged, from [Google Fonts](https://github.com/google/fonts/tree/beb9d301cb48781efa4443109be639bd0615ab8c/ofl/bevietnampro). They are licensed under the SIL Open Font License 1.1, see [OFL.txt](./assets/fonts/OFL.txt).
+
+## Sequence design references
+
+The moving card and touch interactions were informed by Đạt (hadatttt, feature/cinematic-pack, 6402d6d) and Hùng Đoàn (feature/v3.1-ui-driven-director, a3eed39). This implementation extends the sequence renderer independently.

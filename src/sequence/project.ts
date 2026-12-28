@@ -1,3 +1,4 @@
+import { checkBands } from "./composition.js";
 import { createReadStream } from "node:fs";
 import { createHash } from "node:crypto";
 import { copyFile, mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
@@ -147,6 +148,7 @@ export async function prepare(input: unknown, root: string) {
         message: "Check that cover preserves the intended UI.",
       });
   }
+  await checkBands(s, issues);
   return { s, hashes, issues, probes };
 }
 

@@ -1,5 +1,17 @@
 # Changelog
 
+## 3.0.0-rc.6 (candidate)
+
+- Add the showcase CLI and typed renderShowcase API for silent ads from a screen recording. Preserve the sequence workflow.
+- Measure copy, plan device positions and project a live UI card from the same decoded frame. Support manual tracks or vertical tracking with gaps and reacquisition.
+- Check the layout before rendering, preview entire card shots and reuse verified base clips across revisions. Keep separate outputs and receipts.
+
+## 3.0.0-rc.5 (local candidate)
+
+- Add optional caption bands and silent frame holds to sequence device and footage cuts, including preview, delivery and scoped edits.
+- Add moving UI cards, two touch anchors and camera continuity warnings. Expose sequence in CLI help.
+- Isolate encoded cut storage from geometry eviction and report both cache sizes.
+
 ## 3.0.0-rc.4 (candidate)
 
 - Direct stills, review grids and one-command delivery for sequence/v1.

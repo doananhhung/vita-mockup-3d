@@ -1,4 +1,7 @@
-import { sequenceSchema, type SequenceInput } from "./schema.js";
+import { computeShotFramePose } from "../render/renderer.js";
+import { normalizeScene } from "../scene/schema.js";
+import { placement } from "./composition.js";
+import { outputFrames, sequenceSchema, type SequenceInput } from "./schema.js";
 import { probe, prepare, type Finding } from "./project.js";
 import { ffprobe } from "../media/ffmpeg.js";
 import { media } from "./project.js";
@@ -31,10 +34,13 @@ export function auditSequence(input: SequenceInput, brief: AuditBrief = {}) {
   const s = sequenceSchema.parse(input),
     issues: Finding[] = [];
   const ids = new Set(s.shots.map((x) => x.id));
-  const copy = s.shots.flatMap((x) => (x.kind === "graphic" ? x.overlays.map((o) => o.text?.normalize()) : []));
+  const copy = s.shots.flatMap((x) =>
+    x.kind === "graphic"
+      ? x.overlays.map((o) => o.text?.normalize())
+      : [x.band?.text.normalize(), x.band?.detail?.normalize()],
+  );
   for (const id of brief.requiredIds ?? [])
-    if (!ids.has(id))
-      issues.push({ level: "error", code: "MISSING_CUT", shot: id, message: "Required cut missing" });
+    if (!ids.has(id)) issues.push({ level: "error", code: "MISSING_CUT", shot: id, message: "Required cut missing" });
   for (const text of brief.requiredCopy ?? [])
     if (!copy.includes(text.normalize()))
       issues.push({ level: "error", code: "COPY_MISMATCH", message: "Missing exact graphic text: " + text });
@@ -43,10 +49,10 @@ export function auditSequence(input: SequenceInput, brief: AuditBrief = {}) {
     issues.push({ level: "error", code: "AUDIO_MISMATCH", message: "Audio differs from brief" });
   let frames = 0;
   const review = s.shots.map((c) => {
-    const n = Math.round(c.durationSec * s.fps),
+    const n = outputFrames(c, s.fps),
       start = frames;
     frames += n;
-    if (brief.minShotSec && c.durationSec < brief.minShotSec)
+    if (brief.minShotSec && n / s.fps < brief.minShotSec)
       issues.push({ level: "warning", code: "SHORT_CUT", shot: c.id, message: "Check reading time" });
     if (c.kind === "graphic")
       for (const o of c.overlays) {
@@ -86,6 +92,60 @@ export function auditSequence(input: SequenceInput, brief: AuditBrief = {}) {
     issues.push({ level: "error", code: "FRAME_BUDGET", message: "Frame count differs from brief" });
   if (brief.suppliedClips !== undefined && brief.suppliedClips !== clipsUsed)
     issues.push({ level: "warning", code: "CLIP_COUNT", message: "Check source selection against the brief" });
+  // Relative perspective estimate for review, never a reason to reject a deliberate cut.
+  let previous: ReturnType<typeof poseAt> | undefined;
+  function poseAt(c: Extract<(typeof s.shots)[number], { kind: "device" }>, end: boolean) {
+    const shot = normalizeScene(singleCutScene(s, c)).shots[0]!;
+    const p = computeShotFramePose(
+      shot,
+      end ? shot.frameCount - 1 : 0,
+      s.fps,
+      s.resolution.width / s.resolution.height,
+    );
+    const box = placement(s, c);
+    const k =
+      box.scale /
+      (2 * Math.max(0.001, p.cameraPosition[2] - p.devicePosition[2]) * Math.tan((p.cameraFovDeg * Math.PI) / 360));
+    return {
+      id: c.id,
+      device: c.deviceId ?? s.deviceId,
+      size: k * p.deviceScale,
+      angles: p.deviceRotationDeg,
+      x: ((p.devicePosition[0] - p.cameraTarget[0]) * k * s.resolution.height) / s.resolution.width,
+      y: box.y / s.resolution.height + box.scale / 2 - (p.devicePosition[1] - p.cameraTarget[1]) * k,
+    };
+  }
+  for (const c of s.shots) {
+    if (c.kind !== "device") {
+      previous = undefined;
+      continue;
+    }
+    if (previous) {
+      const a = previous,
+        b = poseAt(c, false);
+      const ratio = b.size / a.size,
+        shift = Math.hypot(b.x - a.x, b.y - a.y);
+      const angle = Math.max(...b.angles.map((v, i) => Math.abs(((((v - a.angles[i]!) % 360) + 540) % 360) - 180)));
+      if (a.device === b.device && (Math.abs(Math.log(ratio)) > Math.log(1.12) || shift > 0.06 || angle > 15))
+        issues.push({
+          level: "warning",
+          shot: c.id,
+          code: "CAMERA_JUMP",
+          message:
+            a.id +
+            " to " +
+            c.id +
+            ": estimated scale x" +
+            ratio.toFixed(2) +
+            ", shift " +
+            shift.toFixed(2) +
+            ", angle " +
+            angle.toFixed(1) +
+            " deg. Review cut.",
+        });
+    }
+    previous = poseAt(c, true);
+  }
   return { frames, sound, clipsUsed, issues, review };
 }
 export async function validateSequence(input: SequenceInput, root = process.cwd(), brief?: AuditBrief) {
@@ -161,7 +221,7 @@ export function singleCutScene(
   return cut.kind === "graphic"
     ? sceneConfigV2Schema.parse({ ...base, shots: [{ id, kind, durationSec }], overlays: cut.overlays })
     : (() => {
-        const { deviceId, popout, screenSegment, ...shot } = cut;
+        const { deviceId, popout, band, holdSec, screenSegment, ...shot } = cut;
         return sceneConfigV2Schema.parse({
           ...base,
           shots: [{ ...shot, screenSegment: { ...screenSegment, keepAudio: false } }],

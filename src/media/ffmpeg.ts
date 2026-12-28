@@ -518,6 +518,11 @@ export function openScreenDecodePipe(
     typeof fpsOrFilters === "number"
       ? buildScreenDecodeArgs(clipPath, fpsOrFilters, targetWidth, targetHeight, options)
       : buildPassthroughDecodeArgs(clipPath, fpsOrFilters, options?.copyTimestamps ?? false);
+  if (args.includes("passthrough") && args.includes("rawvideo")) {
+    args.splice(args.indexOf("-i"), 0, "-threads:v", "1");
+    args.unshift("-filter_threads", "1");
+    args.splice(-1, 0, "-threads:v", "1");
+  }
   const proc = spawn("ffmpeg", args, { stdio: ["ignore", "pipe", "pipe"] });
 
   let stderrBuf = "";

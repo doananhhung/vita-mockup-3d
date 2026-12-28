@@ -40,13 +40,12 @@ export async function inspectOutput(scene: SequenceInput, video: string, rules: 
   function flag(code: string, start: number, end: number) {
     for (const [i, r] of report.review.entries()) {
       const from = Math.max(start, r.first / s.fps),
-        to = Math.min(end, (r.last + 1) / s.fps);
+        to = Math.min(end, code === "STILL" ? r.first / s.fps + s.shots[i]!.durationSec : (r.last + 1) / s.fps);
       const dark = code === "DARK",
         threshold = dark ? 0.5 : 1.2;
       if (to - from + 1e-5 < threshold) continue;
       const required = !dark && policy.motionRequired?.includes(r.id);
-      const intentional =
-        !required && (s.shots[i]!.kind === "graphic" || !!(dark && policy.allowDark?.includes(r.id)));
+      const intentional = !required && (s.shots[i]!.kind === "graphic" || !!(dark && policy.allowDark?.includes(r.id)));
       spans.push({ code, start: from, end: to, shot: r.id, intentional });
       if (!intentional)
         issues.push({
@@ -57,8 +56,7 @@ export async function inspectOutput(scene: SequenceInput, video: string, rules: 
         });
     }
   }
-  for (const m of raw.matchAll(/black_start:([\d.]+)\s+black_end:([\d.]+)/g))
-    flag("DARK", Number(m[1]), Number(m[2]));
+  for (const m of raw.matchAll(/black_start:([\d.]+)\s+black_end:([\d.]+)/g)) flag("DARK", Number(m[1]), Number(m[2]));
   let start: number | undefined;
   for (const m of raw.matchAll(/lavfi\.freezedetect\.freeze_(start|end):\s*([\d.]+)/g)) {
     if (m[1] === "start") start = Number(m[2]);

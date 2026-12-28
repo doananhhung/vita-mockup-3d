@@ -126,8 +126,11 @@ function verifyPresetImmutabilityAndLightingPrecedence() {
 async function verifySharedLruEviction() {
   const lruDir = path.join(OUT_DIR, "lru-test");
   await mkdir(path.join(lruDir, "step2"), { recursive: true });
-  await mkdir(path.join(lruDir, "old-step1-bucket"), { recursive: true });
-  const oldStep1File = path.join(lruDir, "old-step1-bucket", "f00000.vp1c");
+  await mkdir(path.join(lruDir, "0123456789abcdef01234567"), { recursive: true });
+  const active = path.join(lruDir, "cuts-v1", "active.mp4");
+  await mkdir(path.dirname(active), { recursive: true });
+  await writeFile(active, Buffer.alloc(120000, 4));
+  const oldStep1File = path.join(lruDir, "0123456789abcdef01234567", "f00000.vp1c");
   const oldStep2File = path.join(lruDir, "step2", "old-step2-key.mp4");
   const freshStep2File = path.join(lruDir, "step2", "fresh-step2-key.mp4");
   await Promise.all([
@@ -136,11 +139,12 @@ async function verifySharedLruEviction() {
     writeFile(freshStep2File, Buffer.alloc(60000, 3)),
   ]);
   const past = new Date(Date.now() - 120_000);
-  await Promise.all([utimes(oldStep1File, past, past), utimes(oldStep2File, past, past)]);
+  await Promise.all([utimes(active, past, past), utimes(oldStep1File, past, past), utimes(oldStep2File, past, past)]);
 
   const step2Cache = new Step2Cache(lruDir, 90_000);
   await step2Cache.touchAndEnforceBudget("fresh-step2-key");
   assert.equal(existsSync(freshStep2File), true);
+  assert.equal(existsSync(active), true);
   assert.equal(existsSync(oldStep1File), false);
   assert.equal(existsSync(oldStep2File), false);
 }

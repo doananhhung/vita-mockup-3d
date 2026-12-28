@@ -1,5 +1,11 @@
 # Dream Agent · sequence/v1
 
+For a silent ad from one screen recording with measured copy, multiple phones or a live UI card, use [showcase](showcase.md) in RC.6. Review the visible action and the CTA before delivery. For audio, footage or a sequence bundle, use the sequence workflow below.
+
+For sequence ads run `vita-mockup-3d sequence deliver scene.json v1 --cache .cuts --bundle`. Preserve the project, manifest and report together. For a revision use a fresh directory and the original build.
+
+On RC.5, use a [band](sequence.md#captions-and-timing) when copy would hide the UI. If it overflows, shorten the wording or request a layout change. Use holdSec only on a silent result that needs more reading time. Inspect CAMERA_JUMP in motion and verify a visible action before adding a tap marker. A cache hit saves rendering work but does not certify the result.
+
 Use for a phone ad with footage, screen recordings or local graphic cards. Keep existing scene 2.0 projects on their original workflow. Work in a private directory with FFmpeg, ffprobe, the pinned package and @napi-rs/canvas. Check the installed build with `await getBuildInfo()`. Only use this workflow if `sequence --help` includes deliver.
 
 1. Inspect the source at the action and result. Decide how many drafts the brief requests (default one). Choose order, camera and wording yourself. Never invent actions, claims or performance numbers. Use [the schema and example](sequence.md) to write scene.json and optional brief.json. No forced audio, style or external generation.
@@ -18,7 +24,7 @@ $BIN sequence deliver changed.json v2 --parent v1/video.mp4.manifest.json --allo
 $BIN sequence audit v2/project v2/video.mp4 --parent v1/video.mp4.manifest.json --allow end --copy-only
 ```
 
-Repeat --allow for each permitted cut. Add --copy-only to lock everything except existing graphic text. Inspect the JSON diff if only one of several text fields may change. Changes to global defaults and displaced cuts count too. Keep the parent manifest from a trusted render. A receipt is a consistency check, not a signature. Transcoding changes the MP4 digest. Keep the original export as the delivery master.
+Repeat --allow for each permitted cut. Add --copy-only to lock everything except existing graphic text and, from RC.5, existing band text and detail. Inspect the JSON diff if only one of several text fields may change. Changes to global defaults and displaced cuts count too. Keep the parent manifest from a trusted render. A receipt is a consistency check, not a signature. Transcoding changes the MP4 digest. Keep the original export as the delivery master.
 
 ## Optional tools
 

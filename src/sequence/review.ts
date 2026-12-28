@@ -1,3 +1,4 @@
+import { bandOf, composeCut } from "./composition.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import path from "node:path";
 import { tmpdir } from "node:os";
@@ -9,12 +10,7 @@ import { auditSequence, singleCutScene } from "./audit.js";
 import { footageFilters } from "./render.js";
 import type { SequenceInput } from "./schema.js";
 
-export async function previewSequence(
-  scene: SequenceInput,
-  output: string,
-  frames: number[],
-  root = process.cwd(),
-) {
+export async function previewSequence(scene: SequenceInput, output: string, frames: number[], root = process.cwd()) {
   const { s, probes, issues } = await prepare(scene, root);
   const info = auditSequence(s);
   check(frames, info.frames, output);
@@ -25,8 +21,9 @@ export async function previewSequence(
       for (const [i, f] of frames.entries()) {
         const shot = info.review.findIndex((c) => c.last >= f);
         const cut = s.shots[shot]!,
-          local = f - info.review[shot]!.first;
-        const target = frames.length === 1 ? file : path.join(dir, i + ".png");
+          local = Math.min(f - info.review[shot]!.first, Math.round(cut.durationSec * s.fps) - 1);
+        const dest = frames.length === 1 ? file : path.join(dir, i + ".png");
+        const target = bandOf(cut) ? path.join(dir, "base" + i + ".png") : dest;
         if (cut.kind === "footage") {
           const { width, height } = s.resolution;
           const vf = footageFilters(cut, width, height, s.fps, probes.get(cut.footage.path)!.v.color_range);
@@ -49,9 +46,9 @@ export async function previewSequence(
             { scene: singleCutScene(s, cut), frameIndex: local, transparent: false, outputPath: target },
             cut.kind === "device" ? cut.popout : undefined,
           );
-          for (const message of res.warnings)
-            issues.push({ level: "warning", code: "PREVIEW", shot: cut.id, message });
+          for (const message of res.warnings) issues.push({ level: "warning", code: "PREVIEW", shot: cut.id, message });
         }
+        if (target !== dest) await composeCut(s, cut, target, dest, true);
       }
       if (frames.length > 1) await grid(path.join(dir, "%d.png"), file, frames.length, "");
       return { output, frames, issues };

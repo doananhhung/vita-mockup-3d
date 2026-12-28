@@ -18,6 +18,7 @@ export async function sequenceCLI(args: string[]) {
     allowPositionals: true,
     options: {
       cache: { type: "string" },
+      "cut-cache-mib": { type: "string" },
       workers: { type: "string" },
       brief: { type: "string" },
       frame: { type: "string" },
@@ -34,7 +35,7 @@ export async function sequenceCLI(args: string[]) {
     },
   });
   const usage =
-    "sequence validate|render|audit|bundle|preview|review|deliver <scene.json or bundle folder> [output] [--cache dir] [--workers N] [--brief file.json] [--frame N | --frames N,N] [--video file] [--parent manifest --allow shot --copy-only] [--bundle] [--deep | --quality file] [--technical]";
+    "sequence validate|render|audit|bundle|preview|review|deliver <scene.json or bundle folder> [output] [--cache dir] [--cut-cache-mib N] [--workers N] [--brief file.json] [--frame N | --frames N,N] [--video file] [--parent manifest --allow shot --copy-only] [--bundle] [--deep | --quality file] [--technical]";
   if (values.help || op === "--help" || !op) {
     console.log(usage);
     return;
@@ -57,17 +58,14 @@ export async function sequenceCLI(args: string[]) {
     scene,
     root,
     brief,
+    ...(values["cut-cache-mib"] !== undefined ? { cutCacheBytes: Number(values["cut-cache-mib"]) * 1048576 } : {}),
     ...(values.cache ? { cacheDir: values.cache } : {}),
     ...(values.workers ? { workers: Number(values.workers) } : {}),
     copyOnly: !!values["copy-only"],
     ...(values.parent ? { parent: values.parent } : {}),
     ...(values.allow ? { allowedShots: values.allow } : {}),
   };
-  const quality = values.quality
-    ? JSON.parse(await readFile(values.quality, "utf8"))
-    : values.deep
-      ? {}
-      : undefined;
+  const quality = values.quality ? JSON.parse(await readFile(values.quality, "utf8")) : values.deep ? {} : undefined;
   const frames = values.frames?.split(",").map((f) => (f.trim() ? Number(f) : NaN));
   if ((values.parent || values.allow || values["copy-only"]) && !["deliver", "audit", "render"].includes(op))
     throw Error("Edit scope requires deliver, render or audit");

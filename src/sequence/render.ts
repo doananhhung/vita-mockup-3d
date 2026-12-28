@@ -12,6 +12,8 @@ import { renderSceneVideo, renderVideo, type CutPipeline } from "../render/rende
 import { type SceneConfigV2Input, sceneConfigV2Schema } from "../scene/schema.js";
 import { digest, media, prepare, probe } from "./project.js";
 import { auditSequence, auditRender, type AuditBrief } from "./audit.js";
+import { composeCut, bandOf } from "./composition.js";
+import { heldFrames, outputFrames } from "./schema.js";
 import type { SequenceInput, Cut } from "./schema.js";
 
 export function footageFilters(
@@ -116,9 +118,7 @@ async function run(options: SequenceOptions) {
   const hash = (value: unknown) =>
     createHash("sha256")
       .update(
-        JSON.stringify(value, (k, v) =>
-          ["path", "imagePath", "fontPath"].includes(k) ? (hashes.get(v) ?? v) : v,
-        ),
+        JSON.stringify(value, (k, v) => (["path", "imagePath", "fontPath"].includes(k) ? (hashes.get(v) ?? v) : v)),
       )
       .digest("hex");
   const picture = [
@@ -157,6 +157,8 @@ async function run(options: SequenceOptions) {
               : {
                   ...c,
                   id: undefined,
+                  band: undefined,
+                  holdSec: undefined,
                   background: bg,
                   deviceId: c.kind === "device" ? (c.deviceId ?? s.deviceId) : undefined,
                   [c.kind === "device" ? "screenSegment" : "footage"]: { ...m, keepAudio: undefined },
@@ -177,10 +179,21 @@ async function run(options: SequenceOptions) {
           return { c, m, part, file, hit };
         }),
       );
+      if (list.some(({ hit, c }) => hit && c.kind === "device")) {
+        const prior = parent?.findings?.filter((f) => f.code === "RENDER") ?? [];
+        for (const { level, code, message, shot } of prior)
+          issues.push({ level, code, message, ...(shot !== undefined ? { shot } : {}) });
+        if (!parent || list.some(({ hit, c }) => hit && c.kind === "device" && changed?.includes(c.id)))
+          issues.push({
+            level: "warning",
+            code: "CACHE_REVIEW",
+            message: "Review reused device cuts against the source. Earlier render warnings may be unavailable.",
+          });
+      }
       const popouts: CutPipeline["popouts"] = new Map();
       const planned: SceneConfigV2Input["shots"] = list.map(({ c, hit }, i) => {
         if (hit || c.kind !== "device") return { kind: "graphic", id: c.id, durationSec: c.durationSec };
-        const { popout, deviceId, screenSegment, ...shot } = c;
+        const { popout, deviceId, band, holdSec, screenSegment, ...shot } = c;
         if (popout) popouts.set(i, popout);
         const segment = { ...screenSegment, keepAudio: false };
         const config = deviceId
@@ -208,10 +221,21 @@ async function run(options: SequenceOptions) {
         }
       if (report.sound) filters.push(labels.join("") + `concat=n=${labels.length}:v=0:a=1,asetpts=N/SR/TB[sound]`);
       async function mux(file: string) {
+        const files: string[] = [];
+        for (const [i, { c, part }] of list.entries()) {
+          const name = i + ".mp4";
+          if (!bandOf(c) && !heldFrames(c, fps)) {
+            files.push(name);
+            continue;
+          }
+          await composeCut(s, c, part, path.join(scratch, "out" + name));
+          files.push("out" + name);
+        }
         const manifest = path.join(scratch, "cuts.txt");
         await writeFile(
           manifest,
-          list.map(({ c }, i) => `file ${i}.mp4\nduration ${(n(c) / fps).toFixed(9)}`).join("\n") + "\n",
+          list.map(({ c }, i) => `file ${files[i]}\nduration ${(outputFrames(c, fps) / fps).toFixed(9)}`).join("\n") +
+            "\n",
         );
         await runFfmpeg(
           [
@@ -250,6 +274,7 @@ async function run(options: SequenceOptions) {
       }
       let active: VideoEncoderPipe | undefined;
       const pipeline: CutPipeline = {
+        outputFrames: report.frames,
         sound: report.sound,
         popouts,
         encoder: (file) => ({
@@ -302,8 +327,7 @@ async function run(options: SequenceOptions) {
             const { overlays, ...shot } = c;
             const scene = sceneConfigV2Schema.parse({ ...base, shots: [shot], overlays });
             const res = await renderVideo({ scene, outputPath: part, cacheDir, runtime });
-            for (const message of res.warnings)
-              issues.push({ shot: c.id, level: "warning", code: "GRAPHIC", message });
+            for (const message of res.warnings) issues.push({ shot: c.id, level: "warning", code: "GRAPHIC", message });
           } else {
             const m = c.footage,
               { v } = probes.get(m.path)!;
@@ -372,8 +396,18 @@ async function run(options: SequenceOptions) {
       for (const [source, original] of hashes)
         if ((await digest(source)) !== original) throw Error("Source changed during render");
       const cacheBytes = budget ? await trimCache(dir, budget) : 0;
+      let geometryBytes = 0;
+      for (const item of await readdir(cacheDir, { withFileTypes: true })) {
+        if (!item.isDirectory() || !/^[a-f0-9]{24}$/.test(item.name)) continue;
+        const bucket = path.join(cacheDir, item.name);
+        for (const name of await readdir(bucket).catch(() => [])) {
+          if (/^f[0-9]+\.vp1c$/.test(name))
+            geometryBytes += (await stat(path.join(bucket, name)).catch(() => null))?.size ?? 0;
+        }
+      }
       throwIfCancelled();
       return {
+        geometryBytes,
         receipt: {
           schema: "delivery/v1" as const,
           build,
@@ -388,7 +422,7 @@ async function run(options: SequenceOptions) {
         cacheBytes,
         build,
         audit,
-        cuts: list.map(({ c, hit }) => ({ id: c.id, frames: n(c), hit })),
+        cuts: list.map(({ c, hit }) => ({ id: c.id, frames: outputFrames(c, fps), hit })),
       };
     } finally {
       await rm(scratch, { recursive: true, force: true });
