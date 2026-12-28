@@ -4,7 +4,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { z } from "zod";
 import { getBuildInfo } from "../build-info.js";
 import { publishOutput } from "../media/publish.js";
-import { assets, prepare, digest } from "./project.js";
+import { assets, prepare, digest, type Finding } from "./project.js";
 import { auditRender, type AuditBrief } from "./audit.js";
 import type { SequenceInput, Sequence } from "./schema.js";
 
@@ -18,7 +18,20 @@ const record = z.strictObject({
   sourceHashes: z.array(hex),
   shots: z.array(z.strictObject({ id: z.string(), first: z.number(), last: z.number(), hash: hex })),
   parent: hex.optional(),
+  findings: z.array(z.strictObject({
+    level: z.enum(["warning", "error"]),
+    code: z.string(),
+    message: z.string(),
+    shot: z.string().optional(),
+  })).optional(),
 });
+export function mergeFindings(...groups: Finding[][]): Finding[] {
+  const unique = new Map<string, Finding>();
+  for (const group of groups)
+    for (const issue of group)
+      unique.set(JSON.stringify([issue.level, issue.code, issue.shot, issue.message]), issue);
+  return [...unique.values()];
+}
 export type DeliveryRecord = z.infer<typeof record>;
 export type DeliveryStatus = "PASS" | "WARN" | "FAIL" | "UNVERIFIED";
 function fingerprint(obj: unknown) {
@@ -100,6 +113,9 @@ export async function verifyDelivery(scene: SequenceInput, video: string, option
   }
   let changed: string[] | undefined;
   if (saved) {
+    if (saved.findings === undefined)
+      issues.push({ level: "warning", code: "NO_FINDINGS", message: "Original findings unavailable. Review the export report." });
+    else for (const { shot, ...issue } of saved.findings) issues.push(shot === undefined ? issue : { ...issue, shot });
     if ((await digest(video)) !== saved.output)
       fail("WRONG_OUTPUT", "Select the original export. Check transcoded copies separately.");
     if (saved.build.fingerprint !== (await getBuildInfo()).fingerprint)
@@ -143,5 +159,5 @@ export async function verifyDelivery(scene: SequenceInput, video: string, option
       : issues.length
         ? "WARN"
         : "PASS";
-  return { ...report, status, changed };
+  return { ...report, issues: mergeFindings(issues), status, changed };
 }

@@ -6,7 +6,7 @@ import { renderSequence } from "./render.js";
 import { auditRender, validateSequence } from "./audit.js";
 import { openSequence, saveSequence } from "./project.js";
 import { previewSequence, reviewVideo } from "./review.js";
-import { verifyDelivery, writeReceipt } from "./delivery.js";
+import { mergeFindings, verifyDelivery, writeReceipt } from "./delivery.js";
 import { inspectOutput } from "./quality.js";
 import { deliverSequence } from "./agent.js";
 export async function sequenceCLI(args: string[]) {
@@ -87,7 +87,7 @@ export async function sequenceCLI(args: string[]) {
       ? { ...(await auditRender(scene, path.resolve(target), brief)), status: "UNVERIFIED" }
       : await verifyDelivery(scene, target, opts);
     const analysis = quality ? await inspectOutput(scene, target, quality) : undefined;
-    if (analysis) report.issues.push(...analysis.issues);
+    if (analysis) report.issues = mergeFindings(report.issues, analysis.issues);
     if (report.issues.some((i) => i.level === "error")) report.status = "FAIL";
     else if (report.status === "PASS" && report.issues.length) report.status = "WARN";
     print({ ...report, analysis });

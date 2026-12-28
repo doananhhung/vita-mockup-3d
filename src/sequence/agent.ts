@@ -2,7 +2,7 @@ import path from "node:path";
 import { mkdir, writeFile } from "node:fs/promises";
 import { performance } from "node:perf_hooks";
 import { renderSequence, type SequenceOptions } from "./render.js";
-import { writeReceipt } from "./delivery.js";
+import { mergeFindings, writeReceipt } from "./delivery.js";
 import { inspectOutput, type QualityPolicy } from "./quality.js";
 import { reviewVideo } from "./review.js";
 import { saveSequence, digest } from "./project.js";
@@ -33,14 +33,9 @@ export function deliverSequence(options: DeliverOptions) {
       ...(brief ? { brief } : {}),
     });
     const rendered = performance.now();
-    await writeReceipt(outputPath + ".manifest.json", r.receipt);
     const analysis = quality ? await inspectOutput(scene, outputPath, quality) : undefined;
     const review = await reviewVideo(scene, outputPath, file("review.png"), frames);
-    const issues = [
-      ...new Map(
-        [...pre.issues, ...r.audit.issues, ...(analysis?.issues ?? [])].map((i) => [JSON.stringify(i), i]),
-      ).values(),
-    ];
+    const issues = mergeFindings(pre.issues, r.audit.issues, analysis?.issues ?? []);
     if (bundle) {
       const project = await saveSequence(scene, file("project"), root);
       const sources = [...new Set(Object.values(project.files))].sort();
@@ -62,6 +57,7 @@ export function deliverSequence(options: DeliverOptions) {
       build: r.build,
       ms: { validation: validated - t, render: rendered - validated, review: performance.now() - rendered },
     };
+    await writeReceipt(outputPath + ".manifest.json", { ...r.receipt, findings: issues });
     await writeFile(file("report.json"), JSON.stringify(report, null, 2), { flag: "wx" });
     return report;
   });

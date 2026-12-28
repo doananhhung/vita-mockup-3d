@@ -33,7 +33,7 @@ ffmpeg([
   "aac",
   f("source.mp4"),
 ]);
-const clip = { kind: "footage", id: "clip", durationSec: 1, footage: { path: "source.mp4", startSec: 0.5 } };
+const clip = { kind: "footage", id: "clip", durationSec: 1, footage: { path: "source.mp4", matrix: "bt709", startSec: 0.5 } };
 const title = (text) => ({
   kind: "graphic",
   id: "title",
@@ -141,7 +141,7 @@ test("direct mixed preview tracks actual decoded frames including popout and tri
         kind: "device",
         id: "phone",
         durationSec: 1,
-        screenSegment: { path: "source.mp4", startSec: 0.5 },
+        screenSegment: { path: "source.mp4", matrix: "bt709", startSec: 0.5 },
         motion: { preset: "tilt_settle" },
         popout: { rect: [0.25, 0.3, 0.4, 0.2], startSec: 0.1, endSec: 0.9, scale: 1.6 },
       },
@@ -175,4 +175,32 @@ test("explicit audio target only, no fixed loudness for silent briefs", async ()
   assert.equal(a.issues.length, 0);
   const b = await inspectOutput(s, r.outputPath, { loudness: { minLUFS: -1, maxLUFS: 0, maxPeakDbTP: 0 } });
   assert.equal(b.issues[0].code, "LOUDNESS");
+});
+
+test("copied master keeps brief warnings without report, brief or duplicate findings", async () => {
+  const brief = { minShotSec: 1.5 };
+  const r = await deliverSequence({ root, scene, directory: f("short"), brief });
+  assert.equal(r.status, "WARN");
+  const video = f("portable.mp4");
+  copyFileSync(r.outputPath, video);
+  const manifest = video + ".manifest.json";
+  copyFileSync(r.outputPath + ".manifest.json", manifest);
+  for (const policy of [undefined, brief]) {
+    const checked = await verifyDelivery(scene, video, { root, brief: policy });
+    assert.equal(checked.status, "WARN");
+    assert.deepEqual(checked.issues, r.issues);
+  }
+  const legacy = JSON.parse(readFileSync(manifest));
+  delete legacy.findings;
+  writeFileSync(manifest, JSON.stringify(legacy));
+  const unknown = await verifyDelivery(scene, video, { root });
+  assert.equal(unknown.status, "WARN");
+  assert.ok(unknown.issues.some(i => i.code === "NO_FINDINGS"));
+});
+test("a failed motion check survives a later ordinary audit", async () => {
+  const r = await deliverSequence({ root, scene, directory: f("still"), quality: { motionRequired: ["title"] } });
+  assert.equal(r.status, "FAIL");
+  const checked = await verifyDelivery(scene, r.outputPath, { root });
+  assert.equal(checked.status, "FAIL");
+  assert.ok(checked.issues.some(i => i.code === "STILL" && i.shot === "title"));
 });

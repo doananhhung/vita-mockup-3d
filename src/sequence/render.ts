@@ -379,6 +379,7 @@ async function run(options: SequenceOptions) {
           build,
           ...binding,
           output: await digest(tmp),
+          findings: audit.issues,
           ...(parent ? { parent: parent.output } : {}),
         },
         changed,
