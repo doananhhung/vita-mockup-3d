@@ -5,6 +5,8 @@ import { outputFrames, sequenceSchema, type SequenceInput } from "./schema.js";
 import { probe, prepare, type Finding } from "./project.js";
 import { ffprobe } from "../media/ffmpeg.js";
 import { media } from "./project.js";
+import { openCardCheck } from "../render/card-check.js";
+import { describeMiss } from "./popout.js";
 import { critiqueScene } from "../director/critique.js";
 import { sceneConfigV2Schema } from "../scene/schema.js";
 import { z } from "zod";
@@ -148,12 +150,44 @@ export function auditSequence(input: SequenceInput, brief: AuditBrief = {}) {
   }
   return { frames, sound, clipsUsed, issues, review };
 }
-export async function validateSequence(input: SequenceInput, root = process.cwd(), brief?: AuditBrief) {
+/** What rendering would report about the popout of a cut, with its cause. */
+export async function checkPopout(s: import("./schema.js").Sequence, cut: import("./schema.js").Cut): Promise<Finding[]> {
+  if (cut.kind !== "device" || !cut.popout) return [];
+  const checker = await openCardCheck(singleCutScene(s, cut));
+  try {
+    const { shown, missed, first } = checker.check(cut.popout);
+    if (!first) return shown ? [] : [{ level: "error", shot: cut.id, code: "POPOUT_HIDDEN", message: cut.id + ": no visible popout. No frame falls inside its time range" }];
+    const cause = "Frame " + first.frame + ": " + describeMiss(first.miss) + " [" + first.miss.reason + "].";
+    const inset = checker.repair(cut.popout)?.inset;
+    const [x, y, w, h] = cut.popout.rect;
+    const round = (v: number) => Math.round(v * 1e4) / 1e4;
+    let fix = " No checked change of the rectangle was found. Change the camera, viewport or time range.";
+    if (inset) {
+      const rect = [x + inset[0], y + inset[1], w - inset[0] - inset[2], h - inset[1] - inset[3]].map(round);
+      // The rounded value has to pass as it will be written, including rules such as a tap inside the rectangle.
+      const trial = sequenceSchema.safeParse({ ...s, shots: [{ ...cut, popout: { ...cut.popout, rect } }] });
+      const changed = trial.success ? trial.data.shots[0]! : undefined;
+      if (changed?.kind === "device" && changed.popout) {
+        const again = checker.check(changed.popout);
+        if (again.shown && !again.missed) fix = " Checked change: set popout.rect to " + JSON.stringify(rect) + ".";
+      }
+    }
+    return [
+      shown
+        ? { level: "warning", shot: cut.id, code: "POPOUT_CLIPPED", message: missed + " popout frames would be skipped. " + cause + fix }
+        : { level: "error", shot: cut.id, code: "POPOUT_HIDDEN", message: cut.id + ": no visible popout. " + cause + fix },
+    ];
+  } finally {
+    checker.close();
+  }
+}
+export async function validateSequence(input: SequenceInput, root = process.cwd(), brief?: AuditBrief, popouts = true) {
   const { s, issues } = await prepare(input, root);
   const report = auditSequence(s, brief);
   for (const cut of s.shots) {
     if (cut.kind === "footage") continue;
     const id = cut.id;
+    if (popouts) issues.push(...(await checkPopout(s, cut)));
     const scene = singleCutScene(s, cut);
     const critique = await critiqueScene({ scene });
     for (const issue of critique.issues)

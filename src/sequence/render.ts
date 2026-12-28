@@ -11,7 +11,7 @@ import { runFfmpeg, openVideoEncodePipe, BT709_FILTER, type VideoEncoderPipe } f
 import { renderSceneVideo, renderVideo, type CutPipeline } from "../render/renderer.js";
 import { type SceneConfigV2Input, sceneConfigV2Schema } from "../scene/schema.js";
 import { digest, media, prepare, probe } from "./project.js";
-import { auditSequence, auditRender, type AuditBrief } from "./audit.js";
+import { checkPopout, auditSequence, auditRender, type AuditBrief } from "./audit.js";
 import { composeCut, bandOf } from "./composition.js";
 import { heldFrames, outputFrames } from "./schema.js";
 import type { SequenceInput, Cut } from "./schema.js";
@@ -307,8 +307,12 @@ async function run(options: SequenceOptions) {
                 yield frame;
               }
               if (count !== n(c)) throw Error("Device frame count mismatch: " + c.id);
-              if (c.popout && !shown)
-                throw Error(c.id + ": no visible popout. Check the source rectangle, time range and camera");
+              if (c.popout && !shown) {
+                // Report every hidden popout at once, not only the first.
+                const found = (await Promise.all(s.shots.map((cut) => checkPopout(s, cut)))).flat();
+                const hidden = found.filter((f) => f.code === "POPOUT_HIDDEN").map((f) => f.message);
+                throw Error(hidden.join("\n") || c.id + ": no visible popout. Check the source rectangle, time range and camera");
+              }
               if (hidden) {
                 cacheable = false;
                 issues.push({

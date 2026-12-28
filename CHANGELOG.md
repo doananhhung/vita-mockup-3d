@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.0.0-rc.7 (candidate)
+
+- Showcase check finds cards that cannot be drawn, with the same decision as the renderer. Errors list every failing shot with its frame, reason, measured value, limit and a checked change of the card.
+- Sequence validate reports hidden and clipped popouts before rendering.
+- Tell Agents when to stop repeating an edit.
+- Add `guide creative-direction` for choosing an idea before building, and tell new videos, variations and edits apart. `direct` and `compose` are optional shortcuts, and Agents go ahead without a question round by default.
+
 ## 3.0.0-rc.6 (candidate)
 
 - Add the showcase CLI and typed renderShowcase API for silent ads from a screen recording. Preserve the sequence workflow.

@@ -19,7 +19,8 @@ export function deliverSequence(options: DeliverOptions) {
     const { directory, scene, root, brief, quality, bundle, frames, ...rest } = options;
     const file = (name: string) => path.join(path.resolve(directory), name);
     const t = performance.now();
-    const pre = await validateSequence(scene, root, brief);
+    // Rendering reports the popouts itself, and unchanged cuts come from the cache.
+    const pre = await validateSequence(scene, root, brief, false);
     if (pre.issues.some((i) => i.level === "error")) throw Error(JSON.stringify(pre.issues));
     throwIfCancelled();
     await mkdir(directory);

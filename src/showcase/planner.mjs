@@ -29,7 +29,7 @@ export function plan(input) {
   const ids = new Set();
   for (const s of spec.shots) {
     if (ids.has(s.id) || !Number.isInteger(s.frames) || s.frames < 1)
-      throw Error("Duplicate shot or invalid frames");
+      throw Error(s.id + ": Duplicate shot or invalid frames");
     ids.add(s.id);
     const areas = { top: [], bottom: [], middle: [] },
       layers = [];
@@ -100,7 +100,7 @@ export function plan(input) {
           a.selected < -1 ||
           a.selected >= a.colors.length
         )
-          throw Error("Invalid swatches");
+          throw Error(s.id + ": Invalid swatches");
         layers.push(["swatches", a.selected, start + 16, a.colors]);
         start += 43;
       }
@@ -113,7 +113,7 @@ export function plan(input) {
     }
     const free = end - start;
     if (free < h * 0.32 && s.phones.length)
-      throw Error("Not enough room for devices");
+      throw Error(s.id + ": Not enough room for devices");
     const n = s.phones.length;
     const cells = s.phones
       .map((p, i) => ({ i, rank: p.slot ?? i }))
@@ -143,7 +143,7 @@ export function plan(input) {
         c.begin >= c.end ||
         !(c.width > 0 && c.width <= 1)
       )
-        throw Error("Invalid highlight");
+        throw Error(s.id + ": Invalid highlight");
       if (
         c.track?.some(
           (v, i) =>
@@ -154,19 +154,19 @@ export function plan(input) {
             (i && v.time <= c.track[i - 1].time),
         )
       )
-        throw Error("Invalid track");
+        throw Error(s.id + ": Invalid track");
       const index = s.phones.findIndex((p) => p.id === c.device);
-      if (index < 0) throw Error("Unknown device");
+      if (index < 0) throw Error(s.id + ": Unknown device");
       const safe = [pad / w, start / h, 1 - (2 * pad) / w, free / h];
       if (c.safe) {
-        if (!valid(c.safe)) throw Error("Invalid safe area");
+        if (!valid(c.safe)) throw Error(s.id + ": Invalid safe area");
         const lower = Math.min((start + free) / h, c.safe[1] + c.safe[3]),
           right = Math.min(1 - pad / w, c.safe[0] + c.safe[2]);
         safe[0] = Math.max(safe[0], c.safe[0]);
         safe[1] = Math.max(safe[1], c.safe[1]);
         safe[2] = right - safe[0];
         safe[3] = lower - safe[1];
-        if (!valid(safe)) throw Error("No permitted area");
+        if (!valid(safe)) throw Error(s.id + ": No permitted area");
       }
       highlights[s.id] = {
         device: n === 1 ? "primary" : "dev" + index,

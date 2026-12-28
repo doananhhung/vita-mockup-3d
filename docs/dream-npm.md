@@ -58,6 +58,7 @@ Use the installed CLI from the same directory. For a cold run do not render a pr
 ```bash
 CLI=node_modules/vita-mockup-3d/dist/cli.js
 node "$CLI" devices
+node "$CLI" guide creative-direction   # new ads only
 node "$CLI" guide storytelling-and-copy
 node "$CLI" validate scene.json --critique
 node "$CLI" render --scene scene.json --out output.mp4

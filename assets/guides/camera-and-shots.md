@@ -2,7 +2,7 @@
 
 ## Nhịp Quảng Cáo Hiện Đại: Xen Kẽ Cảnh Đồ Họa 2D & Cảnh 3D
 
-Bắt đầu từ `v2.1`, mỗi phần tử trong `shots[]` có thể chọn `kind: "device"` (mặc định, render iPhone 3D) hoặc `kind: "graphic"` (thuần đồ họa 2D, bỏ qua hoàn toàn Bước 1 WASM = `0ms`). Kết hợp xen kẽ hai loại cảnh giúp nhịp dựng sinh động hơn nhiều so với giữ máy 3D liên tục:
+Bắt đầu từ `v2.1`, mỗi phần tử trong `shots[]` có thể chọn `kind: "device"` (mặc định, render iPhone 3D) hoặc `kind: "graphic"` (thuần đồ họa 2D, bỏ qua hoàn toàn Bước 1 WASM = `0ms`). Xen kẽ hai loại cảnh hợp với quảng cáo nhịp nhanh. Một cảnh 3D liền mạch cũng được nếu ý tưởng cần. Các kiểu cảnh có thể dùng, không cần đủ hay theo thứ tự:
 
 1. **Hook đồ họa (`kind: "graphic"`, 1.5-2.5 giây):** Nền sạch + chữ kinetic `word_stagger` / `blur_in` đặt ở `slot: "center"` kèm từ khóa nhấn màu `*...*`.
 2. **Toàn cảnh trung tâm (`kind: "device"`, `framing: "center"`):** Điện thoại lớn chiếm `60-65%` khung (`cameraDistance: 0.31-0.36`), dùng `easing: "ease_out_back"` để máy bật vào có độ nảy.

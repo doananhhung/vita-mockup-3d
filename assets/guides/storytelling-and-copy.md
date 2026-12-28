@@ -21,13 +21,15 @@ ffmpeg -v error -i output.mp4 -vf "select='between(n,52,55)'" -fps_mode passthro
 
 ## Chọn điều để kể
 
+Chọn ý tưởng theo `guide creative-direction` trước. Phần này dành cho video giới thiệu một tính năng, theo hướng vướng mắc → thao tác → kết quả. Ý tưởng khác thì dùng phần viết lời và đối chiếu chữ, không cần theo hướng này.
+
 Đừng đi lần lượt từng tab. Xem `analyze-app`, rồi trả lời ba câu:
 
 1. Người xem đang vướng chuyện gì, ngay hôm nay?
 2. Thao tác nào trong bản quay gỡ chuyện đó?
 3. Màn hình nào chứng minh là đã xong? Đó là kết quả (`"kind": "result"`), và video phải cho thấy nó.
 
-Một quảng cáo ngắn chỉ nên có một kết quả và một đến ba thao tác dẫn tới nó.
+Với video giới thiệu một tính năng, một kết quả và một đến ba thao tác dẫn tới nó thường là đủ. Bảng dưới là các phần trong brief của `direct`.
 
 | Phần trong brief | Vai trò | Ví dụ cho một app gửi xe |
 | :--- | :--- | :--- |
@@ -55,6 +57,6 @@ Một quảng cáo ngắn chỉ nên có một kết quả và một đến ba t
 
 ## Tự hỏi trước khi render
 
-1. Tắt tiếng, xem bảng khung hình: có hiểu app làm gì và được gì không?
-2. Thay tên app khác vào, lời còn đúng không? Còn đúng thì lời quá chung.
-3. Bỏ một cảnh bất kỳ, có mất ý không? Không mất thì bỏ (`without`).
+1. Nếu câu chuyện dựa vào hình: tắt tiếng, xem bảng khung hình, có hiểu app làm gì và được gì không?
+2. Lời đã dùng điều riêng của app này chưa, hay gắn vào app nào cũng được?
+3. Mỗi cảnh có thêm điều gì cho câu chuyện hoặc cảm xúc không? Không thì cân nhắc bỏ.

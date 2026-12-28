@@ -282,6 +282,7 @@ export function composeSceneBlueprint(options: {
 const GUIDES_DIR = path.join(PACKAGE_ROOT, "assets", "guides");
 
 export type GuideTopicId =
+  | "creative-direction"
   | "workflow"
   | "storytelling-and-copy"
   | "lighting"
@@ -313,14 +314,15 @@ export interface RecipeTemplateSummary {
 }
 
 const GUIDE_CATALOG: readonly GuideTopicSummary[] = [
-  { id: "workflow", title: "Quy trình 3 bước & tương tác", summary: "Hỏi 1 vòng vs tự làm thẳng, quản lý phiên bản và tái dùng bộ đệm." },
+  { id: "creative-direction", title: "Nghĩ ý tưởng quảng cáo", summary: "Đọc trước khi tạo video mới: phân biệt tạo mới, biến thể, chỉnh sửa; chọn thông điệp và ý tưởng khác nhau." },
+  { id: "workflow", title: "Quy trình 3 bước & tương tác", summary: "Bắt đầu từ yêu cầu, quản lý phiên bản và tái dùng bộ đệm." },
   { id: "lighting", title: "Ánh sáng 3 điểm & bảo vệ OLED", summary: "6 mẫu đèn dựng sẵn, tọa độ cầu và cách tách máy đen khỏi nền tối." },
   { id: "camera-and-shots", title: "Cảnh quay, góc máy & 3 hồi", summary: "Hook-Demo-CTA, ghép framing theo tỷ lệ, giới hạn góc nghiêng và focusRect." },
   { id: "color-and-background", title: "Phối màu & dựng nền có điểm nhấn", summary: "Tách khối thiết bị, nền sáng studio, spotlight halo và ảnh hậu cảnh." },
   { id: "typography", title: "Typography chống AI slop & safe-zone", summary: "4 bộ preset chữ, căn trục giữa 9:16, phông tiếng Việt Sandbox và vùng nút che." },
   { id: "audio-and-music", title: "Âm thanh 3 rãnh & prompt nhạc", summary: "Mức dB chuẩn, tự hạ nhạc sidechaincompress và công thức prompt Generate music." },
   { id: "storytelling-and-copy", title: "Kể chuyện và viết lời", summary: "Chọn điều để kể, viết lời cho từng phần của brief và ba câu tự hỏi trước khi render." },
-  { id: "recipes", title: "Chọn kịch bản và công thức", summary: "3 kịch bản quảng cáo hoàn chỉnh và khi nào dùng, cùng 5 công thức màu theo ngành hàng." },
+  { id: "recipes", title: "Chọn kịch bản và công thức", summary: "3 kịch bản dựng sẵn tùy chọn và khi nào dùng, cùng 5 công thức màu theo ngành hàng." },
 ] as const;
 
 interface RecipeEntry {

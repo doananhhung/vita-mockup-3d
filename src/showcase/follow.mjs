@@ -73,7 +73,7 @@ export function follow(spec) {
         c.end > c.begin
       )
     )
-      throw Error("bad anchor/time/visible band");
+      throw Error(s.id + ": bad anchor/time/visible band");
     if (
       time < p.start + c.begin * (p.rate ?? 1) ||
       time >= p.start + c.end * (p.rate ?? 1)
@@ -108,7 +108,7 @@ export function follow(spec) {
       lo = Math.floor((p.start + c.begin * rate + 0.001) * fps),
       hi = Math.min(N - 1, Math.ceil((p.start + c.end * rate) * fps));
     if (!Number.isInteger(N) || N < 1 || anchor < lo || anchor > hi)
-      throw Error("anchor outside card interval");
+      throw Error(s.id + ": anchor outside card interval");
     const { points, events: stops } = locateRows(
       frames,
       W,

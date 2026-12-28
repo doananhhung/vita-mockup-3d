@@ -1,6 +1,6 @@
 # Chọn Kịch Bản Và Công Thức (`recipes`)
 
-**Muốn quảng cáo hoàn chỉnh thì bắt đầu từ kịch bản, không phải từ 5 công thức 3 cảnh bên dưới.** Chọn theo ứng dụng:
+Chọn ý tưởng theo `guide creative-direction` trước. Các kịch bản dựng sẵn dưới đây là lối tắt khi ý tưởng của bạn hợp với chúng hoặc người dùng yêu cầu. Nhiều phương án khác nhau thì đừng lấy từ cùng một kịch bản:
 
 | `compose --blueprint` | Hợp với | Diễn biến |
 | :--- | :--- | :--- |

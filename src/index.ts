@@ -286,5 +286,5 @@ export {previewSequence,reviewVideo} from "./sequence/review.js";
 export {deliverSequence,type DeliverOptions} from "./sequence/agent.js";
 export {inspectOutput,type QualityPolicy} from "./sequence/quality.js";
 
-export { renderShowcase, ShowcaseError, type ShowcaseResult } from "./showcase/index.js";
+export { renderShowcase, ShowcaseError, type CardIssue, type ShowcaseResult } from "./showcase/index.js";
 export { showcaseSchema, type ShowcaseInput, type ShowcaseOptions } from "./showcase/schema.js";

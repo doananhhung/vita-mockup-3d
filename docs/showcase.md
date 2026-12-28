@@ -4,7 +4,7 @@ Use this workflow for a phone ad with custom shots, copy outside the screen and 
 
 ## Agent workflow
 
-1. Inspect the recording. Pick a visible action that supports the user benefit. Write the hook, proof and CTA to fit the brief. Never sell camera motion, tracking or a popout as an app feature. Remove unsupported claims about speed, price or features. Match the CTA to an available action.
+1. Inspect the recording. Pick a visible action that supports the user benefit. Choose the idea first (`guide creative-direction`), then write copy to fit it and the brief. A hook or CTA is optional unless the brief asks for one. Never sell camera motion, tracking or a popout as an app feature. Remove unsupported claims about speed, price or features. If there is a CTA, match it to an available action.
 2. Save the editable JSON near the recording. Check the installed version, FFmpeg, FFprobe and @napi-rs/canvas. Run these commands from an installed project.
 
 ```sh
@@ -14,7 +14,7 @@ npx --no-install vita-mockup-3d showcase preview ad.json builds
 npx --no-install vita-mockup-3d showcase render ad.json builds
 ```
 
-3. Read stdout JSON for the new directory. Check writes result.input.json, result.resolved.json, result.scene.json, result.plan.json and result.receipt.json. Inspect report, stops and warnings. Check validates layout and tracking, but cannot certify that the final perspective or copy is correct.
+3. Read stdout JSON for the new directory. Check writes result.input.json, result.resolved.json, result.scene.json, result.plan.json and result.receipt.json. Inspect report, stops and warnings. Check validates layout, tracking and whether each card can be drawn in every frame. It cannot certify that the copy is right or that a card cuts cleanly around the UI.
 4. Preview renders every card shot in full, or the first shot if none has a card. Inspect result.jpg and play result.mp4 at normal speed through scrolls, occlusions and transitions. If the card obscures evidence, adjust its interval or safe area, change the camera or remove the card.
 5. Render and watch the full video. Verify each claim against its on-screen action, check text legibility and review the CTA. Deliver the requested number of final videos. Keep the editable input, source, plan, receipt and review sheet together for revisions. Relative source paths resolve from the original JSON folder. Rebase them if moving the project. The scene alone excludes the graphics pass.
 
@@ -58,6 +58,23 @@ Region is [x,y,width,height] in normalized source coordinates, from the top left
 - For vertical scrolling use follow. Select a detailed row at one fully visible absolute source time inside the interval. Exclude sticky headers and footers using visible. Use constant frame rate, height up to 2400 and a grayscale tracking buffer up to 160 MiB (96 × height × source frames). Trim or resample long inputs. Leave at least 0.4 seconds of usable tracking.
 - A missing or ambiguous match hides the card. Reacquisition requires two consistent matches. Inspect the resolved source-frame rows and any shortened interval. Horizontal motion, scaling and identity recognition require manual review.
 
+### If a card cannot be drawn
+
+The error has code CARD and lists every failing shot in `issues`. Frames count from the start of the shot.
+
+```json
+{ "shot": "undo", "frame": 10, "timeSec": 0.333, "reason": "CORNER_HIDDEN", "at": "top left",
+  "measured": 64, "limit": 128, "suggestion": { "region": [0.01, 0.86, 0.98, 0.1] } }
+```
+
+- CORNER_HIDDEN: a corner of the region is at a rounded display corner, a camera cutout or outside the frame. OUTSIDE_PICTURE: the region reaches past the recording as fitted on the glass. Both are common if a region spans the full width.
+- TOO_WIDE: the region is already larger in the frame than card.width. NO_ROOM: it does not fit the safe area.
+- NO_FLAT_FACE: the display faces away, or the region crosses a fold. OFF_OUTPUT: the card would leave the frame.
+
+A suggestion has passed the same check, including tracking. Copy its fields into the card of that shot, then look at the edges of the card in the preview. Without a suggestion, change the pose, phone scale, card interval or safe area.
+
+Read the shot, reason and suggestion in the error and change only that. If the same shot fails for the same reason twice, stop repeating small edits: change the approach (camera, timing or layout), or tell the user what failed and what you tried. Never drop or replace something the user asked for just to make a render pass.
+
 ## JavaScript and revisions
 
 ```js
@@ -72,4 +89,4 @@ Mode defaults to check. Base directory defaults to the current directory. Edit t
 
 The receipt reports frame count, elapsed milliseconds, warnings and per-shot reuse. A text edit can reuse a clip if geometry and card stay unchanged. Cache hits skip base rendering and its warnings. Inspect the original receipt too.
 
-CLI failures return nonzero and JSON on stderr. The API throws ShowcaseError with code and message. Fix CONFIG fields, SOURCE timing or path, LAYOUT space, DEPENDENCY installation or OUTPUT permissions first. For RENDER or VERIFY inspect the failing shot and media, retry with caching off and check the completed file before delivery.
+CLI failures return nonzero and JSON on stderr. The API throws ShowcaseError with code, message and, for CARD, issues. Fix CONFIG fields, SOURCE timing or path, LAYOUT space, DEPENDENCY installation or OUTPUT permissions first. For CARD apply the suggestion to the named shot. For RENDER or VERIFY inspect the failing shot and media, retry with caching off and check the completed file before delivery.

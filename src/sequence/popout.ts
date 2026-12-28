@@ -24,6 +24,8 @@ function atTime(l: LiveCard, t: number): Box {
   return a.rect.map((v, k) => v + (b.rect[k]! - v) * f) as Box;
 }
 export interface ProjectedCard {
+  /** Names the shot in errors. */
+  shot?: string;
   live?: LiveCard;
   clock?: number[];
   indices?: number[];
@@ -74,29 +76,93 @@ function project(m: Matrix, x: number, y: number) {
   ] as const;
 }
 
-/** Sample the very same decoded texture as the glass, using the current pose, never a guessed screen box. */
-export function drawPopout(
+/** Why a card cannot be drawn. The check and the renderer report the same reasons. */
+export type CardReason =
+  | "NO_PICTURE"
+  | "OUTSIDE_PICTURE"
+  | "NO_FLAT_FACE"
+  | "TOO_WIDE"
+  | "NO_ROOM"
+  | "OFF_OUTPUT"
+  | "CORNER_HIDDEN";
+export interface CardMiss {
+  state: "miss";
+  reason: CardReason;
+  /** Which edge or corner of the region is concerned. */
+  at?: string;
+  measured?: number;
+  limit?: number;
+}
+/** Where the displays of a phone are in the output, and how much of a pixel shows the glass (0-255). */
+export interface CardSurface {
+  screens: Face[];
+  /** Undefined if a coarse measurement cannot tell. */
+  coverage(x: number, y: number): number | undefined;
+}
+const CORNER_COVERAGE = 128;
+
+export function describeMiss({ reason, at, measured, limit }: CardMiss): string {
+  const n = (v = 0) => String(Number(v.toFixed(3)));
+  switch (reason) {
+    case "NO_PICTURE":
+      return "the recording has no picture at this time";
+    case "OUTSIDE_PICTURE":
+      return "the " + at + " edge of the region is outside the picture on the glass (at " + n(measured) + ", limit " + n(limit) + ")";
+    case "NO_FLAT_FACE":
+      return "no single flat part of the display faces the camera and holds the whole region";
+    case "TOO_WIDE":
+      return "the region already covers " + n(measured) + " of the output width, more than the card width " + n(limit);
+    case "NO_ROOM":
+      return "the region needs " + n(measured) + " of the output " + at + ", but the safe area has " + n(limit);
+    case "OFF_OUTPUT":
+      return "the card would leave the output or shrink below 4 pixels";
+    case "CORNER_HIDDEN":
+      return (
+        "the " + at + " corner of the region is not on visible glass (coverage " + n(measured) + ", needs " + n(limit) +
+        " of 255), for example at a rounded display corner, a camera cutout or outside the frame"
+      );
+  }
+}
+export function surfaceOf(body: CachedPass1Frame): CardSurface {
+  const meta = JSON.parse(body.metaJson) as {
+    screens: Face[];
+    bboxX: number;
+    bboxY: number;
+    bboxW: number;
+    bboxH: number;
+  };
+  return {
+    screens: meta.screens,
+    coverage(x, y) {
+      const i = x - meta.bboxX,
+        j = y - meta.bboxY;
+      return i < 0 || j < 0 || i >= meta.bboxW || j >= meta.bboxH ? 0 : (body.screenAlpha[j * meta.bboxW + i] ?? 0);
+    },
+  };
+}
+
+/** Places a card in one frame, without drawing. The renderer and the check share this decision. */
+export function placePopout(
   { effect, fit, live, clock, indices }: ProjectedCard,
   t: number,
-  body: CachedPass1Frame,
-  pic: ScreenPicture | undefined,
-  out: Uint8Array,
+  surface: CardSurface,
+  hasPicture: boolean,
   width: number,
   height: number,
-  stride = 3,
   localFrame = 0,
 ) {
-  if (t < effect.startSec || t >= effect.endSec) return undefined;
-  function invalid(): false {
-    if (live) throw Error("Card hidden or cropped at frame " + localFrame);
-    return false;
-  }
-  if (!pic) return invalid();
+  if (t < effect.startSec || t >= effect.endSec) return { state: "idle" as const };
+  const miss = (reason: CardReason, detail: Omit<CardMiss, "state" | "reason"> = {}): CardMiss => ({
+    state: "miss",
+    reason,
+    ...detail,
+  });
+  if (!hasPicture) return miss("NO_PICTURE");
   // A missing measurement must never interpolate through an occlusion.
   let box = effect.rect;
   if (live?.rows) {
     const top = live.rows[indices![localFrame]!];
-    if (top === undefined) return undefined;
+    if (top === undefined) return { state: "idle" as const };
     box = [box[0], top, box[2], box[3]];
   } else if (live) box = atTime(live, clock![localFrame]!);
   const [x, y, w, h] = box,
@@ -109,25 +175,24 @@ export function drawPopout(
     right = u(x + w),
     top = b(y),
     bottom = b(y + h);
-  if (left < 0 || top < 0 || right > 1 || bottom > 1) return invalid();
-  const meta = JSON.parse(body.metaJson) as {
-    screens: Face[];
-    bboxX: number;
-    bboxY: number;
-    bboxW: number;
-    bboxH: number;
-  };
-  const face = meta.screens.find(
+  for (const [at, measured, limit] of [
+    ["left", left, 0],
+    ["top", top, 0],
+    ["right", right, 1],
+    ["bottom", bottom, 1],
+  ] as const)
+    if (limit ? measured > 1 : measured < 0) return miss("OUTSIDE_PICTURE", { at, measured, limit });
+  const face = surface.screens.find(
     (f) =>
       f.screen_id === 0 &&
       f.visible &&
       f.u_range[0] <= left &&
       f.u_range[1] >= right,
   );
-  if (!face) return invalid();
+  if (!face) return miss("NO_FLAT_FACE");
   const matrix = face.homography_px_to_uv,
     inv = inverse(matrix);
-  if (!inv) return invalid();
+  if (!inv) return miss("NO_FLAT_FACE");
   const corners = [
     [left, top],
     [right, top],
@@ -143,8 +208,8 @@ export function drawPopout(
       )
     : 1;
   const f = phase * phase * (3 - 2 * phase);
-  if (!f) return undefined;
-  if (!Number.isFinite(cx + cy)) return invalid();
+  if (!f) return { state: "idle" as const };
+  if (!Number.isFinite(cx + cy)) return miss("NO_FLAT_FACE");
   let desired = effect.scale;
   if (live) {
     const [sx, sy, sw, sh] = live.safe;
@@ -160,7 +225,13 @@ export function drawPopout(
       (sw * width) / (l + r),
       (sh * height) / (u + d),
     );
-    if (!(desired >= 1)) return invalid();
+    if (!(desired >= 1)) {
+      const wide = (l + r) / width,
+        tall = (u + d) / height;
+      if (wide > sw) return miss("NO_ROOM", { at: "width", measured: wide, limit: sw });
+      if (tall > sh) return miss("NO_ROOM", { at: "height", measured: tall, limit: sh });
+      return miss("TOO_WIDE", { measured: wide, limit: live.width });
+    }
     const tx = Math.min(
       (sx + sw) * width - r * desired,
       Math.max(sx * width + l * desired, cx),
@@ -190,19 +261,44 @@ export function drawPopout(
     endX - l >= 4 &&
     endY - a >= 4
   ))
-    return invalid();
-  for (const [px, py] of corners) {
-    const i = Math.floor(px) - meta.bboxX,
-      j = Math.floor(py) - meta.bboxY;
-    if (
-      i < 0 ||
-      j < 0 ||
-      i >= meta.bboxW ||
-      j >= meta.bboxH ||
-      (body.screenAlpha[j * meta.bboxW + i] ?? 0) < 128
-    )
-      return invalid();
+    return miss("OFF_OUTPUT");
+  for (const [i, [px, py]] of corners.entries()) {
+    const measured = surface.coverage(Math.floor(px), Math.floor(py));
+    if (measured === undefined) return { state: "unsure" as const };
+    if (measured < CORNER_COVERAGE)
+      return miss("CORNER_HIDDEN", {
+        at: ["top left", "top right", "bottom right", "bottom left"][i]!,
+        measured,
+        limit: CORNER_COVERAGE,
+      });
   }
+  return { state: "shown" as const, effect, u, b, left, right, top, bottom, matrix, inv, cx, cy, f, scale, dx, dy, l, a, endX, endY };
+}
+
+/** Sample the very same decoded texture as the glass, using the current pose, never a guessed screen box. */
+export function drawPopout(
+  card: ProjectedCard,
+  t: number,
+  body: CachedPass1Frame,
+  pic: ScreenPicture | undefined,
+  out: Uint8Array,
+  width: number,
+  height: number,
+  stride = 3,
+  localFrame = 0,
+) {
+  const place = placePopout(card, t, surfaceOf(body), !!pic, width, height, localFrame);
+  if (place.state === "idle") return undefined;
+  if (place.state !== "shown" || !pic) {
+    if (card.live && place.state === "miss")
+      throw Error(
+        "Card cannot be drawn: " + (card.shot === undefined ? "" : 'shot "' + card.shot + '", ') +
+          "frame " + localFrame + ": " + describeMiss(place) + " [" + place.reason + "]",
+      );
+    return false;
+  }
+  const live = card.live;
+  const { effect, u, b, left, right, top, bottom, matrix, inv, cx, cy, f, scale, dx, dy, l, a, endX, endY } = place;
   const mix = (i: number, c: number, alpha: number) => {
     out[i] = Math.round(out[i]! * (1 - alpha) + c * alpha);
   };

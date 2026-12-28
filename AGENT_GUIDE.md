@@ -1,6 +1,8 @@
 # AGENT_GUIDE.md: Operating `vita-mockup-3d` in Vita Dream Sandbox
 
-For a silent ad from one screen recording with measured copy, multiple phones or a live UI card, use [showcase](docs/showcase.md) in RC.6. Review the visible action and the CTA before delivery. For audio, footage or a sequence bundle, use the sequence workflow below.
+**New ad? Decide the idea first.** Run `npx vita-mockup-3d guide creative-direction`, then choose the workflow under [Make an ad](#make-an-ad). For a variation or an edit, change only what was asked.
+
+If the idea needs a live UI card that follows scrolling, use [showcase](docs/showcase.md): silent, straight cuts, a single phone stays centred. Review the visible action and the CTA before delivery. For audio, footage or a sequence bundle, use the sequence workflow below.
 
 For a recording with a caption outside the UI, use a [sequence band](docs/sequence.md#captions-and-timing). Check the installed version first. The examples with bands, holds and moving cards require 3.0.0-rc.5 or a compatible later build.
 
@@ -11,6 +13,10 @@ Before writing a timeline, read [Sequence workflow](docs/sequence.md) for mixed 
 For a new Dream project using npm, follow [Install, verify and render](docs/dream-npm.md). Run commands in a fresh private project directory. Use `npm install vita-mockup-3d@rc` for the release candidate. Verify the installed version with `node --input-type=module -e "import {getBuildInfo} from 'vita-mockup-3d'; console.log(JSON.stringify(await getBuildInfo()))"`. Calling JSON.stringify on the Promise directly prints `{}`.
 
 For a trusted bundle with setup.mjs, run `node setup.mjs` before editing and use the CLI path it prints. For new direct and compose scenes, recordings default to safe fit with white padding. Check displayRisks and review sampled frames before delivery.
+
+### When a check or render fails
+
+Read the shot, reason and suggestion in the error and change only that. If the same shot fails for the same reason twice, stop repeating small edits: change the approach (camera, timing or layout), or tell the user what failed and what you tried. Never drop or replace something the user asked for just to make a render pass.
 
 ### Verify claims against the final MP4
 
@@ -42,16 +48,37 @@ This text describes the package it comes with. Older releases have fewer devices
 
 Caches default to `<cwd>/.cache/vita-mockup-3d` (override with `VITA_CACHE_DIR`) under a single shared LRU cap (`VITA_MAX_CACHE_DISK_BYTES`), keeping `node_modules/vita-mockup-3d` small. `@napi-rs/canvas` is declared as an optional peer dependency and loaded dynamically from `NODE_PATH` in Sandbox.
 
-## 1. Two Interaction Modes With Creators
+## 1. Read The Request First
 
-1. **Clarify 1 round (default):** Use `Ask to clarify` with at most 3-4 focused questions (video goal, visual mood, aspect ratio `9:16` / `4:5` / `1:1` / `16:9`, text/music/voiceover needs), then propose a v2 storyboard and contact sheet before final render.
-2. **Direct build mode:** When the user asks to build directly without questions, follow "Make an ad" below.
+| Request | What to do |
+| :--- | :--- |
+| New video | Study the source, choose the idea yourself, build it |
+| Variations | Settle what may change and what must stay. Four colours keep one idea; three camera angles change only the camera |
+| Edit | Change the requested part and what depends on it. Keep everything approved. No new idea or storyboard |
 
-**Facts, in both modes:** template copy in square brackets (`[...]`) is a placeholder; replace all of it. Every number or claim in an ad (percentages, speed, price, "free", ratings) comes from the user or is visible in the recording. If there is none, write a line without one; never invent it.
+Go ahead without asking by default, and name your assumptions (format, length, sound) when you deliver. Ask one short round, at most 3-4 questions, only if the creator wants to take part in the choice, or if a missing fact would change the message and the source does not answer it.
+
+**Facts, always:** template copy in square brackets (`[...]`) is a placeholder; replace all of it. Every number or claim in an ad (percentages, speed, price, "free", ratings) comes from the user or is visible in the recording. If there is none, write a line without one; never invent it.
 
 ## Make an ad
 
-A good ad has many short shots, a new camera angle in each, and motion in every second. Three slow shots of an upright phone are not an ad, and neither are seven short ones. **Start from `direct` (below) when you have a recording of the app, or from `compose`, and edit the scene it writes; do not write the shots yourself.** Their camera moves (the back of the phone turning to the front, a tilted close-up, a phone lying across the picture, floating cards, three phones) are what makes the ad look expensive, and they are hard to find by trial and error.
+Start from the idea in `guide creative-direction`, not from a template. The number of shots, their order and length, the place of the phone, effects and a call to action all follow from the idea and the request. One slow continuous shot can be right, and so can ten quick cuts. Give movement a purpose: a phone that stands upright and still in every shot without a reason looks like a slide show.
+
+Then pick what can build it:
+
+| The idea needs | Use | Limits |
+| :--- | :--- | :--- |
+| Free layout and camera, text-only shots, up to four phones, music, voice, transitions | A 2.0 scene, written by you | No live card cut from the moving recording. `cutout` gives a still one |
+| A live card that follows scrolling UI | [showcase](docs/showcase.md) | A single phone stays centred, straight cuts, silent, one recording |
+| Filmed footage between phone shots | [sequence](docs/sequence.md) | Straight cuts, a card follows a fixed area, only the sound of the clips |
+
+No workflow puts a 3D phone over moving footage.
+
+For a 2.0 scene: place the phone with `viewport` or `framing`, move towards a fixed part of the UI with `focusRect` and `motion.preset: "focus_zoom"` (it does not follow moving UI), write your own camera with `motion.keyframes`, and use `kind: "graphic"` for shots without a phone. A screenshot works as `screenSegment.path` too. See `schema shot` and `guide camera-and-shots`.
+
+`direct` and `compose` below are optional shortcuts, good for a quick first version or if the creator wants one of their storyboards. Their variants share a structure, so do not use them alone if the creator asks for different ideas.
+
+`SAME_FRAMING`, `LATE_PHONE` and `FLAT_CAMERA` from `critique` are advice on style. Keep a choice that serves the idea and say why. Fix errors, unreadable text and hidden UI in every case.
 
 ### From a recording to an ad: `direct`
 
@@ -136,7 +163,7 @@ A portrait recording on the inner display is cropped to a third of its height. W
 ## 2. Standard 3-Step Workflow
 
 1. **Preflight & catalog check:** Run `npx vita-mockup-3d preflight` and `npx vita-mockup-3d devices` once per session to verify WASM SIMD, FFmpeg, `@napi-rs/canvas`, lighting/typography presets, and recipes.
-2. **Consult focused theory on demand:** Run `npx vita-mockup-3d guide <topic>` for only the area you are tuning (`workflow`, `lighting`, `camera-and-shots`, `color-and-background`, `storytelling-and-copy`, `typography`, `audio-and-music`, `recipes`).
+2. **Consult focused theory on demand:** Run `npx vita-mockup-3d guide <topic>` for only the area you are tuning (`workflow`, `lighting`, `camera-and-shots`, `color-and-background`, `creative-direction`, `storytelling-and-copy`, `typography`, `audio-and-music`, `recipes`).
 3. **Inspect source media:** Run `npx vita-mockup-3d inspect <clip.mp4>` to verify resolution, duration, VFR status, and audio tracks.
 4. **Author versioned scenes (`scene.v1.json`, `scene.v2.json`):** Never overwrite an approved scene config. Validate schema and aesthetics together:
    ```bash
@@ -156,7 +183,7 @@ Choose a `deviceId` from `npx vita-mockup-3d devices`. An existing output file i
 
 ### Zoom to what matters: `action`
 
-A whole phone in a vertical video leaves the text on its screen too small to read. Show at least one important moment (text being typed, a button pressed) as a close-up, in a shot of its own between shots of the whole phone. Do not write camera keyframes for it. Give the shot `motion.preset: "focus_zoom"` and say when and where it happens; the package computes a still, readable close-up that arrives just before it.
+A whole phone in a vertical video leaves the text on its screen too small to read. If the viewer has to read or follow a detail (text being typed, a button pressed), show it as a close-up in a shot of its own. Do not write camera keyframes for it. Give the shot `motion.preset: "focus_zoom"` and say when and where it happens; the package computes a still, readable close-up that arrives just before it.
 
 ```json
 {
@@ -268,7 +295,7 @@ The floor shadow stays on the floor, so it looks detached from a phone that is s
 
 ## 4. Composable First-Principles Primitives (`v2.2.0`)
 
-Use these to change or extend the shots of a storyboard, not to replace it (up to `32` shots, `64` overlays, and `32` SFX cues):
+Use these to build your own scene or to change one from `direct` or `compose` (up to `32` shots, `64` overlays, and `32` SFX cues):
 
 | Primitive | Field / Kind | When to Use |
 | :--- | :--- | :--- |

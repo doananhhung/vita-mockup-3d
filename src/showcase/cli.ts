@@ -45,6 +45,7 @@ export async function showcaseCLI([mode, file, outputDir, ...args]: string[]) {
       JSON.stringify({
         code: e instanceof ShowcaseError ? e.code : "CONFIG",
         message: e instanceof Error ? e.message : String(e),
+        ...(e instanceof ShowcaseError && e.issues ? { issues: e.issues } : {}),
       }),
     );
     process.exitCode = 1;

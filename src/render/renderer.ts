@@ -1,4 +1,4 @@
-import {drawPopout,type ProjectedCard} from "../sequence/popout.js";
+import { describeMiss, drawPopout, placePopout, surfaceOf, type LiveCard, type ProjectedCard } from "../sequence/popout.js";
 import { mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { createRequire } from "node:module";
@@ -1506,7 +1506,14 @@ async function renderPreviewDeviceLayer(params: {
   let devRgba = compositePass2(params.wasm, cachedFrame, screen, params.layered ? undefined : params.bgRgb, paramsJson);
   const blurPx = computeEffectiveDeviceBlurPx(params.dev, params.localFrameIndex, params.timeline.fps, width, height);
   if (blurPx > 0.4) devRgba = applyOpticalBlurRgba(devRgba, width, height, blurPx);
-  if(params.card&&params.clip&&drawPopout({effect:params.card,fit:params.clip.fit},params.localFrameIndex/params.timeline.fps,cachedFrame,screen.main,devRgba,width,height,4)===false)throw Error("Preview popout outside visible area");
+  if (params.card && params.clip) {
+    const card = { effect: params.card, fit: params.clip.fit };
+    const timeSec = params.localFrameIndex / params.timeline.fps;
+    if (drawPopout(card, timeSec, cachedFrame, screen.main, devRgba, width, height, 4) === false) {
+      const place = placePopout(card, timeSec, surfaceOf(cachedFrame), !!screen.main, width, height);
+      throw Error(`Preview popout outside visible area: shot "${params.shot.id}", frame ${params.localFrameIndex}` + (place.state === "miss" ? `: ${describeMiss(place)} [${place.reason}]` : ""));
+    }
+  }
   return { devRgba, pass1Ms, screenWidthPx, opacity: computeEffectiveDeviceOpacity(params.dev, params.localFrameIndex, params.timeline.fps) };
 }
 
@@ -1806,7 +1813,7 @@ export async function renderContactSheet(
   });
 }
 
-type Highlights = Record<string, import("../sequence/popout.js").LiveCard>;
+type Highlights = Record<string, LiveCard>;
 export interface RenderVideoOptions {
   highlights?: Highlights;
   scene: AnySceneConfigInput;
@@ -2171,6 +2178,14 @@ async function* composeShotFrames(params: EncodeShotStep2Params, setup: ShotFram
   }
 }
 
+/** A live card with the picture times of the recording it is cut from. */
+export function projectedCard(shot: ResolvedShot, live: LiveCard, clips: Map<ResolvedDeviceLayer, LayerClip>): ProjectedCard & { index: number } {
+  const index = shot.devices.findIndex((d) => d.id === live.device);
+  const clip = index >= 0 ? clips.get(shot.devices[index]!) : undefined;
+  if (!clip) throw Error("Unknown screen " + live.device);
+  return { shot: shot.id, effect: live.effect, fit: clip.fit, live, index, indices: clip.frames.map((f) => f.sourceIndex), clock: clip.frames.map((f) => clip.probe.timeline.frameTimesSec[f.sourceIndex]!) };
+}
+
 async function encodeShotStep2Frames(params: EncodeShotStep2Params): Promise<{ readMs: number; compositeMs: number }> {
   const start = performance.now();
   const { background } = params.shot;
@@ -2183,10 +2198,7 @@ async function encodeShotStep2Frames(params: EncodeShotStep2Params): Promise<{ r
     const setup = shotFrameSetup(params, bgRgb);
     const live = params.highlights?.[params.shot.id];
     if(live){
-      const index=params.shot.devices.findIndex(d=>d.id===live.device);
-      const clip=index>=0?params.clips.get(params.shot.devices[index]!):undefined;
-      if(!clip)throw Error("Unknown screen "+live.device);
-      setup.popout={effect:live.effect,fit:clip.fit,live,index,indices:clip.frames.map(f=>f.sourceIndex),clock:clip.frames.map(f=>clip.probe.timeline.frameTimesSec[f.sourceIndex]!)};
+      setup.popout=projectedCard(params.shot,live,params.clips);
     }
     const effect = params.cuts?.popouts.get(params.shot.shotIndex);
     if (effect) {

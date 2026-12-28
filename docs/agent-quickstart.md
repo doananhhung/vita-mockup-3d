@@ -1,6 +1,8 @@
 # Dream Agent · sequence/v1
 
-For a silent ad from one screen recording with measured copy, multiple phones or a live UI card, use [showcase](showcase.md) in RC.6. Review the visible action and the CTA before delivery. For audio, footage or a sequence bundle, use the sequence workflow below.
+For a new ad choose the idea first with `vita-mockup-3d guide creative-direction`. For an edit skip this and change only the requested part.
+
+If the idea needs a live UI card that follows scrolling, use [showcase](showcase.md): silent, straight cuts, a single phone stays centred. Review the visible action, and the CTA if there is one, before delivery. For audio, footage or a sequence bundle, use the sequence workflow below.
 
 For sequence ads run `vita-mockup-3d sequence deliver scene.json v1 --cache .cuts --bundle`. Preserve the project, manifest and report together. For a revision use a fresh directory and the original build.
 
@@ -25,6 +27,10 @@ $BIN sequence audit v2/project v2/video.mp4 --parent v1/video.mp4.manifest.json 
 ```
 
 Repeat --allow for each permitted cut. Add --copy-only to lock everything except existing graphic text and, from RC.5, existing band text and detail. Inspect the JSON diff if only one of several text fields may change. Changes to global defaults and displaced cuts count too. Keep the parent manifest from a trusted render. A receipt is a consistency check, not a signature. Transcoding changes the MP4 digest. Keep the original export as the delivery master.
+
+## When a check or render fails
+
+Read the shot, reason and suggestion in the error and change only that. If the same shot fails for the same reason twice, stop repeating small edits: change the approach (camera, timing or layout), or tell the user what failed and what you tried. Never drop or replace something the user asked for just to make a render pass. `sequence validate` reports a popout that cannot be drawn (POPOUT_HIDDEN) or is missing in some frames (POPOUT_CLIPPED), with a checked rectangle if one exists. Deliver reports them after rendering.
 
 ## Optional tools
 

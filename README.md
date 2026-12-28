@@ -1,6 +1,6 @@
 # vita-mockup-3d
 
-For a silent ad from one screen recording with measured copy, multiple phones or a live UI card, use [showcase](docs/showcase.md) in RC.6. Review the visible action and the CTA before delivery. For audio, footage or a sequence bundle, use the sequence workflow below.
+If the idea needs a live UI card that follows scrolling, use [showcase](docs/showcase.md): silent, straight cuts, a single phone stays centred. Review the visible action and the CTA before delivery. For audio, footage or a sequence bundle, use the sequence workflow below.
 
 For a recording with a caption outside the UI, use a [sequence band](docs/sequence.md#captions-and-timing). Check the installed version first. The examples with bands, holds and moving cards require 3.0.0-rc.5 or a compatible later build.
 
@@ -30,7 +30,8 @@ Do not grep `dist/scene/schema.d.ts` or write manual `ffmpeg`/`PIL` frame-inspec
 | Step | Command | Purpose |
 | :--- | :--- | :--- |
 | 1. Setup & Schema | `npx vita-mockup-3d preflight` / `npx vita-mockup-3d schema` | Verify runtime and print the compact JSON schema (`< 80` lines) |
-| 2. Reference / Start | `npx vita-mockup-3d analyze-ref ref.mp4 --out ref.png` or `compose --theme midnight_dark --blueprint kinetic_launch --aspect 9:16 --out scene.v1.json` | Dissect a reference video or scaffold a `Theme x Blueprint` scene |
+| 1b. Idea, for a new ad | `npx vita-mockup-3d guide creative-direction` | Choose the message and the story before a template or an effect |
+| 2. Reference / Start | `npx vita-mockup-3d analyze-ref ref.mp4 --out ref.png` or `compose --theme midnight_dark --blueprint kinetic_launch --aspect 9:16 --out scene.v1.json` | Dissect a reference video, or scaffold a `Theme x Blueprint` scene as an optional shortcut |
 | 3. Check & Inspect | `npx vita-mockup-3d validate scene.v1.json --critique` & `probe --scene scene.v1.json --time 2.5 --out probe.png` | Catch overlaps/contrast (`0` errors) and inspect 1 Full HD frame with `0.1-0.9` coordinate grid (`< 1s`) |
 | 4. Sheet & Render | `npx vita-mockup-3d contact-sheet --scene scene.v1.json --out sheet.png` then `render --scene scene.v1.json --out final.mp4` | `render` auto-runs `critique` before encoding (`--skip-critique` to override) |
 | 5. Before/After QA | `npx vita-mockup-3d diff-scene v1.json v2.json` & `compare a.mp4 b.mp4 --out cmp.png --diff-mask` | Verify targeted edits side-by-side with SSIM and pixel diff heatmap |
@@ -79,7 +80,7 @@ npx vita-mockup-3d preflight
 # 2. List bundled devices, lighting/typography presets, recipes, and guide topics
 npx vita-mockup-3d devices
 
-# 3. Read concise domain theory by topic (workflow | lighting | camera-and-shots | color-and-background | typography | audio-and-music | storytelling-and-copy | recipes)
+# 3. Read concise domain theory by topic (creative-direction | workflow | lighting | camera-and-shots | color-and-background | typography | audio-and-music | storytelling-and-copy | recipes)
 npx vita-mockup-3d guide typography
 
 # 4. Inspect a screen recording (resolution, VFR detection, audio)
