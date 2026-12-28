@@ -3,6 +3,8 @@ import type { CachedPass1Frame, Pass1Cache } from "./cache.js";
 import type { DeviceScreens } from "../media/screen.js";
 import type { ResolvedDeviceLayer, ResolvedShot } from "../scene/schema.js";
 import { computeReferenceScale } from "../scene/presets.js";
+import { applyDepthOfField, createExposure, drawShotEffects, shotHasEffects, type ScreenPlane } from "./effects.js";
+import type { ScreenFit } from "../media/clip.js";
 import { applyOpticalBlurRgba, blendRgbaWithOpacityOverRgb24, blurredArea, createBackgroundPainter, evaluateScalarKeyframes, type LayerArea } from "./blur.js";
 
 /** The part of the WebAssembly module that Pass 2 needs. */
@@ -94,7 +96,8 @@ export function computeEffectiveDeviceOpacity(
 }
 
 export function shotNeedsLayeredComposite(shot: ResolvedShot): boolean {
-  if (shot.devices.length > 1 || shot.backgroundOrbs.length > 0) return true;
+  if (shot.devices.length !== 1 || shot.backgroundOrbs.length > 0) return true;
+  if (shot.background.type === "video" || shot.motionBlur || shot.depthOfField || shotHasEffects(shot)) return true;
   return shot.devices.some((dev) => dev.blurKeyframes.length > 0 || dev.opacityKeyframes.length > 0);
 }
 
@@ -120,7 +123,15 @@ export interface ShotFrameSetup {
   /** Phones are drawn one by one over the background, with their own blur and opacity. */
   layered: boolean;
   /** `bodyFrames`: for each frame of the shot, the frame under which Pass 1 stored that pose. */
-  devices: Array<{ step1Key: string; bodyFrames: number[]; pass2ParamsJson: string }>;
+  devices: Array<{
+    step1Key: string;
+    bodyFrames: number[];
+    /** For frames with motion blur, the stored poses to average. */
+    exposures?: Array<number[] | undefined>;
+    /** How the recording lies on the display, for cards and taps. */
+    fit?: ScreenFit | undefined;
+    pass2ParamsJson: string;
+  }>;
   bgRgb?: Uint8Array;
 }
 
@@ -132,14 +143,18 @@ function samePicture(a: DeviceScreens["main"], b: DeviceScreens["main"]): boolea
 export function createShotFrameComposer(wasm: Pass2Bindings, cache: Pass1Cache, setup: ShotFrameSetup) {
   const { shot, fps, width, height, bgRgb } = setup;
   let paint: ((timeSec: number) => Uint8Array) | undefined;
-  const background = (localFrame: number) => {
+  const moving = shot.background?.type === "video";
+  /** A frame that shows something new even when the phone and its screen stand still. */
+  const live = moving || shotHasEffects(shot);
+  const background = (localFrame: number, picture?: Uint8Array) => {
+    if (moving) return createBackgroundPainter(shot.background, width, height, shot.backgroundOrbs, picture)(localFrame / fps);
     paint ??= createBackgroundPainter(shot.background, width, height, shot.backgroundOrbs, bgRgb);
     return paint(localFrame / fps);
   };
   let still: Uint8Array | undefined;
   /** A background without motion is drawn once. */
-  const backgroundCopy = (localFrame: number) => {
-    if (shotOrbsHaveDrift(shot)) return background(localFrame);
+  const backgroundCopy = (localFrame: number, picture?: Uint8Array) => {
+    if (moving || shotOrbsHaveDrift(shot)) return background(localFrame, picture);
     still ??= background(0);
     return Uint8Array.from(still);
   };
@@ -147,30 +162,30 @@ export function createShotFrameComposer(wasm: Pass2Bindings, cache: Pass1Cache, 
   const lookOf = (localFrame: number): string =>
     JSON.stringify([
       shotOrbsHaveDrift(shot) ? localFrame : 0,
-      ...shot.devices.map((device, index) => [setup.devices[index]!.bodyFrames[localFrame], computeEffectiveDeviceOpacity(device, localFrame, fps), computeEffectiveDeviceBlurPx(device, localFrame, fps, width, height)]),
+      ...shot.devices.map((device, index) => [setup.devices[index]!.bodyFrames[localFrame], setup.devices[index]!.exposures?.[localFrame], computeEffectiveDeviceOpacity(device, localFrame, fps), computeEffectiveDeviceBlurPx(device, localFrame, fps, width, height)]),
     ]);
   // One body per composer for a held pose.
   let held: { key: string; index: number; frame: CachedPass1Frame } | undefined;
   let last: { look: string; screens: readonly DeviceScreens[]; frameRgb: Uint8Array } | undefined;
   /** A frame like the one before is copied. The caller may give the copy away. */
-  return async (localFrame: number, screens: readonly DeviceScreens[]): Promise<{ frameRgb: Uint8Array; readMs: number; card?: boolean | undefined }> => {
+  return async (localFrame: number, screens: readonly DeviceScreens[], picture?: Uint8Array): Promise<{ frameRgb: Uint8Array; readMs: number; card?: boolean | undefined }> => {
     const look = lookOf(localFrame);
     const before = last;
-    if (!setup.popout && before?.look === look && before.screens.every((shown, index) => samePicture(shown.main, screens[index]?.main) && samePicture(shown.cover, screens[index]?.cover))) {
+    if (!live && !setup.popout && before?.look === look && before.screens.every((shown, index) => samePicture(shown.main, screens[index]?.main) && samePicture(shown.cover, screens[index]?.cover))) {
       return { frameRgb: Uint8Array.from(before.frameRgb), readMs: 0 };
     }
-    const drawn = await draw(localFrame, screens);
+    const drawn = await draw(localFrame, screens, picture);
     // Only a phone that stands still can repeat a frame; for the others the copy would be wasted.
-    last = localFrame > 0 && look === lookOf(localFrame - 1) ? { look, screens, frameRgb: Uint8Array.from(drawn.frameRgb) } : undefined;
+    last = !live && localFrame > 0 && look === lookOf(localFrame - 1) ? { look, screens, frameRgb: Uint8Array.from(drawn.frameRgb) } : undefined;
     return drawn;
   };
 
-  async function draw(localFrame: number, screens: readonly DeviceScreens[]): Promise<{ frameRgb: Uint8Array; readMs: number; card?: boolean | undefined }> {
+  async function draw(localFrame: number, screens: readonly DeviceScreens[], picture?: Uint8Array): Promise<{ frameRgb: Uint8Array; readMs: number; card?: boolean | undefined }> {
     let readMs = 0;
-    const pass1 = async (index: number): Promise<CachedPass1Frame> => {
+    const pass1 = async (index: number, pose = setup.devices[index]!.bodyFrames[localFrame]!): Promise<CachedPass1Frame> => {
       const start = performance.now();
       const key = setup.devices[index]!.step1Key;
-      const bodyFrame = setup.devices[index]!.bodyFrames[localFrame]!;
+      const bodyFrame = pose;
       if (held?.key === key && held.index === bodyFrame) return held.frame;
       held = undefined;
       const loaded = await cache.get(key, bodyFrame);
@@ -190,13 +205,31 @@ export function createShotFrameComposer(wasm: Pass2Bindings, cache: Pass1Cache, 
       return { frameRgb, readMs, card };
     }
     let card: boolean | undefined;
-    const frameRgb = backgroundCopy(localFrame);
+    const frameRgb = backgroundCopy(localFrame, picture);
+    const planes: Array<ScreenPlane | undefined> = [];
     for (const [index, device] of shot.devices.entries()) {
       const opacity = computeEffectiveDeviceOpacity(device, localFrame, fps);
       if (opacity <= 1e-4) continue;
       const frame = await pass1(index);
-      let rgba = compositePass2(wasm, frame, screens[index] ?? {}, undefined, setup.devices[index]!.pass2ParamsJson);
+      planes[index] = { metaJson: frame.metaJson, picture: screens[index]?.main, fit: setup.devices[index]!.fit };
+      const composite = (body: CachedPass1Frame) => compositePass2(wasm, body, screens[index] ?? {}, undefined, setup.devices[index]!.pass2ParamsJson);
       let area = phoneArea(frame);
+      let rgba: Uint8Array;
+      const poses = setup.devices[index]!.exposures?.[localFrame];
+      if (poses) {
+        const exposure = createExposure(width, height);
+        for (const pose of poses) {
+          const body = pose === setup.devices[index]!.bodyFrames[localFrame] ? frame : await pass1(index, pose);
+          const part = phoneArea(body);
+          exposure.add(part.w > 0 ? composite(body) : new Uint8Array(0), part);
+        }
+        ({ rgba, area } = exposure.finish());
+      } else {
+        // Out of the frame.
+        if (area.w === 0 || area.h === 0) continue;
+        rgba = composite(frame);
+      }
+      if (shot.depthOfField) ({ rgba, area } = applyDepthOfField(rgba, width, height, frame.metaJson, shot.depthOfField, area));
       const blurPx = computeEffectiveDeviceBlurPx(device, localFrame, fps, width, height);
       if (blurPx > 0.4) {
         rgba = applyOpticalBlurRgba(rgba, width, height, blurPx, area);
@@ -205,6 +238,7 @@ export function createShotFrameComposer(wasm: Pass2Bindings, cache: Pass1Cache, 
       blendRgbaWithOpacityOverRgb24(frameRgb, rgba, opacity, width, area);
       if (setup.popout) card = drawPopout(setup.popout, localFrame / fps, frame, screens[index]?.main, frameRgb, width, height);
     }
+    if (shotHasEffects(shot)) drawShotEffects({ data: frameRgb, width, height, channels: 3 }, shot, planes, localFrame / fps);
     return { frameRgb, readMs, card };
   }
 }

@@ -17,6 +17,8 @@ Render only the number of videos requested. For editable delivery, run `vita-moc
 
 CPU-only 3-step 3D device mockup commercial video renderer built in Rust (WebAssembly SIMD `v128`) and TypeScript for GPU-free sandboxes such as Vita Dream (Linux ARM64, 2 vCPU).
 
+[Cinematic shots](docs/cinematic.md): UI cards that leave the display, taps, video backgrounds, motion blur, depth of field and phone walls.
+
 ## AI Agent Quickstart (Read First)
 
 Do not grep `dist/scene/schema.d.ts` or write manual `ffmpeg`/`PIL` frame-inspection scripts. Use the built-in CLI loop directly (read [AGENT_GUIDE.md](./AGENT_GUIDE.md) for full details):

@@ -25,6 +25,9 @@ For schema 2.0, start with [Studio M](docs/studio-m.md). Keep the selected devic
 
 Follow this playbook when building 3D device mockup commercials in a CPU-only sandbox (Node 20+, FFmpeg 5.1+, preinstalled `@napi-rs/canvas` via `NODE_PATH`, no GPU). Never patch files inside `node_modules/vita-mockup-3d`.
 
+
+For UI cards that leave the display, taps, video backgrounds, motion blur, depth of field and phone walls read [docs/cinematic.md](docs/cinematic.md).
+
 ## 0. Fast Command Cheat Sheet (Zero Trial-and-Error)
 
 1. Use the requested npm tag or exact version in a private project, as described above. If given a trusted tarball instead, install that file locally with `npm install --prefix . --workspaces=false --ignore-scripts --no-audit --no-fund ./renderer.tgz`. Use the actual filename. Keep the tarball with unpublished projects via `handoff scene.json --tarball renderer.tgz --out editable`.
@@ -268,7 +271,7 @@ Use these to change or extend the shots of a storyboard, not to replace it (up t
 | :--- | :--- | :--- |
 | Graphic-only shot | `shot.kind: "graphic"` | Kinetic text hooks, color-flip stat cards, and brand endcards (`0ms` Step 1 cost). |
 | Viewport framing | `viewport: { centerX, centerY, heightRatio }` | Aspect-ratio-exact 3D placement without manual meter math (e.g. `heightRatio: 0.72-0.80`). |
-| Multi-device layers | `shot.devices[]` (1-4 devices) | 3-iPhone fan-out trios (Light + Dark mode), before/after comparisons, depth layering via `zIndex`. |
+| Multi-device layers | `shot.devices[]` (1-12 devices, or `shot.grid`) | 3-iPhone fan-out trios (Light + Dark mode), before/after comparisons, depth layering via `zIndex`. |
 | Ambient studio orbs | `backgroundOrbs[]` (scene or shot) | Soft Apple-style pastel depth on light solids; override with `[]` on full-color stat flips. |
 | Optical DOF curve | `blurKeyframes[]` | Premultiplied bokeh blur ramps for swoop-in (`14 -> 0`), chart rack-focus (`0 -> 16`), and outro blur. |
 | 2D motion & polish | `keyframes[]`, `rotationDeg`, `glow`, `zIndex` | Spin-pop icons, rack-focus callout pills, tilted display headlines, layered compositing. |

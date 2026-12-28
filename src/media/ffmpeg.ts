@@ -1156,3 +1156,66 @@ export async function remuxStep2Video(options: {
   args.push(options.outputPath);
   await runFfmpeg(args, "remux");
 }
+
+export interface VideoBackground {
+  path: string;
+  startSec: number;
+  playbackRate: number;
+  loop: boolean;
+  blur: number;
+}
+
+/** Pictures of a video background, one for each frame of a shot in order. */
+export interface BackgroundFrames {
+  next(): Promise<Buffer>;
+  close(): Promise<void>;
+}
+
+/** Decodes a video that fills the frame like CSS `cover`. */
+export async function openBackgroundVideo(background: VideoBackground, fps: number, width: number, height: number): Promise<BackgroundFrames> {
+  const source = await resolveMediaSource(background.path, "background.path");
+  const probe = await probeClip(source);
+  const label = `Background video "${background.path}"`;
+  if (background.startSec > 0 && background.startSec >= probe.timeline.endSec) {
+    throw new Error(`${label} is ${probe.timeline.endSec.toFixed(2)}s long; startSec ${background.startSec} is after its end.`);
+  }
+  const filters = [
+    ...(background.startSec > 0 ? [`trim=start=${background.startSec.toFixed(6)}`] : []),
+    `setpts=(PTS-STARTPTS)/${background.playbackRate.toFixed(6)}`,
+    `fps=${fps}`,
+    `scale=${width}:${height}:force_original_aspect_ratio=increase:flags=bicubic+accurate_rnd+full_chroma_int${probe.assumeBt709 ? ":in_color_matrix=bt709" : ""}`,
+    `crop=${width}:${height}`,
+    ...(background.blur > 0 ? [`gblur=sigma=${background.blur.toFixed(2)}`] : []),
+    "format=rgb24",
+  ];
+  const open = () => openScreenDecodePipe(source.input, filters, width, height);
+  let stream = open();
+  let last: Buffer | null = null;
+  let ended = false;
+  return {
+    async next() {
+      if (ended) return last!;
+      let frame = await stream.nextFrame();
+      if (!frame && last && background.loop) {
+        await stream.close();
+        stream = open();
+        frame = await stream.nextFrame();
+      }
+      if (!frame && !last) throw new Error(`${label} has no picture that can be decoded.`);
+      if (!frame) ended = true;
+      return (last = frame ?? last!);
+    },
+    close: () => stream.close(),
+  };
+}
+
+/** The picture of a video background at one frame of a shot. */
+export async function readBackgroundVideoFrame(background: VideoBackground, localFrame: number, fps: number, width: number, height: number): Promise<Buffer> {
+  const frames = await openBackgroundVideo(background, fps, width, height);
+  try {
+    for (let frame = 0; frame < localFrame; frame++) await frames.next();
+    return await frames.next();
+  } finally {
+    await frames.close();
+  }
+}

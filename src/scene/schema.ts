@@ -3,6 +3,7 @@ import { describeUnknownName } from "./suggest.js";
 import {
   getLightingPreset,
   getTypographyPreset,
+  rotateLikePhone,
   type FramingPresetId,
   type LightingPresetId,
   type ShotMotionPresetId,
@@ -188,6 +189,9 @@ export const shotTransitionTypeSchema = z.enum([
   "smooth_left",
   "smooth_right",
   "zoom_in",
+  "whip",
+  "flash",
+  "circle_open",
 ]);
 export type ShotTransitionType = z.infer<typeof shotTransitionTypeSchema>;
 
@@ -451,6 +455,18 @@ export const backgroundV2Schema = z.discriminatedUnion("type", [
     dim: z.number().min(0).max(1).default(0.25),
     vignette: z.number().min(0).max(1).default(0.2),
   }),
+  /** A moving picture that fills the frame. Its sound is not used. */
+  strictV2({
+    type: z.literal("video"),
+    path: z.string().min(1),
+    startSec: z.number().min(0).default(0),
+    playbackRate: z.number().min(0.25).max(4).default(1),
+    /** Starts again from `startSec` when the file ends; without it the last picture stays. */
+    loop: z.boolean().default(true),
+    blur: z.number().min(0).max(60).default(0),
+    dim: z.number().min(0).max(1).default(0),
+    vignette: z.number().min(0).max(1).default(0),
+  }),
 ]);
 
 export type BackgroundConfigV2 = z.infer<typeof backgroundV2Schema>;
@@ -487,6 +503,7 @@ export const shotMotionPresetSchema = z.enum([
   "gentle_float",
   "turntable_360",
   "closeup_hold",
+  "dive_in",
   "keyframes",
 ]);
 
@@ -725,6 +742,105 @@ export const actionSchema = strictV2({
 });
 export type ActionConfig = z.infer<typeof actionSchema>;
 
+/** An open shutter: phones that move fast smear like on film. */
+export const motionBlurSchema = strictV2({
+  /** How much of the time between two frames the shutter is open: 180 is the look of film. */
+  shutterDeg: z.number().min(10).max(360).default(180),
+  /** The most poses drawn for one frame. Slow movement takes fewer. */
+  maxSamples: z.number().int().min(3).max(15).default(9),
+});
+export type MotionBlurConfig = z.infer<typeof motionBlurSchema>;
+
+/** Sharp at one point of the display, soft in front of it and behind. Shows on a tilted phone. */
+export const depthOfFieldSchema = strictV2({
+  focusX: z.number().min(0).max(1).default(0.5),
+  focusY: z.number().min(0).max(1).default(0.5),
+  /** The strongest blur, in pixels at 1080. */
+  blurPx: z.number().min(0).max(40).default(10),
+  /** How much nearer or farther than the focus gets the strongest blur, as a share of the distance. */
+  range: z.number().min(0.02).max(1).default(0.18),
+});
+export type DepthOfFieldConfig = z.infer<typeof depthOfFieldSchema>;
+
+/** A piece of the recording that leaves the display and floats in the frame. */
+export const uiCardSchema = strictV2({
+  /** The phone it belongs to. Needed when the shot has several. */
+  deviceId: z.string().min(1).optional(),
+  /** [left, top, width, height] as shares of the upright recording. */
+  rect: z.tuple([z.number().min(0).max(1), z.number().min(0).max(1), z.number().min(0.02).max(1), z.number().min(0.01).max(1)])
+    .refine(([x, y, w, h]) => x + w <= 1.0001 && y + h <= 1.0001, { message: "rect must lie inside the recording" }),
+  /** Seconds of the shot. */
+  startSec: z.number().min(0).max(60),
+  endSec: z.number().positive().max(60),
+  /** Its centre in the frame, and its width as a share of the frame. */
+  toX: z.number().min(-0.2).max(1.2),
+  toY: z.number().min(-0.2).max(1.2),
+  widthRatio: z.number().min(0.05).max(1.2),
+  rollDeg: z.number().min(-45).max(45).default(0),
+  easeSec: z.number().min(0).max(3).default(0.6),
+  /** How the card leaves: back to its place on the display, or it fades out. */
+  exit: z.enum(["return", "fade"]).default("return"),
+  /** Corner radius as a share of its shorter side. */
+  radius: z.number().min(0).max(0.5).default(0.16),
+  shadow: z.number().min(0).max(1).default(0.35),
+  /** How far it floats up and down, as a share of the frame height. */
+  bob: z.number().min(0).max(0.05).default(0.004),
+}).refine((card) => card.endSec > card.startSec, { message: "endSec must be greater than startSec", path: ["endSec"] });
+export type UiCardConfig = z.infer<typeof uiCardSchema>;
+
+/** A fingertip that taps. On a phone its place is in the recording; in a graphic shot, in the frame. */
+export const touchSchema = strictV2({
+  deviceId: z.string().min(1).optional(),
+  /** Seconds of the shot at which it presses. */
+  timeSec: z.number().min(0).max(60),
+  x: z.number().min(0).max(1),
+  y: z.number().min(0).max(1),
+  /** Where it comes from. Default: from the lower right. */
+  fromX: z.number().min(-0.5).max(1.5).optional(),
+  fromY: z.number().min(-0.5).max(1.5).optional(),
+  approachSec: z.number().min(0).max(5).default(0.6),
+  holdSec: z.number().min(0).max(10).default(0.35),
+  /** Radius as a share of the shorter side of the display. */
+  size: z.number().min(0.01).max(0.2).default(0.05),
+  colorRgb: rgbTupleSchema.default([255, 255, 255]),
+});
+export type TouchConfig = z.infer<typeof touchSchema>;
+
+/** The ids of the phones of a grid, row by row. */
+export function gridDeviceIds(grid: { columns: number; rows: number }): string[] {
+  return Array.from({ length: grid.columns * grid.rows }, (_, i) => `r${Math.floor(i / grid.columns)}c${i % grid.columns}`);
+}
+
+/** The most phones of one shot, listed or in a grid. */
+export const MAX_SHOT_DEVICES = 12;
+
+/** A wall of phones in one space. The camera starts wide and flies to one of them. */
+export const deviceGridSchema = strictV2({
+  columns: z.number().int().min(1).max(6),
+  rows: z.number().int().min(1).max(6),
+  /** The recordings, handed out row by row and from the start again. */
+  clips: z.array(screenSegmentSchema).min(1).max(MAX_SHOT_DEVICES),
+  /** Between phones, as a share of the width of one. */
+  gap: z.number().min(0).max(2).default(0.18),
+  /** How far every other column is shifted, as a share of the height of a phone. */
+  stagger: z.number().min(0).max(1).default(0.5),
+  /** Turn of the whole wall. */
+  pitchDeg: z.number().min(-70).max(70).default(-24),
+  yawDeg: z.number().min(-70).max(70).default(10),
+  rollDeg: z.number().min(-90).max(90).default(8),
+  /** The phone the camera flies to, counted from 0. Default: the middle. */
+  focusColumn: z.number().int().min(0).max(5).optional(),
+  focusRow: z.number().int().min(0).max(5).optional(),
+  /** Distance of the camera in meters, at the start and at the end. */
+  fromDistance: z.number().min(0.12).max(3).default(0.75),
+  toDistance: z.number().min(0.12).max(3).default(0.3),
+}).superRefine((grid, ctx) => {
+  if (grid.columns * grid.rows > MAX_SHOT_DEVICES) ctx.addIssue({ code: "custom", message: `A grid can have up to ${MAX_SHOT_DEVICES} phones`, path: ["columns"] });
+  if ((grid.focusColumn ?? 0) >= grid.columns) ctx.addIssue({ code: "custom", message: "focusColumn must be less than columns", path: ["focusColumn"] });
+  if ((grid.focusRow ?? 0) >= grid.rows) ctx.addIssue({ code: "custom", message: "focusRow must be less than rows", path: ["focusRow"] });
+});
+export type DeviceGridConfig = z.infer<typeof deviceGridSchema>;
+
 export const shotSchema = strictV2({
     id: z.string().min(1),
     kind: shotKindSchema.default("device"),
@@ -753,13 +869,40 @@ export const shotSchema = strictV2({
     glassReflectionIntensity: z.number().min(0).max(1).optional(),
     screenSegment: screenSegmentSchema.optional(),
     focusRect: focusRectSchema.optional(),
-    devices: z.array(deviceLayerSchema).min(1).max(4).optional(),
+    devices: z.array(deviceLayerSchema).min(1).max(MAX_SHOT_DEVICES).optional(),
+    grid: deviceGridSchema.optional(),
+    uiCards: z.array(uiCardSchema).max(8).optional(),
+    touches: z.array(touchSchema).max(16).optional(),
+    motionBlur: motionBlurSchema.optional(),
+    depthOfField: depthOfFieldSchema.optional(),
     action: actionSchema.optional(),
     transitionIn: shotTransitionSchema.optional(),
   })
   .superRefine((shot, ctx) => {
     if (shot.kind === "graphic" && shot.devices && shot.devices.length > 0) {
       ctx.addIssue({ code: "custom", message: `Graphic shot "${shot.id}" cannot declare devices[]`, path: ["devices"] });
+    }
+    if (shot.grid) {
+      const clash = shot.kind === "graphic" ? "kind graphic" : (["devices", "action", "screenSegment", "viewport", "focusRect", "foldKeyframes"] as const).find((key) => shot[key] !== undefined);
+      if (clash) ctx.addIssue({ code: "custom", message: `Shot "${shot.id}" has a grid, which cannot be combined with ${clash}`, path: ["grid"] });
+    }
+    if (shot.kind === "graphic") {
+      for (const key of ["uiCards", "motionBlur", "depthOfField"] as const) {
+        if (shot[key]) ctx.addIssue({ code: "custom", message: `${key} needs a phone, which graphic shot "${shot.id}" does not have`, path: [key] });
+      }
+    }
+    const ids = shot.grid ? gridDeviceIds(shot.grid) : (shot.devices?.map((dev) => dev.id) ?? ["primary"]);
+    for (const key of ["uiCards", "touches"] as const) {
+      shot[key]?.forEach((item, index) => {
+        if (item.deviceId !== undefined && (shot.kind === "graphic" || !ids.includes(item.deviceId))) {
+          ctx.addIssue({ code: "custom", message: `Shot "${shot.id}" has no device "${item.deviceId}"${shot.kind === "graphic" ? "" : `; it has ${ids.join(", ")}`}`, path: [key, index, "deviceId"] });
+        }
+        if (item.deviceId === undefined && shot.kind !== "graphic" && ids.length > 1) {
+          ctx.addIssue({ code: "custom", message: `Say which phone it belongs to: ${ids.join(", ")}`, path: [key, index, "deviceId"] });
+        }
+        const time = "timeSec" in item ? item.timeSec : item.startSec;
+        if (time >= shot.durationSec) ctx.addIssue({ code: "custom", message: `It starts at ${time}s, after the end of shot "${shot.id}" (${shot.durationSec}s)`, path: [key, index] });
+      });
     }
     if (shot.devices) {
       const seen = new Set<string>();
@@ -998,6 +1141,10 @@ export interface ResolvedShot {
   screenSegment?: ScreenSegmentConfig;
   focusRect?: [number, number, number, number];
   devices: ResolvedDeviceLayer[];
+  uiCards?: UiCardConfig[];
+  touches?: TouchConfig[];
+  motionBlur?: MotionBlurConfig;
+  depthOfField?: DepthOfFieldConfig;
   action?: ActionConfig;
   transitionIn: ResolvedTransition;
   outputStartFrame: number;
@@ -1578,6 +1725,36 @@ function resolveSingleDeviceLayer(
   };
 }
 
+/** Width and height of a phone in meters, near enough to lay out a wall. */
+const GRID_PHONE = { width: 0.0792, height: 0.1634 };
+
+/** The phones of a grid, standing in one space that one camera flies through. */
+function gridDevices(grid: DeviceGridConfig, shot: ShotConfig, parsed: SceneConfigV2): DeviceLayerConfig[] {
+  const turn: [number, number, number] = [grid.pitchDeg, grid.yawDeg, grid.rollDeg];
+  const stepX = GRID_PHONE.width * (1 + grid.gap);
+  const stepY = GRID_PHONE.height + GRID_PHONE.width * grid.gap;
+  const place = (column: number, row: number): [number, number, number] =>
+    rotateLikePhone([(column - (grid.columns - 1) / 2) * stepX, ((grid.rows - 1) / 2 - row) * stepY + (column % 2 === 1 ? grid.stagger * stepY : 0), 0], turn);
+  const focus = place(grid.focusColumn ?? Math.floor((grid.columns - 1) / 2), grid.focusRow ?? Math.floor((grid.rows - 1) / 2));
+  const key = (timeSec: number, at: [number, number, number], target: [number, number, number], distance: number) => ({
+    timeSec, easing: "ease_in_out_cubic" as const, devicePosition: at, deviceRotationDeg: turn,
+    cameraPosition: [target[0], target[1], target[2] + distance] as [number, number, number], cameraTarget: target, cameraFovDeg: shot.motion.cameraFovDeg,
+  });
+  return gridDeviceIds(grid).map((id, index) => {
+    const at = place(index % grid.columns, Math.floor(index / grid.columns));
+    return deviceLayerSchema.parse({
+      id,
+      screenSegment: grid.clips[index % grid.clips.length],
+      motion: {
+        preset: "keyframes", floatAmplitude: 0, cameraFovDeg: shot.motion.cameraFovDeg,
+        keyframes: [key(0, at, [0, 0, 0], grid.fromDistance), key(shot.durationSec, at, focus, grid.toDistance)],
+      },
+      // Shadows would fall on the phones beside them.
+      shadow: shot.shadow ?? { ...parsed.shadow, mode: "none" },
+    });
+  });
+}
+
 function resolveDeviceLayersForShot(
   parsed: SceneConfigV2,
   shot: ShotConfig,
@@ -1587,6 +1764,9 @@ function resolveDeviceLayersForShot(
   shotOpacityKeyframes: ScalarKeyframe[],
 ): ResolvedDeviceLayer[] {
   if (shot.kind === "graphic") return [];
+  if (shot.grid) {
+    return gridDevices(shot.grid, shot, parsed).map((dev) => resolveSingleDeviceLayer(parsed, shot, dev, shotLighting, shotGlassRef, shotBlurKeyframes, shotOpacityKeyframes));
+  }
   if (!shot.devices || shot.devices.length === 0) {
     const screenSeg = shot.screenSegment ?? parsed.screenClip;
     return [{
@@ -1639,6 +1819,10 @@ function resolveShotV2(
     ...(glassRef !== undefined ? { glassReflectionIntensity: glassRef } : {}),
     ...(screenSeg ? { screenSegment: screenSeg } : {}),
     ...(primary?.focusRect ? { focusRect: primary.focusRect } : shot.focusRect ? { focusRect: shot.focusRect } : {}),
+    ...(shot.uiCards?.length ? { uiCards: shot.uiCards } : {}),
+    ...(shot.touches?.length ? { touches: shot.touches } : {}),
+    ...(shot.motionBlur ? { motionBlur: shot.motionBlur } : {}),
+    ...(shot.depthOfField ? { depthOfField: shot.depthOfField } : {}),
     ...(shot.action ? { action: shot.action } : {}),
     devices, transitionIn, outputStartFrame,
   };

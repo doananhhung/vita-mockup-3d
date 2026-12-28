@@ -44,7 +44,7 @@ export class Pass2Pool {
     for (const worker of this.workers) worker.postMessage({ type: "shot", setup } satisfies Pass2WorkerRequest);
   }
 
-  draw(localFrame: number, screens: readonly DeviceScreens[]): Promise<ComposedFrame> {
+  draw(localFrame: number, screens: readonly DeviceScreens[], picture?: Uint8Array): Promise<ComposedFrame> {
     const id = this.nextId++;
     const worker = id % this.size;
     const transfer: ArrayBuffer[] = [];
@@ -55,11 +55,14 @@ export class Pass2Pool {
       return { ...picture, buffer: bytes };
     };
     const sent = screens.map(({ main, cover }) => ({ ...(main ? { main: own(main) } : {}), ...(cover ? { cover: own(cover) } : {}) }));
+    // A copy, like the screens: a background that has ended keeps its last picture.
+    const background = picture && new Uint8Array(picture);
+    if (background) transfer.push(background.buffer);
     const gone = this.gone[worker];
     if (gone) return Promise.reject(gone);
     return new Promise((resolve, reject) => {
       this.pending.set(id, { worker, resolve, reject });
-      this.workers[worker]!.postMessage({ type: "frame", id, localFrame, screens: sent } satisfies Pass2WorkerRequest, transfer);
+      this.workers[worker]!.postMessage({ type: "frame", id, localFrame, screens: sent, ...(background ? { picture: background } : {}) } satisfies Pass2WorkerRequest, transfer);
     });
   }
 

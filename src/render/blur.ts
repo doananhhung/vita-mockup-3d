@@ -510,14 +510,15 @@ export function createBackgroundPainter(
   assertValidGraphicDimensions(width, height);
   const length = width * height * 3;
   if (bg.type === "transparent") return () => new Uint8Array(length);
-  if (bg.type === "image" && decodedImageRgb?.byteLength !== length) {
-    throw new Error(`Graphic shot image background "${bg.path}" requires decoded RGB24 buffer (${length} bytes)`);
+  const picture = bg.type === "image" || bg.type === "video";
+  if (picture && decodedImageRgb?.byteLength !== length) {
+    throw new Error(`Graphic shot ${bg.type} background "${bg.path}" requires decoded RGB24 buffer (${length} bytes)`);
   }
   const visible = orbs.filter((orb) => orb.opacity > 0);
-  const gradient = bg.type !== "solid" && bg.type !== "image";
+  const gradient = bg.type !== "solid" && !picture;
   const flat = gradient ? null : new Uint8Array(length);
   if (bg.type === "solid") writeSolidRgb24(flat!, bg.rgb);
-  if (bg.type === "image") writeImageBgRgb24(flat!, width, height, decodedImageRgb!, bg.dim, bg.vignette);
+  if (picture) writeImageBgRgb24(flat!, width, height, decodedImageRgb!, bg.dim, bg.vignette);
   if (flat && visible.length === 0) return () => Uint8Array.from(flat);
 
   const base = flat ? Float32Array.from(flat) : new Float32Array(length);

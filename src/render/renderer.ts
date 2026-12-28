@@ -41,7 +41,9 @@ import {
   encodeRgbaToPng,
   probeClip,
   resolveMediaSource,
+  openBackgroundVideo,
   openVideoEncodePipe,
+  readBackgroundVideoFrame,
   remuxStep2Video,
   validateBackgroundImage,
   type MediaInfo,
@@ -67,6 +69,7 @@ import {
   type OverlaySession,
 } from "./overlay.js";
 import type { WorkerShotGroup } from "./pass1-worker.js";
+import { applyDepthOfField, drawShotEffects, motionSamples, phoneCorners, shotHasEffects, type ScreenPlane } from "./effects.js";
 import { computeReferenceScale, resolveFocusZoomTarget, resolveFramingOffset, resolveViewportTransform } from "../scene/presets.js";
 import {
   DEFAULT_DEVICE_ID,
@@ -359,6 +362,19 @@ function evaluateKeyframesPose(
   };
 }
 
+interface ScreenSize {
+  widthMeters: number;
+  heightMeters: number;
+  /** How far the display is in front of the centre of the phone. */
+  centreZ?: number;
+}
+
+function screenSizeOf(meta: DeviceMeta): ScreenSize | undefined {
+  const screen = meta.screens[0];
+  if (!screen) return undefined;
+  return { widthMeters: screen.widthMeters, heightMeters: screen.heightMeters, ...(screen.centreMeters ? { centreZ: screen.centreMeters[2] } : {}) };
+}
+
 interface PoseAccumulator {
   pos: [number, number, number];
   rot: [number, number, number];
@@ -459,7 +475,7 @@ function applyFocusZoomMotion(
   tLinear: number,
   deviceOffset: [number, number, number],
   targetOffset: [number, number, number],
-  screenSizeMeters?: { widthMeters: number; heightMeters: number },
+  screenSizeMeters?: ScreenSize,
 ): void {
   const m = device.motion;
   const baseCamZ = pose.camPos[2];
@@ -506,7 +522,7 @@ function applyCommercialShotMotion(
   targetOffset: [number, number, number],
   aspectRatio: number,
   deviceHeightMeters: number,
-  screenSizeMeters?: { widthMeters: number; heightMeters: number },
+  screenSizeMeters?: ScreenSize,
 ): void {
   if (applyCameraMove(pose, device, tLinear, deviceHeightMeters)) return;
   const m = device.motion;
@@ -524,6 +540,19 @@ function applyCommercialShotMotion(
     const dockOffset = !device.viewport && device.framing === "center" ? resolveFramingOffset("left_third", aspectRatio, deviceHeightMeters).deviceOffset : deviceOffset;
     pose.pos = [lerp(0, dockOffset[0], dock), lerp(0, dockOffset[1], dock) + floatWave * 0.5, dockOffset[2]];
     pose.rot = [lerp(4, 3, dock), lerp(0, dockOffset[0] < 0 ? 14 : -14, dock), m.rollDeg];
+    return;
+  }
+  if (device.motionPreset === "dive_in") {
+    // Ends when the display just covers the frame, so a cut to the same recording as a full picture does not show.
+    const dive = applyEasing(Math.max(0, (tLinear - 0.3) / 0.7), resolveCommercialEase(m.easing, "ease_in_out_cubic"));
+    const { widthMeters, heightMeters, centreZ = 0 } = screenSizeMeters ?? { widthMeters: 0.0729, heightMeters: 0.1583 };
+    const slope = Math.tan((pose.fovDeg * Math.PI) / 360);
+    const covering = Math.min(heightMeters / 2 / slope, widthMeters / 2 / (slope * aspectRatio)) + centreZ;
+    const at: [number, number, number] = [pose.pos[0], pose.pos[1], pose.pos[2] + covering];
+    pose.rot = [lerp(m.pitchDeg, 0, dive), lerp(m.yawStartDeg, 0, dive), lerp(m.rollDeg, 0, dive)];
+    pose.camPos = lerp3(pose.camPos, at, dive);
+    pose.camTarget = lerp3(pose.camTarget, pose.pos, dive);
+    pose.pos = [pose.pos[0], pose.pos[1] + floatWave * (1 - dive), pose.pos[2]];
     return;
   }
   if (device.motionPreset === "hero_outro") {
@@ -590,7 +619,7 @@ export function computeDeviceFramePose(
   fps: number,
   aspectRatio: number,
   deviceHeightMeters = 0.1599,
-  screenSizeMeters?: { widthMeters: number; heightMeters: number },
+  screenSizeMeters?: ScreenSize,
 ): FramePosePayload {
   const pose = computeRigidPose(device, shotFrameCount, localFrameIndex, fps, aspectRatio, deviceHeightMeters, screenSizeMeters);
   if (!device.foldKeyframes) return pose;
@@ -605,7 +634,7 @@ function computeRigidPose(
   fps: number,
   aspectRatio: number,
   deviceHeightMeters: number,
-  screenSizeMeters: { widthMeters: number; heightMeters: number } | undefined,
+  screenSizeMeters: ScreenSize | undefined,
 ): FramePosePayload {
   const { deviceOffset, targetOffset, camZ, useViewport } = resolveDevicePlacement(device, aspectRatio, deviceHeightMeters);
   if (device.motion.keyframes && device.motion.keyframes.length >= 2) {
@@ -658,6 +687,9 @@ export function toRustBackground(bg: BackgroundConfigV2): Record<string, unknown
       return { type: "mesh_gradient", top_left_rgb: bg.topLeftRgb, top_right_rgb: bg.topRightRgb, bottom_left_rgb: bg.bottomLeftRgb, bottom_right_rgb: bg.bottomRightRgb };
     case "image":
       return { type: "image", dim: bg.dim, vignette: bg.vignette };
+    case "video":
+      // Phones are drawn over its pictures as layers.
+      return { type: "transparent" };
   }
 }
 
@@ -742,7 +774,7 @@ async function validateAllBackgroundImages(timeline: NormalizedTimeline): Promis
   const uniquePaths = [
     ...new Set(
       timeline.shots
-        .filter((shot): shot is ResolvedShot & { background: { type: "image"; path: string } } => shot.background.type === "image")
+        .filter((shot): shot is ResolvedShot & { background: { type: "image" | "video"; path: string } } => shot.background.type === "image" || shot.background.type === "video")
         .map((shot) => shot.background.path),
     ),
   ];
@@ -754,7 +786,7 @@ async function fingerprintBackgroundImages(
 ): Promise<Array<{ shotIndex: number; path: string; size: number; mtimeMs: number }>> {
   const fingerprints: Array<{ shotIndex: number; path: string; size: number; mtimeMs: number }> = [];
   for (const shot of timeline.shots) {
-    if (shot.background.type !== "image") continue;
+    if (shot.background.type !== "image" && shot.background.type !== "video") continue;
     const bgPath = shot.background.path;
     const fileStat = await stat(bgPath).catch(() => {
       throw new Error(`Background image file not found: "${bgPath}"`);
@@ -1021,7 +1053,7 @@ export function sceneInputs(timeline: NormalizedTimeline): string[] {
   const files = [
     ...timeline.shots.flatMap((shot) => [
       ...shot.devices.flatMap((device) => [device.screenSegment?.path, device.coverScreenSegment?.path]),
-      shot.background.type === "image" ? shot.background.path : undefined,
+      shot.background.type === "image" || shot.background.type === "video" ? shot.background.path : undefined,
     ]),
     ...timeline.overlays.flatMap((overlay) => [overlay.imagePath, overlay.fontPath, overlay.callout?.iconPath]),
     ...[audio?.bgm, audio?.voiceover, ...(audio?.sfx ?? [])].map((track) => track?.path),
@@ -1099,7 +1131,7 @@ function renderSingleDeviceFramePass1(
 ): { cachedFrame: CachedPass1Frame; pass1Ms: number; screenWidthPx: number } {
   const t0 = performance.now();
   const aspect = timeline.resolution.width / timeline.resolution.height;
-  const screenDim = meta.screens[0] ? { widthMeters: meta.screens[0].widthMeters, heightMeters: meta.screens[0].heightMeters } : undefined;
+  const screenDim = screenSizeOf(meta);
   const handle = session.render_pass1_frame(
     buildDevicePass1SetupJson(timeline, device, runtime),
     JSON.stringify(computeDeviceFramePose(device, shot.frameCount, localFrameIndex, timeline.fps, aspect, meta.dimensionsMeters.height, screenDim)),
@@ -1211,7 +1243,7 @@ function probePass1(
   meta: DeviceMeta,
 ): { pose: ReturnType<typeof computeDeviceFramePose>; parsed: ParsedPass1Meta } {
   const aspect = probeTimeline.resolution.width / probeTimeline.resolution.height;
-  const screenDim = meta.screens[0] ? { widthMeters: meta.screens[0].widthMeters, heightMeters: meta.screens[0].heightMeters } : undefined;
+  const screenDim = screenSizeOf(meta);
   const pose = computeDeviceFramePose(device, shot.frameCount, localFrame, probeTimeline.fps, aspect, meta.dimensionsMeters.height, screenDim);
   const handle = session.render_pass1_frame(buildDevicePass1SetupJson(probeTimeline, device, probeRuntime), JSON.stringify(pose));
   try {
@@ -1471,6 +1503,7 @@ async function renderGraphicPreviewPng(params: {
     ? new Uint8Array(width * height * 4)
     : renderBackgroundFrameRgba(params.shot.background, width, height, params.shot.backgroundOrbs, params.localFrameIndex / params.timeline.fps, params.bgRgb);
   const overlayRgba = params.overlaySession.renderFrameRgba(params.frameIndex / params.timeline.fps);
+  drawShotEffects({ data: rgba, width, height, channels: 4 }, params.shot, [], params.localFrameIndex / params.timeline.fps);
   if (overlayRgba) blendRgbaOverRgba(rgba, overlayRgba);
   const pass2Ms = performance.now() - t1;
   await mkdir(path.dirname(path.resolve(params.outputPath)), { recursive: true });
@@ -1491,7 +1524,7 @@ async function renderPreviewDeviceLayer(params: {
   hdrMap: Map<string, LoadedHdrAsset>;
   runtime: RuntimeConfig;
   clip?: LayerClip;
-}): Promise<{ devRgba: Uint8Array; pass1Ms: number; screenWidthPx: number; opacity: number }> {
+}): Promise<{ devRgba: Uint8Array; pass1Ms: number; screenWidthPx: number; opacity: number; plane: ScreenPlane }> {
   const { width, height } = params.timeline.resolution;
   const modelAssets = params.modelAssetsById.get(params.dev.deviceId)!;
   const hdrAsset = params.hdrMap.get(params.dev.lighting.envPreset)!;
@@ -1503,8 +1536,9 @@ async function renderPreviewDeviceLayer(params: {
   const paramsJson = JSON.stringify({ anisoMaxTaps: params.runtime.anisoMaxTaps, glassReflectionIntensity: params.dev.glassReflectionIntensity ?? params.shot.glassReflectionIntensity ?? params.runtime.glassReflectionIntensity, background: params.layered ? { type: "transparent" } : toRustBackground(params.shot.background), rgbaOutput: true });
   let devRgba = compositePass2(params.wasm, cachedFrame, screen, params.layered ? undefined : params.bgRgb, paramsJson);
   const blurPx = computeEffectiveDeviceBlurPx(params.dev, params.localFrameIndex, params.timeline.fps, width, height);
+  if (params.shot.depthOfField) devRgba = applyDepthOfField(devRgba, width, height, cachedFrame.metaJson, params.shot.depthOfField, { x: 0, y: 0, w: width, h: height }).rgba;
   if (blurPx > 0.4) devRgba = applyOpticalBlurRgba(devRgba, width, height, blurPx);
-  return { devRgba, pass1Ms, screenWidthPx, opacity: computeEffectiveDeviceOpacity(params.dev, params.localFrameIndex, params.timeline.fps) };
+  return { devRgba, pass1Ms, screenWidthPx, plane: { metaJson: cachedFrame.metaJson, picture: screen.main, fit: params.clip?.fit }, opacity: computeEffectiveDeviceOpacity(params.dev, params.localFrameIndex, params.timeline.fps) };
 }
 
 interface DevicePreviewParams {
@@ -1534,17 +1568,20 @@ async function renderDevicePreviewPng(params: DevicePreviewParams): Promise<Rend
     : null;
   const t2Start = performance.now();
   const clipWarnings: string[] = [];
+  const planes: ScreenPlane[] = [];
   const prepareClip = createLayerClips(params.timeline.fps, params.runtime, clipWarnings);
   try {
     for (const dev of params.shot.devices) {
       const clip = await prepareDeviceClip(prepareClip, dev, params.modelAssetsById.get(dev.deviceId)!.meta, params.shot.frameCount, clipLabel(params.shot, dev));
       const layer = await renderPreviewDeviceLayer({ ...(clip ? { clip } : {}), wasm, sessionsByKey, timeline: params.timeline, shot: params.shot, dev, localFrameIndex: params.localFrameIndex, layered, ...(params.bgRgb ? { bgRgb: params.bgRgb } : {}), modelAssetsById: params.modelAssetsById, hdrMap: params.hdrMap, runtime: params.runtime });
+      planes.push(layer.plane);
       totalPass1Ms += layer.pass1Ms;
       maxScreenW = Math.max(maxScreenW, layer.screenWidthPx);
       if (finalRgba) blendRgbaWithOpacityOverRgba(finalRgba, layer.devRgba, layer.opacity);
       else finalRgba = layer.devRgba;
     }
     const rgba = finalRgba ?? new Uint8Array(width * height * 4);
+    drawShotEffects({ data: rgba, width, height, channels: 4 }, params.shot, planes, params.localFrameIndex / params.timeline.fps);
     const warnings = maxScreenW > 0 && maxScreenW < params.runtime.minScreenPx ? [`Projected screen width (${Math.round(maxScreenW)}px) is below minScreenPx (${params.runtime.minScreenPx}px); UI text may look small.`] : [];
     const overlayRgba = params.overlaySession.renderFrameRgba(params.frameIndex / params.timeline.fps);
     if (overlayRgba) blendRgbaOverRgba(rgba, overlayRgba);
@@ -1581,7 +1618,9 @@ export async function renderPreview(options: RenderPreviewOptions): Promise<Rend
   const transparentBg = options.transparent !== false;
   const bgRgb = !transparentBg && shot.background.type === "image"
     ? await decodeBackgroundImageRgb24({ imagePath: shot.background.path, width: timeline.resolution.width, height: timeline.resolution.height, blur: shot.background.blur })
-    : undefined;
+    : !transparentBg && shot.background.type === "video"
+      ? await readBackgroundVideoFrame(shot.background, localFrameIndex, timeline.fps, timeline.resolution.width, timeline.resolution.height)
+      : undefined;
   const result = shot.kind === "graphic"
     ? await renderGraphicPreviewPng({ timeline, shot, frameIndex, localFrameIndex, transparentBg, ...(bgRgb ? { bgRgb } : {}), overlaySession, outputPath: tempPath, draftMode })
     : await renderDevicePreviewPng({ timeline, shot, frameIndex, localFrameIndex, transparentBg, ...(bgRgb ? { bgRgb } : {}), modelAssetsById, hdrMap, overlaySession, runtime, outputPath: tempPath, draftMode });
@@ -1625,14 +1664,16 @@ export interface RenderContactSheetResult {
   warningDetails?: RenderWarning[];
 }
 
+type SheetScreen = DeviceScreens & { fit: LayerClip["fit"] };
+
 async function decodeSampledScreenFrames(
   timeline: NormalizedTimeline,
   sampledFrameIndices: number[],
   modelAssetsById: Map<string, LoadedModelAssets>,
   runtime: RuntimeConfig,
   warnings: string[],
-): Promise<Map<string, DeviceScreens>> {
-  const screenFrames = new Map<string, DeviceScreens>();
+): Promise<Map<string, SheetScreen>> {
+  const screenFrames = new Map<string, SheetScreen>();
   const sampledByShot = new Map<number, Array<{ globalFrame: number; localFrame: number }>>();
   for (const globalFrame of sampledFrameIndices) {
     const { shot, localFrameIndex } = locateShotForOutputFrame(timeline, globalFrame);
@@ -1650,7 +1691,7 @@ async function decodeSampledScreenFrames(
       const screen = openScreenFrames(clip, ordered.map((item) => item.localFrame));
       try {
         for (const item of ordered) {
-          screenFrames.set(`${item.globalFrame}:${dev.id}`, await screen.at(item.localFrame));
+          screenFrames.set(`${item.globalFrame}:${dev.id}`, { ...(await screen.at(item.localFrame)), fit: clip.fit });
         }
       } finally {
         await screen.close();
@@ -1695,7 +1736,7 @@ interface SheetCellContext {
   sampledFrameIndices: number[];
   modelAssetsById: Map<string, LoadedModelAssets>;
   hdrMap: Map<string, LoadedHdrAsset>;
-  screenFrames: Map<string, DeviceScreens>;
+  screenFrames: Map<string, SheetScreen>;
   overlaySession: OverlaySession;
   runtime: RuntimeConfig;
   canvas: Uint8Array;
@@ -1715,8 +1756,11 @@ function renderSingleSheetCellRgba(
   const { width: cellWidth, height: cellHeight } = params.cellTimeline.resolution;
   const localSec = localFrameIndex / params.cellTimeline.fps;
   if (shot.kind === "graphic" || shot.devices.length === 0) {
-    return renderBackgroundFrameRgba(shot.background, cellWidth, cellHeight, shot.backgroundOrbs, localSec, bgRgb);
+    const card = renderBackgroundFrameRgba(shot.background, cellWidth, cellHeight, shot.backgroundOrbs, localSec, bgRgb);
+    drawShotEffects({ data: card, width: cellWidth, height: cellHeight, channels: 4 }, shot, [], localSec);
+    return card;
   }
+  const planes: ScreenPlane[] = [];
   const layered = shotNeedsLayeredComposite(shot);
   let finalRgba = layered ? renderBackgroundFrameRgba(shot.background, cellWidth, cellHeight, shot.backgroundOrbs, localSec, bgRgb) : null;
   for (const dev of shot.devices) {
@@ -1729,13 +1773,17 @@ function renderSingleSheetCellRgba(
     const cellParams = JSON.stringify({ anisoMaxTaps: params.runtime.anisoMaxTaps, glassReflectionIntensity: dev.glassReflectionIntensity ?? shot.glassReflectionIntensity ?? params.runtime.glassReflectionIntensity, background: layered ? { type: "transparent" } : toRustBackground(shot.background), rgbaOutput: true });
     const scrEntry = params.screenFrames.get(`${globalFrame}:${dev.id}`);
     let devRgba = compositePass2(params.wasm, cachedFrame, scrEntry ?? {}, layered ? undefined : bgRgb, cellParams);
+    planes.push({ metaJson: cachedFrame.metaJson, picture: scrEntry?.main, fit: scrEntry?.fit });
+    if (shot.depthOfField) devRgba = applyDepthOfField(devRgba, cellWidth, cellHeight, cachedFrame.metaJson, shot.depthOfField, { x: 0, y: 0, w: cellWidth, h: cellHeight }).rgba;
     const blurPx = computeEffectiveDeviceBlurPx(dev, localFrameIndex, params.cellTimeline.fps, cellWidth, cellHeight);
     if (blurPx > 0.4) devRgba = applyOpticalBlurRgba(devRgba, cellWidth, cellHeight, blurPx);
     const op = computeEffectiveDeviceOpacity(dev, localFrameIndex, params.cellTimeline.fps);
     if (finalRgba) blendRgbaWithOpacityOverRgba(finalRgba, devRgba, op);
     else finalRgba = devRgba;
   }
-  return finalRgba ?? new Uint8Array(cellWidth * cellHeight * 4);
+  const cell = finalRgba ?? new Uint8Array(cellWidth * cellHeight * 4);
+  if (shotHasEffects(shot)) drawShotEffects({ data: cell, width: cellWidth, height: cellHeight, channels: 4 }, shot, planes, localSec);
+  return cell;
 }
 
 async function renderContactSheetCells(params: SheetCellContext): Promise<void> {
@@ -1749,7 +1797,10 @@ async function renderContactSheetCells(params: SheetCellContext): Promise<void> 
       if (shot.background.type === "image" && !bgCacheByShot.has(shot.shotIndex)) {
         bgCacheByShot.set(shot.shotIndex, await decodeBackgroundImageRgb24({ imagePath: shot.background.path, width: cellWidth, height: cellHeight, blur: shot.background.blur }));
       }
-      const cellRgba = renderSingleSheetCellRgba(params, shot, globalFrame, localFrameIndex, bgCacheByShot.get(shot.shotIndex), sessionsByHdr);
+      const picture = shot.background.type === "video"
+        ? await readBackgroundVideoFrame(shot.background, localFrameIndex, params.cellTimeline.fps, cellWidth, cellHeight)
+        : bgCacheByShot.get(shot.shotIndex);
+      const cellRgba = renderSingleSheetCellRgba(params, shot, globalFrame, localFrameIndex, picture, sessionsByHdr);
       const overlayRgba = params.overlaySession.renderFrameRgba(globalFrame / params.cellTimeline.fps);
       if (overlayRgba) blendRgbaOverRgba(cellRgba, overlayRgba);
       blitCellToSheet(params.canvas, params.sheetW, cellRgba, cellWidth, cellHeight, idx % params.cols, Math.floor(idx / params.cols), params.gapPx);
@@ -1975,19 +2026,47 @@ async function renderMissingStep1Inline(
  * Each frame of a phone's pose, and the first frame with the same pose. Pass 1 depends on nothing else, so a
  * phone that stands still is drawn once. The idea is from the held poses of AI Director (22dfc65).
  */
-function bodyFramesOf(shot: ResolvedShot, device: ResolvedDeviceLayer, fps: number, aspect: number, meta: DeviceMeta): { poses: Map<number, string>; bodyFrames: number[] } {
-  const screenDim = meta.screens[0] ? { widthMeters: meta.screens[0].widthMeters, heightMeters: meta.screens[0].heightMeters } : undefined;
+function bodyFramesOf(
+  shot: ResolvedShot,
+  device: ResolvedDeviceLayer,
+  fps: number,
+  frameSize: { width: number; height: number },
+  meta: DeviceMeta,
+): { poses: Map<number, string>; bodyFrames: number[]; exposures?: Array<number[] | undefined> } {
+  const screenDim = screenSizeOf(meta);
+  const aspect = frameSize.width / frameSize.height;
   const firstByPose = new Map<string, number>();
   const poses = new Map<number, string>();
-  const bodyFrames = Array.from({ length: shot.frameCount }, (_, frame) => {
-    const pose = JSON.stringify(computeDeviceFramePose(device, shot.frameCount, frame, fps, aspect, meta.dimensionsMeters.height, screenDim));
+  const poseAt = (frame: number) => computeDeviceFramePose(device, shot.frameCount, frame, fps, aspect, meta.dimensionsMeters.height, screenDim);
+  const store = (pose: string, id: number): number => {
     const first = firstByPose.get(pose);
     if (first !== undefined) return first;
-    firstByPose.set(pose, frame);
-    poses.set(frame, pose);
-    return frame;
+    firstByPose.set(pose, id);
+    poses.set(id, pose);
+    return id;
+  };
+  const bodyFrames = Array.from({ length: shot.frameCount }, (_, frame) => store(JSON.stringify(poseAt(frame)), frame));
+  const { motionBlur } = shot;
+  if (!motionBlur) return { poses, bodyFrames };
+  // Poses between frames are numbered after the frames of the shot.
+  const open = motionBlur.shutterDeg / 360;
+  const inside = (time: number) => Math.max(0, Math.min(shot.frameCount - 1, time));
+  const corners = (time: number) => phoneCorners(poseAt(inside(time)), meta.dimensionsMeters, frameSize);
+  const exposures = bodyFrames.map((own, frame) => {
+    const count = motionSamples(corners(frame - open / 2), corners(frame + open / 2), motionBlur);
+    if (count === 1) return undefined;
+    return Array.from({ length: count }, (_, sample) => {
+      if (sample === (count - 1) / 2) return own;
+      const time = inside(frame + ((sample + 0.5) / count - 0.5) * open);
+      return store(JSON.stringify(poseAt(time)), shot.frameCount * (sample + 1) + frame);
+    });
   });
-  return { poses, bodyFrames };
+  return { poses, bodyFrames, exposures };
+}
+
+/** One more than the highest number under which a pose of the shot can be stored. */
+function storedPoseLimit(shot: ResolvedShot): number {
+  return shot.frameCount * (1 + (shot.motionBlur?.maxSamples ?? 0));
 }
 
 async function collectDeviceMissingTasks(
@@ -1996,13 +2075,13 @@ async function collectDeviceMissingTasks(
   shot: ResolvedShot,
   device: ResolvedDeviceLayer,
   fps: number,
-  aspect: number,
+  frameSize: { width: number; height: number },
   meta: DeviceMeta,
 ): Promise<{ tasks: Array<{ frameIndex: number; poseJson: string }>; ramHits: number; diskHits: number }> {
   const tasks: Array<{ frameIndex: number; poseJson: string }> = [];
   let ramHits = 0;
   let diskHits = 0;
-  for (const [lf, poseJson] of bodyFramesOf(shot, device, fps, aspect, meta).poses) {
+  for (const [lf, poseJson] of bodyFramesOf(shot, device, fps, frameSize, meta).poses) {
     const existing = await cache.get(key, lf);
     if (!existing) {
       tasks.push({ frameIndex: lf, poseJson });
@@ -2023,7 +2102,6 @@ async function collectMissingStep1Groups(params: {
   cache: Pass1Cache;
   runtime: RuntimeConfig;
 }): Promise<{ groupsByDeviceId: Map<string, WorkerShotGroup[]>; missingCount: number; pass1CacheHitsRam: number; pass1CacheHitsDisk: number }> {
-  const aspect = params.timeline.resolution.width / params.timeline.resolution.height;
   const groupsByDeviceId = new Map<string, WorkerShotGroup[]>();
   const scheduledKeys = new Set<string>();
   let pass1CacheHitsRam = 0;
@@ -2039,7 +2117,7 @@ async function collectMissingStep1Groups(params: {
       if (scheduledKeys.has(key)) continue;
       scheduledKeys.add(key);
       const devMeta = params.modelAssetsById.get(dev.deviceId)!.meta;
-      const probe = await collectDeviceMissingTasks(params.cache, key, shot, dev, params.timeline.fps, aspect, devMeta);
+      const probe = await collectDeviceMissingTasks(params.cache, key, shot, dev, params.timeline.fps, params.timeline.resolution, devMeta);
       pass1CacheHitsRam += probe.ramHits;
       pass1CacheHitsDisk += probe.diskHits;
       if (probe.tasks.length > 0) {
@@ -2106,23 +2184,27 @@ interface EncodeShotStep2Params {
 
 function shotFrameSetup(params: EncodeShotStep2Params, bgRgb: Buffer | undefined): ShotFrameSetup {
   const { shot, runtime } = params;
-  const { width, height } = params.timeline.resolution;
-  const layered = shot.devices.length === 0 || shotNeedsLayeredComposite(shot);
+  const layered = shotNeedsLayeredComposite(shot);
   return {
     shot,
     fps: params.timeline.fps,
     ...params.timeline.resolution,
     layered,
-    devices: shot.devices.map((device, idx) => ({
+    devices: shot.devices.map((device, idx) => {
+      const { bodyFrames, exposures } = bodyFramesOf(shot, device, params.timeline.fps, params.timeline.resolution, params.modelAssetsById.get(device.deviceId)!.meta);
+      return {
       step1Key: params.deviceStep1Keys[idx]!,
-      bodyFrames: bodyFramesOf(shot, device, params.timeline.fps, width / height, params.modelAssetsById.get(device.deviceId)!.meta).bodyFrames,
+      bodyFrames,
+      ...(exposures ? { exposures } : {}),
+      fit: params.clips.get(device)?.fit,
       pass2ParamsJson: JSON.stringify({
         anisoMaxTaps: runtime.anisoMaxTaps,
         glassReflectionIntensity: device.glassReflectionIntensity ?? shot.glassReflectionIntensity ?? runtime.glassReflectionIntensity,
         background: layered ? { type: "transparent" } : toRustBackground(shot.background),
         rgbaOutput: layered,
       }),
-    })),
+      };
+    }),
     ...(bgRgb ? { bgRgb } : {}),
   };
 }
@@ -2139,24 +2221,26 @@ async function* composeShotFrames(params: EncodeShotStep2Params, setup: ShotFram
     return clip ? openScreenFrames(clip, Array.from({ length: shot.frameCount }, (_, i) => i)) : undefined;
   });
   const screensAt = (localFrame: number) => Promise.all(screens.map(async (frames) => (await frames?.at(localFrame)) ?? {}));
+  const { resolution, fps } = params.timeline;
+  const backdrop = shot.background.type === "video" ? await openBackgroundVideo(shot.background, fps, resolution.width, resolution.height) : undefined;
   try {
     if (!pool) {
       const compose = createShotFrameComposer(params.wasm, params.cache, setup);
-      for (let lf = 0; lf < shot.frameCount; lf++) yield await compose(lf, await screensAt(lf));
+      for (let lf = 0; lf < shot.frameCount; lf++) yield await compose(lf, await screensAt(lf), await backdrop?.next());
       return;
     }
-    for (const { step1Key } of setup.devices) await params.cache.restoreToDisk(step1Key, shot.frameCount);
+    for (const { step1Key } of setup.devices) await params.cache.restoreToDisk(step1Key, storedPoseLimit(shot));
     pool.startShot(setup);
     const ahead: Array<Promise<ComposedFrame>> = [];
     for (let lf = 0; lf < shot.frameCount; lf++) {
-      const frame = pool.draw(lf, await screensAt(lf));
+      const frame = pool.draw(lf, await screensAt(lf), await backdrop?.next());
       frame.catch(() => {}); // Reported when its turn comes; until then it must not count as unhandled.
       ahead.push(frame);
       if (ahead.length > 2 * pool.size) yield await ahead.shift()!;
     }
     for (const frame of ahead) yield await frame;
   } finally {
-    await Promise.all(screens.map((frames) => frames?.close()));
+    await Promise.all([...screens.map((frames) => frames?.close()), backdrop?.close()]);
   }
 }
 

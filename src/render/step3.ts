@@ -16,6 +16,12 @@ function mapTransitionToFfmpegXfade(type: ShotTransitionType): string {
       return "smoothright";
     case "zoom_in":
       return "zoomin";
+    case "whip":
+      return "hblur";
+    case "flash":
+      return "fadewhite";
+    case "circle_open":
+      return "circleopen";
     default:
       return "fade";
   }

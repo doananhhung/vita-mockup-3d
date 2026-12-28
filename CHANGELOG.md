@@ -1,5 +1,15 @@
 # Changelog
 
+## 3.1.0-cinematic.1
+
+Additions to scene 2.0. Existing scenes render as before. See [Cinematic shots](docs/cinematic.md).
+
+- `uiCards`: live pieces of a recording leave the display and float in the frame. `touches`: a fingertip taps on the glass or in a full-screen clip.
+- `background.type: "video"`: a moving picture behind the phones, or a full-screen clip in a graphic shot.
+- `motionBlur` and `depthOfField` for shots with phones.
+- `grid`: up to 12 phones in one space with one camera. `devices` now takes 12 as well.
+- Motion `dive_in` ends when the display covers the frame. Transitions `whip`, `flash` and `circle_open`.
+
 ## 3.0.0-rc.3
 
 - Add sequence/v1 and sequence CLI for device shots, full-frame SDR clips, projected UI and graphic cuts.

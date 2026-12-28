@@ -668,7 +668,7 @@ async function findContrastProblem(params: {
   const normY = (rect.y + rect.height * 0.5) / height;
   const overDevice = params.devices.some((box) => rectsIntersect(rect, box));
   const overOverlay = liesOverAnotherOverlay(placement, params.placements);
-  if (!overDevice && !overOverlay && shot.background.type !== "image") {
+  if (!overDevice && !overOverlay && shot.background.type !== "image" && shot.background.type !== "video") {
     const localTimeSec = Math.max(0, timeSec - shot.outputStartFrame / timeline.fps);
     const sampled = sampleBackgroundLuminanceAndRgb(shot.background, (rect.x + rect.width * 0.5) / width, normY, shot.backgroundOrbs, width / height, localTimeSec);
     if (!sampled) return null;

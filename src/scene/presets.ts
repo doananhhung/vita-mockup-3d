@@ -152,6 +152,7 @@ export type ShotMotionPresetId =
   | "gentle_float"
   | "turntable_360"
   | "closeup_hold"
+  | "dive_in"
   | "keyframes";
 
 export interface SphericalLightSpec {
@@ -425,8 +426,19 @@ export const SHOT_MOTION_PRESETS: readonly ShotMotionPresetId[] = [
   "gentle_float",
   "turntable_360",
   "closeup_hold",
+  "dive_in",
   "keyframes",
 ] as const;
+
+/** Turns a vector like the renderer turns a phone: roll, then pitch, then yaw. Degrees as [pitch, yaw, roll]. */
+export function rotateLikePhone([x, y, z]: [number, number, number], rotationDeg: [number, number, number]): [number, number, number] {
+  const [p, q, r] = rotationDeg.map((deg) => (deg * Math.PI) / 180) as [number, number, number];
+  const x1 = x * Math.cos(r) - y * Math.sin(r);
+  const y1 = x * Math.sin(r) + y * Math.cos(r);
+  const y2 = y1 * Math.cos(p) - z * Math.sin(p);
+  const z2 = y1 * Math.sin(p) + z * Math.cos(p);
+  return [x1 * Math.cos(q) + z2 * Math.sin(q), y2, -x1 * Math.sin(q) + z2 * Math.cos(q)];
+}
 
 function cloneLightSpec(light: SphericalLightSpec): SphericalLightSpec {
   return {

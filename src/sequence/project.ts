@@ -44,9 +44,9 @@ export function assets(s: Sequence) {
             },
           });
       }
-    if (shot.kind !== "footage" && shot.background?.type === "image") refs.push(shot.background);
+    if (shot.kind !== "footage" && (shot.background?.type === "image" || shot.background?.type === "video")) refs.push(shot.background);
   }
-  if (s.background.type === "image") refs.push(s.background);
+  if (s.background.type === "image" || s.background.type === "video") refs.push(s.background);
   return refs;
 }
 interface Stream {

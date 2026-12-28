@@ -13,7 +13,7 @@ export interface Pass2WorkerInit {
 /** A shot's setup comes once, before its first frame. */
 export type Pass2WorkerRequest =
   | { type: "shot"; setup: ShotFrameSetup }
-  | { type: "frame"; id: number; localFrame: number; screens: DeviceScreens[] };
+  | { type: "frame"; id: number; localFrame: number; screens: DeviceScreens[]; picture?: Uint8Array };
 
 export type Pass2WorkerReply =
   | { id: number; frameRgb: Uint8Array; readMs: number; card?: boolean | undefined }
@@ -27,7 +27,7 @@ let compose: ReturnType<typeof createShotFrameComposer> | undefined;
 
 async function draw(request: Extract<Pass2WorkerRequest, { type: "frame" }>): Promise<void> {
   try {
-    const { frameRgb, readMs, card } = await compose!(request.localFrame, request.screens);
+    const { frameRgb, readMs, card } = await compose!(request.localFrame, request.screens, request.picture);
     const reply: Pass2WorkerReply = { id: request.id, frameRgb, readMs, card };
     port.postMessage(reply, [frameRgb.buffer as ArrayBuffer]);
   } catch (err) {
