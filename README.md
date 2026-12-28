@@ -1,4 +1,4 @@
-# vita-mockup-3d (`v5.0.0`)
+# vita-mockup-3d (`v5.1.0`)
 
 Cinema-first hybrid commercial video engine combining multiple AI Video Diffusion clips (`generate_video`), 2-step `9:16` reference recomposition (`generate_image`), and a CPU-only 3-step 3D device mockup renderer (Rust WASM SIMD `v128` + TypeScript) for GPU-free sandboxes such as Vita Dream (Linux ARM64, 2 vCPU).
 
@@ -8,7 +8,7 @@ Cinema-first hybrid commercial video engine combining multiple AI Video Diffusio
 
 [Compact Agent Guide](./AGENT_GUIDE.md) | [Director Skill](./skills/vita-video-director/SKILL.md) | [Text Index](./llms.txt)
 
-## Cinema-First Hybrid Architecture (`v5.0.0`)
+## Cinema-First Hybrid Architecture (`v5.1.0`)
 
 | Track | Best For | Workflow |
 | :--- | :--- | :--- |
@@ -25,7 +25,7 @@ Cinema-first hybrid commercial video engine combining multiple AI Video Diffusio
 Restricted sandboxes (`EALLOWREMOTE` requires `curl` -> local `.tgz`; never run bare `npm install https://...`):
 
 ```bash
-curl -fsSL -o vita-mockup-3d.tgz https://github.com/doananhhung/vita-mockup-3d/releases/download/v5.0.0/vita-mockup-3d-5.0.0.tgz
+curl -fsSL -o vita-mockup-3d.tgz https://github.com/doananhhung/vita-mockup-3d/releases/download/v5.1.0/vita-mockup-3d-5.1.0.tgz
 npm install --no-audit --no-fund ./vita-mockup-3d.tgz
 rm -f ./vita-mockup-3d.tgz
 ```
@@ -67,9 +67,9 @@ npx vita-mockup-3d audit-render ./final.mp4 --scene ./scene.v1.aligned.json --ou
 
 1. **Step 1 (3D Body, Lighting & Projection, Cached):** `shots[]` up to `32` (`device`, `graphic`, `footage`), multi-device layers (`devices[]`), `transitionTimingMode: "overlap"` vs `"preserve_total"`, `viewport`, `focusRect`, `beatSync`, 6 lighting presets, 4x RGSS MSAA masks.
 2. **Step 2 (Linear Screen Composite, Pass-2 FX & Graded Footage, Cached):** `screenSegment`, `screenPatchRects`, `screenDimKeyframes`, `screenBlurKeyframes`, `screenRedactRects`, `footage` (`sourceKind`, `grade: { contrast, saturation, brightness, warmth }`), `backgroundOrbs[]`, optical bokeh.
-3. **Step 3 (Kinetic Typography, Per-Shot Scrims, Transitions & 48 kHz Audio):** Shot-relative `localStartSec`/`localEndSec`, per-shot `shot.edgeScrims`, `highlightSweep.direction` (`left_to_right` | `right_to_left`), `odometer.digitHeightFactor`/`staggerPerDigit`, micro-FX (`lens_magnifier`, `route_trace`, `pulse_beacon`, `ui_popout`, `tap_ripple`, `shockwave_ring`, `motion_asset`), up to `32` `sfx[]` cues, `ducking`, and `normalizeLoudness: true` forcing `-14 LUFS` at `48 kHz` stereo.
+3. **Step 3 (Kinetic Typography, Tactile Popouts, Per-Shot Scrims, Transitions & 48 kHz Audio):** Shot-relative `localStartSec`/`localEndSec`, per-shot `shot.edgeScrims`, `highlightSweep.direction` (`left_to_right` | `right_to_left`), `odometer.digitHeightFactor`/`staggerPerDigit`, bold framing (`hero_large`, `top_bleed_macro`, `bottom_bleed_hero`), micro-FX (`lens_magnifier`, `route_trace`, `pulse_beacon`, borderless `tactile_card` `ui_popout` with dual-layer elevation shadow, `tap_ripple` with `followPopoutId`, `shockwave_ring`, `motion_asset`), up to `32` `sfx[]` cues, `ducking`, and `normalizeLoudness: true` forcing `-14 LUFS` at `48 kHz` stereo.
 
-## Critique Codes (`v5.0.0`)
+## Critique Codes (`v5.1.0`)
 
 `OVERLAY_OUTSIDE_SHOT_WINDOW` (`error`), `FOOTAGE_TEXT_NO_CONTRAST_GUARD` (`warning`), `FOOTAGE_PILLARBOX_OR_BLUR_PAD` (`warning`), `FOOTAGE_LOW_RESOLUTION` (`warning`), `FOOTAGE_SUSPECTED_STATIC_PAN` (`warning`), `AUDIO_EXCEEDS_VIDEO_DURATION` (`warning`), `OPAQUE_LOGO_ON_COLORED_BG` (`warning`), plus the 5 anti-monotony checks.
 

@@ -12,7 +12,7 @@ import {
 import { EXTRA_MOTION_PRESETS } from "./camera-motions.js";
 import type { MotionAssetKind, PadlockShackleMotion } from "./micro-fx.js";
 import type { LensMagnifierShape, RouteTraceCurveMode, RouteTraceStyle } from "./micro-fx-extra.js";
-import type { UiPopoutMode } from "./popout.js";
+import type { UiPopoutMode, UiPopoutStyle } from "./popout.js";
 import { SFX_PRESET_IDS } from "./sfx-presets.js";
 import type { CalloutAccentStripeSide, CalloutLineStyle, SplitCurtainDirection } from "./text-fx.js";
 import { CUSTOM_TRANSITION_TYPES, EXTRA_TRANSITION_TYPES } from "./transitions.js";
@@ -418,6 +418,7 @@ export const sfxTrackSchema = z
 export type SfxTrackConfig = z.infer<typeof sfxTrackSchema>;
 
 export const uiPopoutModeSchema = z.enum(["perspective_match", "flatten_overflow"]);
+export const uiPopoutStyleSchema = z.enum(["tactile_card", "neon_frame"]);
 
 const uvRectSchema = z
   .tuple([
@@ -433,7 +434,8 @@ const uvRectSchema = z
 export const uiPopoutConfigSchema = z.object({
   sourceUvRect: uvRectSchema,
   mode: uiPopoutModeSchema.default("perspective_match"),
-  popScale: z.number().positive().max(4).default(1.16),
+  style: uiPopoutStyleSchema.default("tactile_card"),
+  popScale: z.number().positive().max(4).default(1.07),
   liftXPx: z.number().finite().default(0),
   liftYPx: z.number().finite().default(0),
   widthRatio: z.number().min(0.05).max(1.2).optional(),
@@ -444,13 +446,18 @@ export const uiPopoutConfigSchema = z.object({
   glowRgb: rgbTupleSchema.optional(),
   glowOpacity: z.number().min(0).max(1).default(0.35),
   glowBlurPx: z.number().min(0).max(240).default(28),
-  elevationShadow: z.boolean().default(false),
+  elevationShadow: z.boolean().default(true),
+  shadowStrength: z.number().min(0).max(2).default(1.0),
+  shadowOffsetXPx: z.number().finite().default(12),
+  shadowOffsetYPx: z.number().finite().default(28),
+  shadowBlurPx: z.number().min(0).max(240).default(52),
   opacity: z.number().min(0).max(1).optional(),
   anchorPx: z.tuple([z.number().finite(), z.number().finite()]).optional(),
 });
 export interface UiPopoutOverlayConfig {
   sourceUvRect: [number, number, number, number];
   mode: UiPopoutMode;
+  style: UiPopoutStyle;
   popScale: number;
   liftXPx: number;
   liftYPx: number;
@@ -463,6 +470,10 @@ export interface UiPopoutOverlayConfig {
   glowOpacity: number;
   glowBlurPx: number;
   elevationShadow: boolean;
+  shadowStrength: number;
+  shadowOffsetXPx: number;
+  shadowOffsetYPx: number;
+  shadowBlurPx: number;
   opacity?: number;
   anchorPx?: [number, number];
 }
@@ -473,6 +484,7 @@ export const tapRippleConfigSchema = z.object({
   ringCount: z.number().int().min(1).max(8).default(2),
   lineWidthPx: z.number().positive().max(32).optional(),
   opacity: z.number().min(0).max(1).default(0.9),
+  followPopoutId: z.string().min(1).optional(),
 });
 export interface TapRippleConfig {
   radiusPx: number;
@@ -480,6 +492,7 @@ export interface TapRippleConfig {
   ringCount: number;
   lineWidthPx?: number;
   opacity: number;
+  followPopoutId?: string;
 }
 
 export const shockwaveConfigSchema = z.object({
@@ -1051,6 +1064,9 @@ export const framingPresetSchema = z.enum([
   "right_third",
   "bottom_peek",
   "top_heavy",
+  "hero_large",
+  "top_bleed_macro",
+  "bottom_bleed_hero",
 ]);
 
 export const shotMotionPresetSchema = z.enum([
@@ -1887,6 +1903,7 @@ function cloneOverlayUiPopout(cfg: OverlayConfig["uiPopout"]): UiPopoutOverlayCo
   return {
     sourceUvRect: [cfg.sourceUvRect[0], cfg.sourceUvRect[1], cfg.sourceUvRect[2], cfg.sourceUvRect[3]],
     mode: cfg.mode,
+    style: cfg.style,
     popScale: cfg.popScale,
     liftXPx: cfg.liftXPx,
     liftYPx: cfg.liftYPx,
@@ -1899,6 +1916,10 @@ function cloneOverlayUiPopout(cfg: OverlayConfig["uiPopout"]): UiPopoutOverlayCo
     glowOpacity: cfg.glowOpacity,
     glowBlurPx: cfg.glowBlurPx,
     elevationShadow: cfg.elevationShadow,
+    shadowStrength: cfg.shadowStrength,
+    shadowOffsetXPx: cfg.shadowOffsetXPx,
+    shadowOffsetYPx: cfg.shadowOffsetYPx,
+    shadowBlurPx: cfg.shadowBlurPx,
     ...(cfg.opacity !== undefined ? { opacity: cfg.opacity } : {}),
     ...(cfg.anchorPx !== undefined ? { anchorPx: [cfg.anchorPx[0], cfg.anchorPx[1]] as [number, number] } : {}),
   };
@@ -1912,6 +1933,7 @@ function cloneOverlayTapRipple(cfg: OverlayConfig["tapRipple"]): TapRippleConfig
     ringCount: cfg.ringCount,
     ...(cfg.lineWidthPx !== undefined ? { lineWidthPx: cfg.lineWidthPx } : {}),
     opacity: cfg.opacity,
+    ...(cfg.followPopoutId !== undefined ? { followPopoutId: cfg.followPopoutId } : {}),
   };
 }
 

@@ -368,23 +368,36 @@ async function testV231RegressionFixes() {
       schemaVersion: "2.0",
       resolution: { width: 1080, height: 1920 },
       background: { type: "solid", rgb: [244, 247, 252] },
-      shots: [{ id: "bal", kind: "device", durationSec: 2.0, framing: "bottom_peek" }],
+      shots: [{ id: "bal", kind: "device", durationSec: 2.0, framing: "hero_large" }],
       overlays: [{ id: "h", kind: "headline", slot: "top_safe", shotId: "bal", text: "Cân bằng", colorRgb: [15, 23, 42] }],
     },
     safeZone: "none",
   });
   assert.equal(balancedCrit.issues.some((i) => i.code === "LOW_BOTTOM_MARGIN"), false);
 
+  const macroBleedCrit = await critiqueScene({
+    scene: {
+      schemaVersion: "2.0",
+      resolution: { width: 1080, height: 1920 },
+      background: { type: "solid", rgb: [244, 247, 252] },
+      shots: [{ id: "bleed", kind: "device", durationSec: 2.0, framing: "top_bleed_macro" }],
+      overlays: [{ id: "hb", kind: "headline", slot: "bottom_safe", shotId: "bleed", text: "2.000đ/chuyến", colorRgb: [15, 23, 42] }],
+    },
+    safeZone: "none",
+  });
+  assert.equal(macroBleedCrit.issues.some((i) => i.code === "LOW_BOTTOM_MARGIN"), false);
+  assert.equal(macroBleedCrit.issues.some((i) => i.code === "TEXT_OVERLAPS_SCREEN"), false);
+
   const lowMarginCrit = await critiqueScene({
     scene: {
       schemaVersion: "2.0",
       resolution: { width: 1080, height: 1920 },
       background: { type: "solid", rgb: [244, 247, 252] },
-      shots: [{ id: "low", kind: "device", durationSec: 2.0, viewport: { centerX: 0.5, centerY: 0.65, heightRatio: 0.72 } }],
+      shots: [{ id: "low", kind: "device", durationSec: 2.0, viewport: { centerX: 0.5, centerY: 0.695, heightRatio: 0.56 } }],
     },
     safeZone: "none",
   });
-  assert.ok(lowMarginCrit.issues.some((i) => i.code === "LOW_BOTTOM_MARGIN"), "Expected LOW_BOTTOM_MARGIN warning when phone hits bottom edge");
+  assert.ok(lowMarginCrit.issues.some((i) => i.code === "LOW_BOTTOM_MARGIN"), "Expected LOW_BOTTOM_MARGIN warning when small phone is sunk near bottom edge");
 
   // v2.4.1 checks: MACRO_BACKDROP_OVER_SCREEN, stacked uppercase VN lineHeight & single-device inheritance
   const macroBackdropCrit = await critiqueScene({

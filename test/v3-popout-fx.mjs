@@ -243,6 +243,7 @@ function testUiPopoutModes() {
     mode: "perspective_match",
     popScale: 1.0,
     radiusPx: 22,
+    elevationShadow: false,
     createOffscreenCanvas: (w, h) => createCanvas(w, h),
   });
   assert.ok(boundsBase);
@@ -268,6 +269,7 @@ function testUiPopoutModes() {
     mode: "perspective_match",
     popScale,
     radiusPx: 22,
+    elevationShadow: false,
     createOffscreenCanvas: (w, h) => createCanvas(w, h),
   });
   assert.ok(boundsPop);
@@ -336,6 +338,7 @@ function testUiPopoutModes() {
     mode: "perspective_match",
     popScale,
     radiusPx: 22,
+    elevationShadow: false,
   });
   const rgbaFallback = ctxFallback.getImageData(0, 0, frameW, frameH).data;
   const fbTl = getPixelRgba(rgbaFallback, frameW, tlPx[0], tlPx[1]);
@@ -378,6 +381,7 @@ function testUiPopoutModes() {
     mode: "flatten_overflow",
     widthRatio: 0.82,
     radiusPx: 26,
+    elevationShadow: false,
     createOffscreenCanvas: (w, h) => createCanvas(w, h),
   });
   assert.ok(flatBounds);

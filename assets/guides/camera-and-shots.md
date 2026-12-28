@@ -1,17 +1,20 @@
 # Cảnh Quay, Góc Máy & Bố Cục Điện Ảnh (`camera-and-shots`)
 
-## 1. Bố Cục Cân Bằng Cho Khung Dọc 9:16 (Tránh Trống Trên, Tụt Đáy)
+## 1. Bố Cục Mạnh Mẽ & Cận Cảnh Tràn Viền Cho Khung Dọc 9:16 (`v5.1.0`)
 
-Một lỗi phổ biến khi dựng video dọc có chữ phía trên là để đỉnh trống quá rộng (`13-15%`) trong khi điện thoại bị đẩy sát mép dưới (`96-99%`). Luôn tuân thủ quy tắc cân bằng sau:
+Đừng nhốt mọi cảnh điện thoại dọc trong một ô nhỏ (`heightRatio: 0.56`) rồi chỉ đặt chữ ở hàng trên (`top_safe`). Hãy **đọc màn hình thật của app rồi đảo nhịp bố cục** theo đúng nội dung:
 
-- **Mặc định dùng `safeZone: "none"`:** Khung dọc `9:16` tự chừa lề trên `6%` (`top_safe` nằm gọn trong `6.5-21%`). Chỉ bật `safeZone: "tiktok"` (hoặc `reels`, `shorts`) khi người dùng yêu cầu rõ cần né cụm nút giao diện mạng xã hội.
-- **Tỷ lệ chuẩn cho cảnh toàn thân có chữ ở trên:** Đặt `viewport: { centerX: 0.5, centerY: 0.585, heightRatio: 0.61 }` (hoặc `framing: "bottom_peek"`). Thân máy chiếm `28-89%` chiều cao khung, chừa khoảng thở `6-7%` giữa chữ và đỉnh máy, đồng thời giữ lề đáy cân xứng `10-11%`.
-- **Cảnh thuần sản phẩm không có chữ trên:** Đặt `centerY: 0.50`, `heightRatio: 0.76-0.82` (hoặc dùng preset `hero_three_quarter`).
+- **Mặc định dùng `safeZone: "none"`:** Khung dọc `9:16` tự chừa lề trên `6%` và đáy `8%`. Chỉ bật `safeZone: "tiktok"` (hoặc `reels`, `shorts`) khi người dùng yêu cầu rõ cần né cụm nút giao diện mạng xã hội.
+- **Cảnh toàn thân mạnh mẽ (`hero_large` + `top_safe`):** Đặt `framing: "hero_large"` (`viewport: { centerX: 0.5, centerY: 0.615, heightRatio: 0.74 }`). Điện thoại to, sắc nét để đọc trực tiếp từng dòng UI; cực hợp để ghép `ui_popout` (`style: "tactile_card"`, bóng kép không viền neon) + `tap_ripple` (`followPopoutId`).
+- **Cảnh cận tràn mép trên (`top_bleed_macro` + `bottom_safe`):** Cố ý đẩy nửa trên điện thoại tràn ra ngoài mép trên (`framing: "top_bleed_macro"`, `viewport: { centerX: 0.5, centerY: 0.14, heightRatio: 0.94 }`) để phóng đại hộp thoại/giá/quyền lợi, mở trống `~39%` đáy cho `badge` + con số lớn + dòng nhấn `*accent*` trong `slot: "bottom_safe"`.
+- **Cảnh anh hùng tràn đáy (`bottom_bleed_hero`):** Đặt `framing: "bottom_bleed_hero"` (`centerY: 0.72, heightRatio: 0.88`) để tạo chiều sâu mở/đóng mạnh mẽ.
+- **Cảnh thuần sản phẩm không có chữ trên:** Đặt `centerY: 0.50`, `heightRatio: 0.76-0.82` (hoặc `hero_three_quarter`, `diagonal_macro_glide`).
 
 | Tỷ lệ video | Bố cục khuyên dùng | `slot` chữ đi cặp | Ghi chú |
 | :--- | :--- | :--- | :--- |
-| 9:16 (có chữ trên) | `viewport: { centerX: 0.5, centerY: 0.585, heightRatio: 0.61 }` | `top_safe` | `safeZone: "none"` mặc định; đáy máy luôn giữ trên `91.5%`. |
-| 9:16 (thuần 3D điện ảnh) | `hero_three_quarter`, `low_angle_pitch_reveal`, `diagonal_macro_glide` | Không chữ hoặc caption ngắn có `edgeScrim` | Không dán hộp chữ trắng (`backdrop`) che giữa màn hình app (`critique` chặn lỗi `MACRO_BACKDROP_OVER_SCREEN` khi màn hình đang nét). |
+| 9:16 (toàn thân tương tác) | `framing: "hero_large"` (`centerY: 0.615, heightRatio: 0.74`) | `top_safe` | Đủ lớn để đọc UI; ghép `tactile_card` `ui_popout` + `followPopoutId` `tap_ripple`. |
+| 9:16 (cận modal / giá / ưu đãi) | `framing: "top_bleed_macro"` (`centerY: 0.14, heightRatio: 0.94`) | `bottom_safe` | Cố ý tràn mép trên, mở đáy ~`39%` cho badge + metric nổi bật. |
+| 9:16 (thuần 3D điện ảnh) | `hero_three_quarter`, `low_angle_pitch_reveal`, `diagonal_macro_glide`, `bottom_bleed_hero` | Không chữ hoặc caption ngắn có `edgeScrim` | Không dán hộp chữ trắng (`backdrop`) che giữa màn hình app (`critique` chặn lỗi `MACRO_BACKDROP_OVER_SCREEN` khi màn hình đang nét). |
 | 9:16 (TikTok / Reels bắt buộc né nút) | `bottom_peek` / `top_heavy` | `top_safe` / `bottom_safe` | Bật `safeZone: "tiktok"` chỉ khi cần né vùng caption `24%` dưới đáy. |
 | 16:9 / 1:1 / 4:5 | `left_third` / `right_third` | `right_col` / `left_col` | Giữ `cameraDistance >= 0.42` để máy không tràn sang cột chữ. |
 

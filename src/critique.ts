@@ -352,7 +352,19 @@ function checkDeviceBackgroundSeparation(
   if (shot.kind === "graphic" || shot.kind === "footage" || shot.devices.length === 0) return;
   for (const dev of shot.devices) {
     const bodyLum = bodyLumByDeviceId.get(dev.deviceId) ?? 0.03;
-    const phoneNormY = dev.viewport ? dev.viewport.centerY : dev.framing === "bottom_peek" ? 0.65 : dev.framing === "top_heavy" ? 0.38 : 0.5;
+    const phoneNormY = dev.viewport
+      ? dev.viewport.centerY
+      : dev.framing === "bottom_peek"
+        ? 0.60
+        : dev.framing === "hero_large"
+          ? 0.615
+          : dev.framing === "bottom_bleed_hero"
+            ? 0.72
+            : dev.framing === "top_bleed_macro"
+              ? 0.20
+              : dev.framing === "top_heavy"
+                ? 0.34
+                : 0.5;
     const phoneNormX = dev.viewport ? dev.viewport.centerX : 0.5;
     const centerSample = sampleBackgroundLuminanceAndRgb(shot.background, phoneNormX, phoneNormY, shot.backgroundOrbs, aspectRatio);
     if (!centerSample) continue;
@@ -415,15 +427,31 @@ function checkShotProjectionRules(
     device.motionPreset === "dolly_hotspot_zoom" ||
     device.motionPreset === "flat_lay_glide" ||
     device.motionPreset === "keyframes";
+  const isBoldOrBleedFraming =
+    device.framing === "hero_large" ||
+    device.framing === "top_bleed_macro" ||
+    device.framing === "bottom_bleed_hero";
   const bottomRatio = (checkpoint.screenBbox.y + checkpoint.screenBbox.height) / Math.max(1, frameHeight);
   const topRatio = checkpoint.screenBbox.y / Math.max(1, frameHeight);
   const widthRatio = checkpoint.screenBbox.width / Math.max(1, frameWidth);
-  if (isVertical && !isMacroPreset && checkpoint.screenVisible && topRatio >= 0.18 && widthRatio < 0.85 && bottomRatio > 0.915) {
+  const isIntentionalBleed = topRatio < 0.02 || bottomRatio > 1.015;
+  if (
+    isVertical &&
+    !isMacroPreset &&
+    !isBoldOrBleedFraming &&
+    !isIntentionalBleed &&
+    checkpoint.screenVisible &&
+    topRatio >= 0.34 &&
+    widthRatio < 0.85 &&
+    bottomRatio > 0.955 &&
+    bottomRatio <= 1.015
+  ) {
     pushUniqueIssue(issues, seen, {
       code: "LOW_BOTTOM_MARGIN", severity: "warning", shotId: shot.id, timeSec: Number(checkpoint.timeSec.toFixed(2)),
-      measuredValue: `screenBottom=${(bottomRatio * 100).toFixed(1)}%`, threshold: "<= 91.5% on vertical full-device shots",
-      message: `Device "${device.id}" on shot "${shot.id}" sits too close to the bottom edge, leaving excess empty space at top.`,
-      suggestedFix: `Adjust viewport on "${shot.id}" to centerY: 0.57-0.59 and heightRatio: 0.58-0.62 so top and bottom margins stay visually balanced.`,
+      measuredValue: `screenTop=${(topRatio * 100).toFixed(1)}%, screenBottom=${(bottomRatio * 100).toFixed(1)}%`,
+      threshold: "hero heightRatio 0.72-0.78 (or intentional bleed framing)",
+      message: `Device "${device.id}" on shot "${shot.id}" is small and sunk near the bottom edge, leaving excess empty space at top.`,
+      suggestedFix: `Enlarge viewport.heightRatio to 0.72-0.78 (centerY: 0.60) for bold hero framing, switch to framing "hero_large" / "bottom_bleed_hero" / "top_bleed_macro", or raise centerY.`,
     });
   }
 }
@@ -519,7 +547,7 @@ function checkPlacementOverlapAndSafeZone(
         measuredValue: `overlay(${rect.x},${rect.y},${rect.width}x${rect.height}) vs screen(${checkpoint.screenBbox.x},${checkpoint.screenBbox.y},${checkpoint.screenBbox.width}x${checkpoint.screenBbox.height})`,
         threshold: "0 px overlap",
         message: `Overlay "${overlay.id}" overlaps the phone display on shot "${shot.id}".`,
-        suggestedFix: `Pair shot "${shot.id}" framing ("bottom_peek"/"top_heavy") with the opposite slot ("top_safe"/"bottom_safe") or adjust offsetYPx.`,
+        suggestedFix: `Pair shot "${shot.id}" framing ("hero_large"/"bottom_bleed_hero" -> "top_safe", or "top_bleed_macro"/"top_heavy" -> "bottom_safe") or adjust offsetYPx.`,
       });
     }
   }
@@ -689,7 +717,7 @@ function checkSceneChoreographyAndPacing(
         measuredValue: `${monoStreak.length} consecutive shots (${monoStreak.map((m) => m.id).join(" -> ")}) in slot "${monoStreak[0]!.slot}"`,
         threshold: "< 3 consecutive identical upright layouts",
         message: `${monoStreak.length} consecutive device shots reuse the same single-device viewport and "${monoStreak[0]!.slot}" text layout, creating a slide-deck feel.`,
-        suggestedFix: `Break the streak by inserting a graphic card, low_angle_pitch_reveal, diagonal_macro_glide (text-free), DOF blurKeyframes + callout/donut_chart, or a multi-device trio.`,
+        suggestedFix: `Alternate "hero_large" (top_safe) with "top_bleed_macro" (bottom_safe), insert a text-free diagonal_macro_glide or low_angle_pitch_reveal, DOF blurKeyframes + callout/donut_chart, or a multi-device shot.`,
       });
     }
     monoStreak = [];

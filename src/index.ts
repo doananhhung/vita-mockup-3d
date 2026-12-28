@@ -83,6 +83,7 @@ export {
   typographyPresetIdSchema,
   uiPopoutConfigSchema,
   uiPopoutModeSchema,
+  uiPopoutStyleSchema,
   validateScene,
   validateSceneAny,
   type AmbientOrbConfig,
@@ -184,6 +185,7 @@ export {
   invertMat3RowMajor,
   measurePopoutBounds,
   projectPxToUv,
+  projectUvThroughPopout,
   projectUvToPx,
   renderUiPopout,
   type OffscreenCanvasContext2DLike,
@@ -202,6 +204,7 @@ export {
   type UiPopoutMeasureParams,
   type UiPopoutMode,
   type UiPopoutRenderParams,
+  type UiPopoutStyle,
   type UvRect,
 } from "./popout.js";
 export {

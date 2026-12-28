@@ -13,9 +13,11 @@ import {
 import {
   invertMat3RowMajor,
   measurePopoutBounds,
+  projectUvThroughPopout,
   projectUvToPx,
   renderUiPopout,
   type OverlayScreenContext,
+  type UiPopoutMeasureParams,
 } from "./popout.js";
 import { computeReferenceScale } from "./presets.js";
 import type {
@@ -1249,6 +1251,40 @@ function projectScreenUvOrFallback(
   };
 }
 
+function buildUiPopoutMeasureParams(
+  overlay: ResolvedOverlay,
+  anim: OverlayAnimState,
+  sc: OverlayScreenContext,
+  width: number,
+  height: number,
+  scale: number,
+): UiPopoutMeasureParams | null {
+  const cfg = overlay.uiPopout;
+  if (!cfg) return null;
+  const dx = overlay.offsetXPx * scale + anim.translateXPx;
+  const dy = overlay.offsetYPx * scale + anim.translateYPx;
+  const anchorPx: [number, number] | undefined = cfg.anchorPx
+    ? [cfg.anchorPx[0], cfg.anchorPx[1]]
+    : overlay.anchor
+      ? [overlay.anchor.xRatio * width, overlay.anchor.yRatio * height]
+      : undefined;
+  return {
+    screenContext: sc,
+    frameWidth: width,
+    frameHeight: height,
+    sourceUvRect: cfg.sourceUvRect,
+    mode: cfg.mode,
+    style: cfg.style,
+    popScale: cfg.popScale,
+    liftXPx: cfg.liftXPx * scale + dx,
+    liftYPx: cfg.liftYPx * scale + dy,
+    ...(cfg.widthRatio !== undefined ? { widthRatio: cfg.widthRatio } : {}),
+    radiusPx: cfg.radiusPx * scale,
+    progress: anim.enterProgress,
+    ...(anchorPx ? { anchorPx } : {}),
+  };
+}
+
 function measureSpatialFxBlock(
   ctx: CanvasContext2DLike,
   overlay: ResolvedOverlay,
@@ -1258,6 +1294,7 @@ function measureSpatialFxBlock(
   assets: LoadedOverlayAssets,
   layoutSafeZone: SafeZonePresetId,
   screenContexts?: readonly OverlayScreenContext[],
+  activePopoutParamsById?: ReadonlyMap<string, UiPopoutMeasureParams>,
 ): MeasuredOverlayBlock {
   const scale = computeReferenceScale(width, height);
   const sc = resolveScreenContextForOverlay(overlay, screenContexts);
@@ -1413,7 +1450,21 @@ function measureSpatialFxBlock(
       ...(sc ? { screenContext: sc } : {}),
     };
   }
-  const pt = resolveSpatialPoint(overlay, anim, width, height, layoutSafeZone, screenContexts);
+  let pt = resolveSpatialPoint(overlay, anim, width, height, layoutSafeZone, screenContexts);
+  if (
+    overlay.kind === "tap_ripple" &&
+    overlay.tapRipple?.followPopoutId &&
+    overlay.screenUv &&
+    activePopoutParamsById
+  ) {
+    const targetPopout = activePopoutParamsById.get(overlay.tapRipple.followPopoutId);
+    if (targetPopout) {
+      const lifted = projectUvThroughPopout(targetPopout, overlay.screenUv);
+      if (lifted) {
+        pt = { x: lifted[0] + dx, y: lifted[1] + dy };
+      }
+    }
+  }
   let w = 64;
   let h = 64;
   if (overlay.kind === "tap_ripple") {
@@ -2164,6 +2215,7 @@ function drawSpatialFxContent(
       frameHeight: height,
       sourceUvRect: cfg.sourceUvRect,
       mode: cfg.mode,
+      style: cfg.style,
       popScale: cfg.popScale,
       liftXPx: cfg.liftXPx * scale + overlay.offsetXPx * scale + anim.translateXPx,
       liftYPx: cfg.liftYPx * scale + overlay.offsetYPx * scale + anim.translateYPx,
@@ -2176,6 +2228,10 @@ function drawSpatialFxContent(
       glowOpacity: cfg.glowOpacity,
       glowBlurPx: cfg.glowBlurPx * scale,
       elevationShadow: cfg.elevationShadow || overlay.elevationShadow,
+      shadowStrength: cfg.shadowStrength,
+      shadowOffsetXPx: cfg.shadowOffsetXPx * scale,
+      shadowOffsetYPx: cfg.shadowOffsetYPx * scale,
+      shadowBlurPx: cfg.shadowBlurPx * scale,
       opacity: cfg.opacity ?? 1,
       progress: anim.enterProgress,
       ...(anchorPx ? { anchorPx } : {}),
@@ -2518,8 +2574,27 @@ function layoutSpatialFxOverlays(
   layoutSafeZone: SafeZonePresetId,
   screenContexts?: readonly OverlayScreenContext[],
 ): Array<{ block: MeasuredOverlayBlock; rect: PixelRect }> {
+  const scale = computeReferenceScale(width, height);
+  const activePopoutParamsById = new Map<string, UiPopoutMeasureParams>();
+  for (const entry of items) {
+    if (entry.overlay.kind !== "ui_popout" || !entry.overlay.uiPopout) continue;
+    const sc = resolveScreenContextForOverlay(entry.overlay, screenContexts);
+    if (!sc || !sc.visible) continue;
+    const p = buildUiPopoutMeasureParams(entry.overlay, entry.anim, sc, width, height, scale);
+    if (p) activePopoutParamsById.set(entry.overlay.id, p);
+  }
   return items.map((entry) => {
-    const block = measureSpatialFxBlock(ctx, entry.overlay, entry.anim, width, height, assets, layoutSafeZone, screenContexts);
+    const block = measureSpatialFxBlock(
+      ctx,
+      entry.overlay,
+      entry.anim,
+      width,
+      height,
+      assets,
+      layoutSafeZone,
+      screenContexts,
+      activePopoutParamsById,
+    );
     const rect = block.spatialRect ?? makeRect(0, 0, block.boxW, block.boxH);
     return { block, rect };
   });
@@ -2791,9 +2866,23 @@ function paintOverlayFrame(params: {
   }
   placedBlocks.push(...layoutAnchoredOverlays(params.ctx, params.anchored, params.width, params.height, params.assets));
   placedBlocks.push(...layoutSpatialFxOverlays(params.ctx, params.spatialFx, params.width, params.height, params.assets, params.layoutSafeZone, params.screenContexts));
+  const baseZById = new Map<string, number>();
+  for (const entry of placedBlocks) {
+    baseZById.set(entry.block.overlay.id, entry.block.overlay.zIndex);
+  }
+  const effectiveZ = (ov: ResolvedOverlay): number => {
+    const followId = ov.kind === "tap_ripple" ? ov.tapRipple?.followPopoutId : undefined;
+    if (followId !== undefined) {
+      const targetZ = baseZById.get(followId);
+      if (targetZ !== undefined && ov.zIndex <= targetZ) {
+        return targetZ + 0.5;
+      }
+    }
+    return ov.zIndex;
+  };
   const sortedBlocks = placedBlocks
-    .map((entry, idx) => ({ entry, idx }))
-    .sort((a, b) => (a.entry.block.overlay.zIndex !== b.entry.block.overlay.zIndex ? a.entry.block.overlay.zIndex - b.entry.block.overlay.zIndex : a.idx - b.idx))
+    .map((entry, idx) => ({ entry, idx, z: effectiveZ(entry.block.overlay) }))
+    .sort((a, b) => (a.z !== b.z ? a.z - b.z : a.idx - b.idx))
     .map((x) => x.entry);
   const scrimCheckRects = sortedBlocks
     .filter((entry) => !isSpatialFxOverlayKind(entry.block.overlay.kind))

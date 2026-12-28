@@ -1,4 +1,4 @@
-# Kể Chuyện, Phân Tích Ứng Dụng & Chống Trùng Lặp Hiệu Ứng (`storytelling-and-copy`, `v4.0.0`)
+# Kể Chuyện, Phân Tích Ứng Dụng & Chống Trùng Lặp Hiệu Ứng (`storytelling-and-copy`, `v5.1.0`)
 
 Tài liệu này giúp lên kịch bản quảng cáo giàu nhịp điệu từ dữ liệu UI thật thay vì ghép khuôn tĩnh hay điểm danh từng tab.
 
@@ -20,7 +20,7 @@ npx vita-mockup-3d analyze-app ./recording.mp4 --deep --heatmap ./ui-heatmap.png
 
 ## 2. Cấu Trúc 5 Nhịp Thuần Nguyên Thủy & Kịch Bản Lai
 
-Khi người dùng đưa `[clip UI + ảnh sản phẩm thật + logo]`, áp dụng giao thức Cinema-First của `v5.0.0` (không đặt trần credit): 2 đến 4+ clip `generate_video` thật (dựng lại ảnh ngang/thấp sang `9:16` bằng `generate_image` trước), 1 voiceover liền mạch (`analyze-voice` / `align-voice --text --audio`), 1 BGM và phần lõi 3D bám sát hotspot UI.
+Khi người dùng đưa `[clip UI + ảnh sản phẩm thật + logo]`, áp dụng giao thức Cinema-First của `v5.1.0` (không đặt trần credit): 2 đến 4+ clip `generate_video` thật (dựng lại ảnh ngang/thấp sang `9:16` bằng `generate_image` trước), 1 voiceover liền mạch (`analyze-voice` / `align-voice --text --audio`), 1 BGM và phần lõi 3D bám sát hotspot UI (đảo nhịp `hero_large` + `tactile_card` `ui_popout` + `followPopoutId` `tap_ripple` và `top_bleed_macro` + `bottom_safe`).
 
 Sáng tạo tự do qua 6 hướng kể chuyện (*Sensory Arrival*, *Friction-to-Relief*, *POV Passenger Ride*, *Metric Proof Escalation*, *Visual Metaphor Match-Cut*, *Editorial Brand Film*) và cờ `--narrative-arc` (`hook_demo_proof`, `pov_journey`, `problem_relief`, `editorial_montage`, `feature_escalation`, `auto`) thay vì lặp 1 công thức.
 

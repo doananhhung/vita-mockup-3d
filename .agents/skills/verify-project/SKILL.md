@@ -1,9 +1,9 @@
 ---
 name: verify-project
-description: Verified 4-layer QA runbook for vita-mockup-3d v4.0.0 covering Static TypeScript checks, Rust and Node unit/integration suites (including pure-primitive v4 audits), isolated npm pack tarball smoke QA, and parallel worktree isolation using read-only node_modules/pkg junctions and per-task VITA_CACHE_DIR.
+description: Verified 4-layer QA runbook for vita-mockup-3d v5.1.0 covering Static TypeScript checks, Rust and Node unit/integration suites (including v5.1.0 tactile macro framing tests), isolated npm pack tarball smoke QA, and parallel worktree isolation using read-only node_modules/pkg junctions and per-task VITA_CACHE_DIR.
 ---
 
-# Verify Project Runbook (`vita-mockup-3d` v4.0.0)
+# Verify Project Runbook (`vita-mockup-3d` v5.1.0)
 
 Run these 4 verification layers in order on Windows PowerShell 5.1 (use `;` and check `$LASTEXITCODE`; do not use `&&` or `||`). Always isolate temp outputs and render caches inside a task-scoped directory (`$TEMP_DIR`) and delete `$TEMP_DIR` completely before committing.
 
@@ -48,6 +48,7 @@ node test/v4-core-contract.mjs
 node test/v4-cli-pure-primitives.mjs
 node test/v4-docs-audit.mjs
 node test/v5-cinema-hybrid.mjs
+node test/v51-tactile-macro.mjs
 ```
 
 Every test script must exit `0` with zero skipped or weakened assertions.
@@ -60,7 +61,7 @@ Verify the published tarball ships all required runtime artifacts and leaks zero
    Note for junctioned worktrees: `npm pack` (`npm-packlist`) skips directory junctions/symlinks, so if `pkg/` is a Windows junction in an isolated worktree, stage a clean read-only copy of the package files with `pkg/` copied as a real directory inside `$TEMP_DIR\pack-stage` and run `npm pack` there (never replace the worktree's `pkg/` junction).
    ```powershell
    npm pack --pack-destination "$TEMP_DIR"
-   $tgz = Join-Path $TEMP_DIR "vita-mockup-3d-5.0.0.tgz"
+   $tgz = Join-Path $TEMP_DIR "vita-mockup-3d-5.1.0.tgz"
    $entries = tar -tzf $tgz
    $entries
    $legacyAssets = '^package/assets/' + 'director/'

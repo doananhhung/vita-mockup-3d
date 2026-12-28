@@ -17,6 +17,7 @@ export type Point2D = readonly [number, number];
 export type Quad2D = readonly [Point2D, Point2D, Point2D, Point2D];
 
 export type UiPopoutMode = "perspective_match" | "flatten_overflow";
+export type UiPopoutStyle = "tactile_card" | "neon_frame";
 
 /**
  * Shared screen projection context produced per frame by Pass 1 / renderer
@@ -104,6 +105,7 @@ export interface PopoutCanvasContext2DLike {
 export interface UiPopoutConfig {
   sourceUvRect: UvRect;
   mode?: UiPopoutMode;
+  style?: UiPopoutStyle;
   popScale?: number;
   liftXPx?: number;
   liftYPx?: number;
@@ -116,6 +118,10 @@ export interface UiPopoutConfig {
   glowOpacity?: number;
   glowBlurPx?: number;
   elevationShadow?: boolean;
+  shadowStrength?: number;
+  shadowOffsetXPx?: number;
+  shadowOffsetYPx?: number;
+  shadowBlurPx?: number;
   opacity?: number;
   anchorPx?: Point2D;
 }
@@ -131,12 +137,16 @@ export interface UiPopoutRenderParams extends UiPopoutMeasureParams {
   createOffscreenCanvas?: (width: number, height: number) => OffscreenCanvasLike;
 }
 
-const DEFAULT_POP_SCALE = 1.16;
+const DEFAULT_POP_SCALE = 1.07;
 const DEFAULT_RADIUS_PX = 16;
 const DEFAULT_BORDER_WIDTH_PX = 2;
 const DEFAULT_BORDER_OPACITY = 0.9;
 const DEFAULT_GLOW_OPACITY = 0.35;
 const DEFAULT_GLOW_BLUR_PX = 28;
+const DEFAULT_SHADOW_STRENGTH = 1.0;
+const DEFAULT_SHADOW_OFFSET_X_PX = 12;
+const DEFAULT_SHADOW_OFFSET_Y_PX = 28;
+const DEFAULT_SHADOW_BLUR_PX = 52;
 const SINGULAR_EPSILON = 1e-12;
 const LOCAL_UNIT_QUAD: Quad2D = [
   [0, 0],
@@ -493,6 +503,18 @@ function validatePopoutInputs(params: UiPopoutMeasureParams): {
   if (params.glowBlurPx !== undefined && (!Number.isFinite(params.glowBlurPx) || params.glowBlurPx < 0)) {
     throw new Error(`Invalid glowBlurPx (${String(params.glowBlurPx)}): must be >= 0`);
   }
+  if (params.shadowStrength !== undefined && (!Number.isFinite(params.shadowStrength) || params.shadowStrength < 0)) {
+    throw new Error(`Invalid shadowStrength (${String(params.shadowStrength)}): must be >= 0`);
+  }
+  if (params.shadowOffsetXPx !== undefined && !Number.isFinite(params.shadowOffsetXPx)) {
+    throw new Error(`Invalid shadowOffsetXPx (${String(params.shadowOffsetXPx)}): must be finite`);
+  }
+  if (params.shadowOffsetYPx !== undefined && !Number.isFinite(params.shadowOffsetYPx)) {
+    throw new Error(`Invalid shadowOffsetYPx (${String(params.shadowOffsetYPx)}): must be finite`);
+  }
+  if (params.shadowBlurPx !== undefined && (!Number.isFinite(params.shadowBlurPx) || params.shadowBlurPx < 0)) {
+    throw new Error(`Invalid shadowBlurPx (${String(params.shadowBlurPx)}): must be >= 0`);
+  }
   return {
     uv,
     mode: params.mode ?? "perspective_match",
@@ -653,6 +675,29 @@ export function measurePopoutBounds(params: UiPopoutMeasureParams): PopoutBounds
   return geom ? geom.bounds : null;
 }
 
+/**
+ * Projects a normalized screen UV coordinate `[u, v]` onto the lifted/scaled pop-out card
+ * plane in frame pixel coordinates so companion overlays (e.g. `tap_ripple`) stay locked
+ * to buttons/checkboxes on the floating card throughout its lift animation.
+ */
+export function projectUvThroughPopout(
+  params: UiPopoutMeasureParams,
+  uv: readonly [number, number],
+): Point2D | null {
+  const validated = validatePopoutInputs(params);
+  const geom = resolvePopoutGeometry(params);
+  if (!geom) return null;
+  const lu = (uv[0] - validated.uv.u0) / validated.uv.uw;
+  const lv = (uv[1] - validated.uv.v0) / validated.uv.vh;
+  if (!Number.isFinite(lu) || !Number.isFinite(lv)) return null;
+  if (geom.kind === "perspective_match") {
+    const localToDst = computeRectHomography(LOCAL_UNIT_QUAD, geom.dstQuad);
+    if (!localToDst) return null;
+    return projectPoint2D(localToDst, lu, lv);
+  }
+  return [geom.x + lu * geom.width, geom.y + lv * geom.height];
+}
+
 function roundedBoxSdf(lx: number, ly: number, hx: number, hy: number, r: number): number {
   const dx = Math.abs(lx) - (hx - r);
   const dy = Math.abs(ly) - (hy - r);
@@ -797,25 +842,59 @@ function drawOptionalOuterGlow(
   ctx.restore();
 }
 
-function drawFallbackShadow(
+interface ElevationShadowSpec {
+  strength: number;
+  offsetXPx: number;
+  offsetYPx: number;
+  blurPx: number;
+  eased: number;
+}
+
+function traceScaledPopoutPath(
+  ctx: PopoutCanvasContext2DLike,
+  geom: ResolvedPopoutGeometry,
+  radiusPx: number,
+  expandFactor: number,
+): void {
+  if (geom.kind === "perspective_match") {
+    const [cx, cy] = geom.center;
+    const expanded: Quad2D = [
+      [cx + (geom.dstQuad[0][0] - cx) * expandFactor, cy + (geom.dstQuad[0][1] - cy) * expandFactor],
+      [cx + (geom.dstQuad[1][0] - cx) * expandFactor, cy + (geom.dstQuad[1][1] - cy) * expandFactor],
+      [cx + (geom.dstQuad[2][0] - cx) * expandFactor, cy + (geom.dstQuad[2][1] - cy) * expandFactor],
+      [cx + (geom.dstQuad[3][0] - cx) * expandFactor, cy + (geom.dstQuad[3][1] - cy) * expandFactor],
+    ];
+    traceRoundedQuadPath(ctx, expanded, radiusPx * expandFactor);
+  } else {
+    const [cx, cy] = geom.center;
+    const w = geom.width * expandFactor;
+    const h = geom.height * expandFactor;
+    drawRoundedRectPath(ctx, cx - w * 0.5, cy - h * 0.5, w, h, radiusPx * expandFactor);
+  }
+}
+
+function drawAmbientCastShadow(
   ctx: PopoutCanvasContext2DLike,
   geom: ResolvedPopoutGeometry,
   radiusPx: number,
   opacity: number,
   refScale: number,
+  shadow: ElevationShadowSpec,
 ): void {
+  const strength = clampRange(shadow.strength, 0, 2);
+  const eased = clamp01(shadow.eased);
+  if (strength <= 0 || eased <= 0) return;
+
+  const ambientAlpha = clamp01(0.42 * strength * eased);
+  const fillAlpha = clamp01(0.24 * strength * eased);
   ctx.save();
   ctx.globalAlpha *= opacity;
-  ctx.shadowColor = "rgba(8, 15, 28, 0.26)";
-  ctx.shadowBlur = Math.max(6, Math.round(30 * refScale));
-  ctx.shadowOffsetX = 0;
-  ctx.shadowOffsetY = Math.max(3, Math.round(14 * refScale));
-  ctx.fillStyle = "rgba(8, 15, 28, 0.22)";
-  if (geom.kind === "perspective_match") {
-    traceRoundedQuadPath(ctx, geom.dstQuad, radiusPx);
-  } else {
-    drawRoundedRectPath(ctx, geom.x, geom.y, geom.width, geom.height, radiusPx);
-  }
+  ctx.shadowColor = `rgba(6, 12, 24, ${ambientAlpha.toFixed(3)})`;
+  ctx.shadowBlur = Math.max(8, shadow.blurPx * refScale * (0.45 + 0.55 * eased));
+  ctx.shadowOffsetX = shadow.offsetXPx * refScale * eased;
+  ctx.shadowOffsetY = shadow.offsetYPx * refScale * eased;
+  ctx.fillStyle = `rgba(6, 12, 24, ${fillAlpha.toFixed(3)})`;
+  traceScaledPopoutPath(ctx, geom, radiusPx, 1.02);
   ctx.fill();
   ctx.restore();
 }
@@ -833,12 +912,16 @@ function compositeRgbaBufferToContext(params: {
   frameHeight: number;
   opacity: number;
   elevationShadow: boolean;
+  shadowSpec: ElevationShadowSpec;
   refScale: number;
   geom: ResolvedPopoutGeometry;
   radiusPx: number;
   createOffscreenCanvas?: (width: number, height: number) => OffscreenCanvasLike;
 }): void {
-  const { ctx, rgba, bufW, bufH, dstX, dstY, dstW, dstH, opacity, elevationShadow, refScale } = params;
+  const { ctx, rgba, bufW, bufH, dstX, dstY, dstW, dstH, opacity, elevationShadow, shadowSpec, refScale } = params;
+  if (elevationShadow) {
+    drawAmbientCastShadow(ctx, params.geom, params.radiusPx, opacity, refScale, shadowSpec);
+  }
   if (params.createOffscreenCanvas) {
     const off = params.createOffscreenCanvas(bufW, bufH);
     const offCtx = off.getContext("2d");
@@ -848,11 +931,12 @@ function compositeRgbaBufferToContext(params: {
 
     ctx.save();
     ctx.globalAlpha *= opacity;
-    if (elevationShadow) {
-      ctx.shadowColor = "rgba(8, 15, 28, 0.26)";
-      ctx.shadowBlur = Math.max(6, Math.round(30 * refScale));
-      ctx.shadowOffsetX = 0;
-      ctx.shadowOffsetY = Math.max(3, Math.round(14 * refScale));
+    if (elevationShadow && shadowSpec.strength > 0 && shadowSpec.eased > 0) {
+      const contactAlpha = clamp01(0.24 * shadowSpec.strength * shadowSpec.eased);
+      ctx.shadowColor = `rgba(6, 12, 24, ${contactAlpha.toFixed(3)})`;
+      ctx.shadowBlur = Math.max(4, Math.round(14 * refScale));
+      ctx.shadowOffsetX = 3 * refScale * shadowSpec.eased;
+      ctx.shadowOffsetY = 8 * refScale * shadowSpec.eased;
     } else {
       ctx.shadowColor = "transparent";
       ctx.shadowBlur = 0;
@@ -870,8 +954,18 @@ function compositeRgbaBufferToContext(params: {
     );
   }
 
-  if (elevationShadow) {
-    drawFallbackShadow(ctx, params.geom, params.radiusPx, opacity, refScale);
+  if (elevationShadow && shadowSpec.strength > 0 && shadowSpec.eased > 0) {
+    const contactAlpha = clamp01(0.24 * shadowSpec.strength * shadowSpec.eased);
+    ctx.save();
+    ctx.globalAlpha *= opacity;
+    ctx.shadowColor = `rgba(6, 12, 24, ${contactAlpha.toFixed(3)})`;
+    ctx.shadowBlur = Math.max(4, Math.round(14 * refScale));
+    ctx.shadowOffsetX = 3 * refScale * shadowSpec.eased;
+    ctx.shadowOffsetY = 8 * refScale * shadowSpec.eased;
+    ctx.fillStyle = `rgba(6, 12, 24, ${(contactAlpha * 0.85).toFixed(3)})`;
+    traceScaledPopoutPath(ctx, params.geom, params.radiusPx, 1.0);
+    ctx.fill();
+    ctx.restore();
   }
 
   const ix0 = Math.max(0, Math.floor(dstX));
@@ -1105,7 +1199,15 @@ export function renderUiPopout(
     params.borderRgb !== undefined ? Math.max(0, params.borderWidthPx ?? DEFAULT_BORDER_WIDTH_PX) : 0;
   const borderOpacity =
     params.borderRgb !== undefined ? clamp01(params.borderOpacity ?? DEFAULT_BORDER_OPACITY) : 0;
-  const elevationShadow = params.elevationShadow ?? false;
+  const elevationShadow = params.elevationShadow ?? true;
+  const eased = easeOutCubic(validated.progress);
+  const shadowSpec: ElevationShadowSpec = {
+    strength: params.shadowStrength ?? DEFAULT_SHADOW_STRENGTH,
+    offsetXPx: params.shadowOffsetXPx ?? DEFAULT_SHADOW_OFFSET_X_PX,
+    offsetYPx: params.shadowOffsetYPx ?? DEFAULT_SHADOW_OFFSET_Y_PX,
+    blurPx: params.shadowBlurPx ?? DEFAULT_SHADOW_BLUR_PX,
+    eased,
+  };
   const refScale = Math.min(params.frameWidth, params.frameHeight) / 1080;
 
   drawOptionalOuterGlow(
@@ -1147,6 +1249,7 @@ export function renderUiPopout(
       frameHeight: params.frameHeight,
       opacity: validated.opacity,
       elevationShadow,
+      shadowSpec,
       refScale,
       geom,
       radiusPx: validated.radiusPx,
@@ -1181,6 +1284,7 @@ export function renderUiPopout(
     frameHeight: params.frameHeight,
     opacity: validated.opacity,
     elevationShadow,
+    shadowSpec,
     refScale,
     geom,
     radiusPx: validated.radiusPx,

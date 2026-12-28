@@ -13,6 +13,7 @@ import {
   type EdgeScrimConfig,
   type OverlayAnimationId,
   type OverlayButtonShape,
+  type OverlaySlotId,
   type SafeZonePresetId,
   type SceneConfigV2Input,
   type ScreenPatchRectConfig,
@@ -1255,17 +1256,32 @@ function buildFxOverlays(params: {
           uiPopout: {
             sourceUvRect: [...beats.heroHotspot],
             mode: "perspective_match",
-            popScale: 1.14,
+            style: "tactile_card",
+            popScale: 1.07,
             liftXPx: 0,
-            liftYPx: -16,
-            radiusPx: 18,
-            borderRgb: [...tokens.fxPrimaryRgb],
-            borderWidthPx: 3,
-            borderOpacity: 0.92,
-            glowRgb: [...tokens.fxSecondaryRgb],
-            glowOpacity: 0.32,
-            glowBlurPx: 24,
+            liftYPx: -6,
+            radiusPx: 20,
             elevationShadow: true,
+            shadowStrength: 1.0,
+            shadowOffsetXPx: 12,
+            shadowOffsetYPx: 28,
+            shadowBlurPx: 52,
+          },
+        },
+        {
+          id: "fx-tap-popout",
+          kind: "tap_ripple",
+          shotId: hotspotShotId,
+          screenUv: hotspotCenterUv(beats.heroHotspot),
+          colorRgb: [...tokens.fxPrimaryRgb],
+          enterAnimation: "none",
+          exitAnimation: "none",
+          tapRipple: {
+            followPopoutId: "fx-ui-popout",
+            radiusPx: 72,
+            colorRgb: [...tokens.fxPrimaryRgb],
+            ringCount: 2,
+            opacity: 0.92,
           },
         },
       ];
@@ -1304,6 +1320,12 @@ interface CameraBuildResult {
     feature: boolean;
     closing: boolean;
   };
+  deviceTextSlots: {
+    establish: OverlaySlotId;
+    hotspot: OverlaySlotId;
+    feature: OverlaySlotId;
+    closing: OverlaySlotId;
+  };
 }
 
 function buildCameraShots(params: {
@@ -1334,26 +1356,43 @@ function buildCameraShots(params: {
   const patches = beats.statusBarPatches;
   const patchField = patches.length > 0 ? { screenPatchRects: patches.map((p) => ({ ...p })) } : {};
 
-  // Safe standard viewports calibrated across 9:16 (stacked), 4:5 / 1:1 / 16:9 (split), and social safe-zones.
+  // Bold calibrated viewports across 9:16 (hero_large + top_bleed_macro alternating), 4:5 / 1:1 / 16:9 (split), and social safe-zones.
+  const defaultDeviceSlot: OverlaySlotId = isStackedVertical ? "top_safe" : "left_col";
+  const bleedDeviceSlot: OverlaySlotId = isStackedVertical ? "bottom_safe" : "left_col";
   const stdVp: ViewportPlacementConfig = isStackedVertical
     ? hasSocialSafeZone
-      ? { centerX: 0.5, centerY: 0.615, heightRatio: 0.54 }
-      : { centerX: 0.5, centerY: 0.60, heightRatio: 0.56 }
+      ? { centerX: 0.5, centerY: 0.625, heightRatio: 0.64 }
+      : { centerX: 0.5, centerY: 0.62, heightRatio: 0.71 }
     : isFourFive
       ? { centerX: 0.72, centerY: 0.50, heightRatio: 0.68 }
       : { centerX: 0.70, centerY: 0.50, heightRatio: 0.78 };
+  const topBleedMacroVp: ViewportPlacementConfig = isStackedVertical
+    ? hasSocialSafeZone
+      ? { centerX: 0.5, centerY: 0.08, heightRatio: 0.88 }
+      : { centerX: 0.5, centerY: 0.14, heightRatio: 0.94 }
+    : stdVp;
   const closeHoldVp: ViewportPlacementConfig = isStackedVertical
-    ? { centerX: 0.5, centerY: 0.575, heightRatio: 0.55 }
+    ? hasSocialSafeZone
+      ? { centerX: 0.5, centerY: 0.615, heightRatio: 0.66 }
+      : { centerX: 0.5, centerY: 0.60, heightRatio: 0.74 }
     : { centerX: 0.70, centerY: 0.50, heightRatio: 0.72 };
   const dockVp: ViewportPlacementConfig = isStackedVertical
-    ? { centerX: 0.52, centerY: 0.61, heightRatio: 0.54 }
+    ? hasSocialSafeZone
+      ? { centerX: 0.52, centerY: 0.62, heightRatio: 0.64 }
+      : { centerX: 0.52, centerY: 0.61, heightRatio: 0.70 }
     : { centerX: 0.72, centerY: 0.50, heightRatio: isFourFive ? 0.68 : 0.76 };
   const duoLeftVp: ViewportPlacementConfig = isStackedVertical
-    ? { centerX: 0.34, centerY: 0.62, heightRatio: 0.51 }
+    ? { centerX: 0.34, centerY: 0.62, heightRatio: 0.58 }
     : { centerX: 0.72, centerY: 0.52, heightRatio: 0.84 };
   const duoRightVp: ViewportPlacementConfig = isStackedVertical
-    ? { centerX: 0.66, centerY: 0.59, heightRatio: 0.54 }
+    ? { centerX: 0.66, centerY: 0.59, heightRatio: 0.62 }
     : { centerX: 0.78, centerY: 0.50, heightRatio: 0.92 };
+  const deviceTextSlots: CameraBuildResult["deviceTextSlots"] = {
+    establish: defaultDeviceSlot,
+    hotspot: defaultDeviceSlot,
+    feature: defaultDeviceSlot,
+    closing: defaultDeviceSlot,
+  };
 
   const hookDuration = Math.max(1.4, Math.min(5.0, params.diffusionHookDurationSec ?? 2.0));
   const hookShot: ShotInput = diffusionHookPath
@@ -1409,7 +1448,7 @@ function buildCameraShots(params: {
         kind: "device",
         durationSec: 2.6,
         viewport: isStackedVertical
-          ? { centerX: 0.5, centerY: 0.56, heightRatio: 0.64 }
+          ? { centerX: 0.5, centerY: 0.58, heightRatio: 0.74 }
           : { centerX: 0.56, centerY: 0.5, heightRatio: 0.82 },
         shadow: { ...tokens.shadow },
         focusRect: [...beats.interactionHotspot],
@@ -1453,13 +1492,14 @@ function buildCameraShots(params: {
         id: "closing_flow",
         kind: "device",
         durationSec: 2.4,
-        viewport: stdVp,
+        viewport: topBleedMacroVp,
         shadow: { ...tokens.shadow },
         motion: { preset: "hero_outro", yawStartDeg: -10, yawEndDeg: 0, floatAmplitude: 0.0015 },
         screenSegment: closingSeg,
         ...patchField,
         transitionIn: buildTransitionForBeat(fxPack, 5, tokens, isCompact),
       };
+      deviceTextSlots.closing = bleedDeviceSlot;
       break;
     }
 
@@ -1480,7 +1520,7 @@ function buildCameraShots(params: {
         kind: "device",
         durationSec: 2.6,
         viewport: isStackedVertical
-          ? { centerX: 0.5, centerY: 0.56, heightRatio: 0.62 }
+          ? { centerX: 0.5, centerY: 0.58, heightRatio: 0.72 }
           : { centerX: 0.56, centerY: 0.5, heightRatio: 0.8 },
         shadow: { ...tokens.shadow },
         focusRect: [...beats.interactionHotspot],
@@ -1493,7 +1533,7 @@ function buildCameraShots(params: {
         id: "feature_depth",
         kind: "device",
         durationSec: 2.6,
-        viewport: stdVp,
+        viewport: topBleedMacroVp,
         shadow: { ...tokens.shadow },
         blurKeyframes: [
           { timeSec: 0, value: 10, easing: "linear" },
@@ -1504,6 +1544,7 @@ function buildCameraShots(params: {
         ...patchField,
         transitionIn: buildTransitionForBeat(fxPack, 3, tokens, isCompact),
       };
+      deviceTextSlots.feature = bleedDeviceSlot;
       closingShot = {
         id: "closing_flow",
         kind: "device",
@@ -1542,7 +1583,7 @@ function buildCameraShots(params: {
         kind: "device",
         durationSec: 2.6,
         viewport: isStackedVertical
-          ? { centerX: 0.5, centerY: 0.54, heightRatio: 0.66 }
+          ? { centerX: 0.5, centerY: 0.56, heightRatio: 0.76 }
           : { centerX: 0.56, centerY: 0.5, heightRatio: 0.82 },
         shadow: { ...tokens.shadow },
         focusRect: [...beats.interactionHotspot],
@@ -1566,7 +1607,7 @@ function buildCameraShots(params: {
         id: "closing_flow",
         kind: "device",
         durationSec: 2.4,
-        viewport: stdVp,
+        viewport: topBleedMacroVp,
         shadow: { ...tokens.shadow },
         motion: {
           preset: "hero_reveal",
@@ -1580,6 +1621,7 @@ function buildCameraShots(params: {
         ...patchField,
         transitionIn: buildTransitionForBeat(fxPack, 5, tokens, isCompact),
       };
+      deviceTextSlots.closing = bleedDeviceSlot;
       break;
     }
 
@@ -1664,6 +1706,7 @@ function buildCameraShots(params: {
   return {
     shots: [hookShot, establishShot, hotspotShot, featureShot, proofShot, closingShot, endcardShot],
     textSafeDeviceShotIds: textSafe,
+    deviceTextSlots,
   };
 }
 
@@ -1676,7 +1719,9 @@ function buildTextOverlays(params: {
   tokens: ResolvedStyleTokens;
   beats: SelectedNarrativeBeats;
   textSafe: CameraBuildResult["textSafeDeviceShotIds"];
+  deviceTextSlots: CameraBuildResult["deviceTextSlots"];
   isStackedVertical: boolean;
+  hasSocialSafeZone: boolean;
   hasDiffusionHook: boolean;
   brand: string;
   cta: string;
@@ -1688,14 +1733,15 @@ function buildTextOverlays(params: {
     tokens,
     beats,
     textSafe,
+    deviceTextSlots,
     isStackedVertical,
+    hasSocialSafeZone,
     hasDiffusionHook,
     brand,
     cta,
     logoPath,
     copy,
   } = params;
-  const deviceTextSlot = isStackedVertical ? "top_safe" : "left_col";
   const overlays: OverlayInput[] = [];
 
   const hookHeadline = copy?.hookHeadline ?? "Mọi thao tác\n*mượt hơn hẳn*";
@@ -1725,6 +1771,9 @@ function buildTextOverlays(params: {
   const calloutCardAnchor = isStackedVertical
     ? { xRatio: 0.44, yRatio: 0.19 }
     : { xRatio: 0.25, yRatio: 0.48 };
+  const closingCalloutCardAnchor = isStackedVertical && deviceTextSlots.closing === "bottom_safe"
+    ? { xRatio: hasSocialSafeZone ? 0.44 : 0.50, yRatio: hasSocialSafeZone ? 0.65 : 0.78 }
+    : calloutCardAnchor;
 
   const addLogoIfPresent = (anim: OverlayAnimationId): void => {
     if (!logoPath) return;
@@ -1786,7 +1835,7 @@ function buildTextOverlays(params: {
           id: "ov-establish-headline",
           kind: "headline",
           shotId: "establish",
-          slot: deviceTextSlot,
+          slot: deviceTextSlots.establish,
           text: establishHeadline,
           fontSizePx: deviceHeadlineFont,
           fontWeight: 700,
@@ -1809,7 +1858,7 @@ function buildTextOverlays(params: {
           id: "ov-establish-sub",
           kind: "subheadline",
           shotId: "establish",
-          slot: deviceTextSlot,
+          slot: deviceTextSlots.establish,
           text: establishSub,
           fontSizePx: deviceSubFont,
           fontWeight: 500,
@@ -1824,7 +1873,7 @@ function buildTextOverlays(params: {
           id: "ov-feature-headline",
           kind: "headline",
           shotId: "feature_depth",
-          slot: deviceTextSlot,
+          slot: deviceTextSlots.feature,
           text: featureHeadline,
           fontSizePx: deviceHeadlineFont,
           fontWeight: 700,
@@ -1876,7 +1925,7 @@ function buildTextOverlays(params: {
           id: "ov-closing-headline",
           kind: "headline",
           shotId: "closing_flow",
-          slot: deviceTextSlot,
+          slot: deviceTextSlots.closing,
           text: closingHeadline,
           fontSizePx: deviceHeadlineFont,
           fontWeight: 700,
@@ -1962,7 +2011,7 @@ function buildTextOverlays(params: {
           id: "ov-establish-headline",
           kind: "headline",
           shotId: "establish",
-          slot: deviceTextSlot,
+          slot: deviceTextSlots.establish,
           text: establishHeadline,
           fontSizePx: deviceHeadlineFont,
           fontWeight: 700,
@@ -1983,7 +2032,7 @@ function buildTextOverlays(params: {
           id: "ov-feature-headline",
           kind: "headline",
           shotId: "feature_depth",
-          slot: deviceTextSlot,
+          slot: deviceTextSlots.feature,
           text: featureHeadline,
           fontSizePx: deviceHeadlineFont,
           fontWeight: 700,
@@ -2042,7 +2091,7 @@ function buildTextOverlays(params: {
           id: "ov-closing-headline",
           kind: "headline",
           shotId: "closing_flow",
-          slot: deviceTextSlot,
+          slot: deviceTextSlots.closing,
           text: closingHeadline,
           fontSizePx: deviceHeadlineFont,
           fontWeight: 700,
@@ -2134,7 +2183,7 @@ function buildTextOverlays(params: {
           id: "ov-feature-headline",
           kind: "headline",
           shotId: "feature_depth",
-          slot: deviceTextSlot,
+          slot: deviceTextSlots.feature,
           text: featureHeadline,
           fontSizePx: deviceHeadlineFont,
           fontWeight: 700,
@@ -2193,7 +2242,7 @@ function buildTextOverlays(params: {
             title: "Chuyển cảnh mượt",
             subtitle: "Không gián đoạn",
             targetUv: hotspotCenterUv(beats.closingHotspot),
-            cardAnchor: calloutCardAnchor,
+            cardAnchor: closingCalloutCardAnchor,
             lineStyle: "elbow",
             cardFillRgb: [...tokens.calloutCardFillRgb],
             cardOpacity: 0.96,
@@ -2262,7 +2311,7 @@ function buildTextOverlays(params: {
           id: "ov-establish-headline",
           kind: "headline",
           shotId: "establish",
-          slot: deviceTextSlot,
+          slot: deviceTextSlots.establish,
           text: establishHeadline,
           fontSizePx: deviceHeadlineFont,
           fontWeight: 700,
@@ -2278,7 +2327,7 @@ function buildTextOverlays(params: {
           id: "ov-feature-headline",
           kind: "headline",
           shotId: "feature_depth",
-          slot: deviceTextSlot,
+          slot: deviceTextSlots.feature,
           text: featureHeadline,
           fontSizePx: deviceHeadlineFont,
           fontWeight: 700,
@@ -2342,7 +2391,7 @@ function buildTextOverlays(params: {
           id: "ov-closing-headline",
           kind: "headline",
           shotId: "closing_flow",
-          slot: deviceTextSlot,
+          slot: deviceTextSlots.closing,
           text: closingHeadline,
           fontSizePx: deviceHeadlineFont,
           fontWeight: 700,
@@ -2758,7 +2807,7 @@ export function composeFromApp(options: ComposeFromAppOptions): SceneConfigV2Inp
   const tokens = buildStyleTokens(style, uiMap.recommendedPalette, aspectNum);
   const beats = selectNarrativeBeats(uiMap);
 
-  const { shots: baseShots, textSafeDeviceShotIds } = buildCameraShots({
+  const { shots: baseShots, textSafeDeviceShotIds, deviceTextSlots } = buildCameraShots({
     cameraPack,
     fxPack,
     tokens,
@@ -2779,7 +2828,9 @@ export function composeFromApp(options: ComposeFromAppOptions): SceneConfigV2Inp
     tokens,
     beats,
     textSafe: textSafeDeviceShotIds,
+    deviceTextSlots,
     isStackedVertical,
+    hasSocialSafeZone,
     hasDiffusionHook: Boolean(options.diffusionHookPath),
     brand: options.brand?.trim() || "Trải nghiệm ngay",
     cta: options.cta?.trim() || "Khám phá ngay",

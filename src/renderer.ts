@@ -56,7 +56,7 @@ import type {
   Pass2WorkerResult,
 } from "./pass2-worker.js";
 import type { OverlayScreenContext } from "./popout.js";
-import { computeReferenceScale, resolveFocusZoomTarget, resolveFramingOffset, resolveViewportTransform } from "./presets.js";
+import { computeReferenceScale, resolveFocusZoomTarget, resolveFramingOffset, resolveFramingViewport, resolveViewportTransform } from "./presets.js";
 import {
   DEFAULT_DEVICE_ID,
   deviceMetaSchema,
@@ -804,11 +804,16 @@ interface PoseAccumulator {
   fovDeg: number;
 }
 
+function isViewportFramingPreset(framing: string): boolean {
+  return framing === "hero_large" || framing === "top_bleed_macro" || framing === "bottom_bleed_hero";
+}
+
 function applyLegacyArchetypePose(
   pose: PoseAccumulator,
   motion: ResolvedShot["motion"],
   tLinear: number,
   te: number,
+  useViewport = false,
 ): void {
   switch (motion.archetype) {
     case "hero_reveal":
@@ -824,7 +829,7 @@ function applyLegacyArchetypePose(
       return;
     case "closeup_hold": {
       const zoom = tLinear < 0.45 ? applyEasing(tLinear / 0.45, motion.easing) : 1.0;
-      pose.camPos[2] = motion.cameraDistance * (1.0 - 0.25 * zoom);
+      pose.camPos[2] = useViewport ? pose.camPos[2] * (1.0 - 0.08 * zoom) : motion.cameraDistance * (1.0 - 0.25 * zoom);
       pose.pos[1] += Math.sin(tLinear * Math.PI * 2.0) * motion.floatAmplitude * 0.5;
       return;
     }
@@ -937,6 +942,7 @@ function applyCommercialShotMotion(
   aspectRatio: number,
   deviceHeightMeters: number,
   screenSizeMeters?: { widthMeters: number; heightMeters: number },
+  useViewport = false,
 ): void {
   if (applyCinema3DMotion(pose, device, tLinear, deviceHeightMeters)) return;
   const m = device.motion;
@@ -963,7 +969,7 @@ function applyCommercialShotMotion(
     pose.pos[1] += lerp(0, -0.012, pull) + floatWave * 0.4;
     return;
   }
-  applyLegacyArchetypePose(pose, m, tLinear, te);
+  applyLegacyArchetypePose(pose, m, tLinear, te, useViewport);
 }
 
 export function computeFramePose(scene: SceneConfig, frameIndex: number, totalFrames: number): FramePosePayload {
@@ -977,8 +983,9 @@ function resolveDevicePlacement(
   aspectRatio: number,
   deviceHeightMeters: number,
 ): { deviceOffset: [number, number, number]; targetOffset: [number, number, number]; camZ: number; useViewport: boolean } {
-  if (device.viewport) {
-    const vp = resolveViewportTransform({ viewport: device.viewport, deviceHeightMeters, cameraFovDeg: device.motion.cameraFovDeg, aspectRatio });
+  const resolvedVp = device.viewport ?? (isViewportFramingPreset(device.framing) ? resolveFramingViewport(device.framing, aspectRatio) : undefined);
+  if (resolvedVp) {
+    const vp = resolveViewportTransform({ viewport: resolvedVp, deviceHeightMeters, cameraFovDeg: device.motion.cameraFovDeg, aspectRatio });
     return { deviceOffset: vp.deviceOffset, targetOffset: vp.targetOffset, camZ: vp.cameraDistance, useViewport: true };
   }
   const legacy = resolveFramingOffset(device.framing, aspectRatio, deviceHeightMeters);
@@ -993,8 +1000,9 @@ function applyPlacementToKeyframePose(
   deviceHeightMeters: number,
   aspectRatio: number,
 ): FramePosePayload {
-  if (device.viewport) {
-    const vp = resolveViewportTransform({ viewport: device.viewport, deviceHeightMeters, cameraFovDeg: base.cameraFovDeg, aspectRatio });
+  const resolvedVp = device.viewport ?? (isViewportFramingPreset(device.framing) ? resolveFramingViewport(device.framing, aspectRatio) : undefined);
+  if (resolvedVp) {
+    const vp = resolveViewportTransform({ viewport: resolvedVp, deviceHeightMeters, cameraFovDeg: base.cameraFovDeg, aspectRatio });
     return {
       ...base,
       devicePosition: [base.devicePosition[0] + vp.deviceOffset[0], base.devicePosition[1] + vp.deviceOffset[1], base.devicePosition[2] + vp.deviceOffset[2]],
@@ -1072,7 +1080,7 @@ export function computeDeviceFramePose(
     camTarget: useViewport ? [...targetOffset] : [targetOffset[0], -0.008 + targetOffset[1], targetOffset[2]],
     fovDeg: device.motion.cameraFovDeg,
   };
-  applyCommercialShotMotion(pose, device, tLinear, te, deviceOffset, targetOffset, aspectRatio, deviceHeightMeters, screenSizeMeters);
+  applyCommercialShotMotion(pose, device, tLinear, te, deviceOffset, targetOffset, aspectRatio, deviceHeightMeters, screenSizeMeters, useViewport);
   return {
     devicePosition: pose.pos, deviceRotationDeg: pose.rot, deviceScale: pose.scale,
     cameraPosition: pose.camPos, cameraTarget: pose.camTarget, cameraFovDeg: pose.fovDeg,

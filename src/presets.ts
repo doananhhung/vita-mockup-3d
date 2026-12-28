@@ -15,7 +15,15 @@ export type LightingPresetId =
   | "warm_golden"
   | "dual_color_accent";
 
-export type FramingPresetId = "center" | "left_third" | "right_third" | "bottom_peek" | "top_heavy";
+export type FramingPresetId =
+  | "center"
+  | "left_third"
+  | "right_third"
+  | "bottom_peek"
+  | "top_heavy"
+  | "hero_large"
+  | "top_bleed_macro"
+  | "bottom_bleed_hero";
 
 export type TypographyPresetId =
   | "editorial_clean"
@@ -517,9 +525,15 @@ export function resolveFramingViewport(
     case "right_third":
       return { centerX: isVertical ? 0.64 : 0.70, centerY: 0.5, heightRatio: isVertical ? 0.66 : 0.76 };
     case "bottom_peek":
-      return { centerX: 0.5, centerY: isVertical ? 0.585 : 0.64, heightRatio: isVertical ? 0.61 : 0.74 };
+      return { centerX: 0.5, centerY: isVertical ? 0.60 : 0.64, heightRatio: isVertical ? 0.72 : 0.74 };
     case "top_heavy":
-      return { centerX: 0.5, centerY: isVertical ? 0.36 : 0.38, heightRatio: isVertical ? 0.68 : 0.76 };
+      return { centerX: 0.5, centerY: isVertical ? 0.34 : 0.38, heightRatio: isVertical ? 0.68 : 0.76 };
+    case "hero_large":
+      return { centerX: 0.5, centerY: isVertical ? 0.615 : 0.50, heightRatio: isVertical ? 0.74 : 0.84 };
+    case "top_bleed_macro":
+      return { centerX: 0.5, centerY: isVertical ? 0.14 : 0.24, heightRatio: isVertical ? 0.94 : 1.04 };
+    case "bottom_bleed_hero":
+      return { centerX: 0.5, centerY: isVertical ? 0.72 : 0.68, heightRatio: isVertical ? 0.88 : 1.04 };
   }
 }
 
@@ -556,6 +570,18 @@ export function resolveFramingOffset(
       return isVertical
         ? { deviceOffset: [0, 0.044 * hScale, 0], targetOffset: [0, -0.008 * hScale, 0] }
         : { deviceOffset: [0, 0.036 * hScale, 0], targetOffset: [0, -0.006 * hScale, 0] };
+    case "hero_large":
+      return isVertical
+        ? { deviceOffset: [0, -0.026 * hScale, 0], targetOffset: [0, 0.005 * hScale, 0] }
+        : { deviceOffset: [0, 0, 0], targetOffset: [0, 0, 0] };
+    case "top_bleed_macro":
+      return isVertical
+        ? { deviceOffset: [0, 0.068 * hScale, 0], targetOffset: [0, -0.012 * hScale, 0] }
+        : { deviceOffset: [0, 0.056 * hScale, 0], targetOffset: [0, -0.01 * hScale, 0] };
+    case "bottom_bleed_hero":
+      return isVertical
+        ? { deviceOffset: [0, -0.048 * hScale, 0], targetOffset: [0, 0.009 * hScale, 0] }
+        : { deviceOffset: [0, -0.04 * hScale, 0], targetOffset: [0, 0.008 * hScale, 0] };
   }
 }
 

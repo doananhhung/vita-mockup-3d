@@ -449,6 +449,7 @@ function testV3PrimitivesParseAndNormalize() {
     holdEndFrame: false,
     dim: 0.2,
     vignette: 0.35,
+    sourceKind: "diffusion",
   });
 
   const footageDef = timeline.shots[1];
@@ -463,6 +464,7 @@ function testV3PrimitivesParseAndNormalize() {
     holdEndFrame: true,
     dim: 0,
     vignette: 0,
+    sourceKind: "diffusion",
   });
   assert.equal(footageDef.transitionIn.type, "whip_pan");
   assert.equal(footageDef.transitionIn.direction, "left");
