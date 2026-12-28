@@ -110,8 +110,10 @@ function phoneArea(frame: CachedPass1Frame): LayerArea {
 
 /** What stays the same for every frame of a shot. Plain data, so it can be sent to a worker. */
 import { drawPopout, type ProjectedCard } from "../sequence/popout.js";
+import { drawEmphasis, emphasisLook, type PlacedEmphasis } from "./emphasis.js";
 export interface ShotFrameSetup {
   popout?: ProjectedCard;
+  emphasis?: PlacedEmphasis[];
   heldLimit?: number;
   shot: ResolvedShot;
   fps: number;
@@ -148,6 +150,7 @@ export function createShotFrameComposer(wasm: Pass2Bindings, cache: Pass1Cache, 
     JSON.stringify([
       shotOrbsHaveDrift(shot) ? localFrame : 0,
       ...shot.devices.map((device, index) => [setup.devices[index]!.bodyFrames[localFrame], computeEffectiveDeviceOpacity(device, localFrame, fps), computeEffectiveDeviceBlurPx(device, localFrame, fps, width, height)]),
+      ...(setup.emphasis ? emphasisLook(setup.emphasis, localFrame, fps) : []),
     ]);
   // One body per composer for a held pose.
   let held: { key: string; index: number; frame: CachedPass1Frame } | undefined;
@@ -164,6 +167,10 @@ export function createShotFrameComposer(wasm: Pass2Bindings, cache: Pass1Cache, 
     last = localFrame > 0 && look === lookOf(localFrame - 1) ? { look, screens, frameRgb: Uint8Array.from(drawn.frameRgb) } : undefined;
     return drawn;
   };
+
+  function emphasize(index: number, localFrame: number, body: CachedPass1Frame, screens: DeviceScreens | undefined, out: Uint8Array, opacity: number): void {
+    if (setup.emphasis) drawEmphasis({ items: setup.emphasis, index, localFrame, fps, body, picture: screens?.main, out, width, height, stride: 3, opacity });
+  }
 
   async function draw(localFrame: number, screens: readonly DeviceScreens[]): Promise<{ frameRgb: Uint8Array; readMs: number; card?: boolean | undefined }> {
     let readMs = 0;
@@ -187,6 +194,7 @@ export function createShotFrameComposer(wasm: Pass2Bindings, cache: Pass1Cache, 
       const body = await pass1(0);
       const frameRgb = compositePass2(wasm, body, screens[0] ?? {}, bgRgb, setup.devices[0]!.pass2ParamsJson);
       const card = setup.popout ? drawPopout(setup.popout, localFrame / fps, body, screens[0]?.main, frameRgb, width, height, 3,localFrame) : undefined;
+      emphasize(0, localFrame, body, screens[0], frameRgb, 1);
       return { frameRgb, readMs, card };
     }
     let card: boolean | undefined;
@@ -204,6 +212,7 @@ export function createShotFrameComposer(wasm: Pass2Bindings, cache: Pass1Cache, 
       }
       blendRgbaWithOpacityOverRgb24(frameRgb, rgba, opacity, width, area);
       if (setup.popout && (setup.popout.index??0)===index) card = drawPopout(setup.popout, localFrame / fps, frame, screens[index]?.main, frameRgb, width, height, 3,localFrame);
+      emphasize(index, localFrame, frame, screens[index], frameRgb, opacity);
     }
     return { frameRgb, readMs, card };
   }

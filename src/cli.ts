@@ -19,7 +19,7 @@ import {
   diffScenes,
   getCompactSchemaReference,
   directAd,
-  draftBrief,
+  draftFromRecording,
   hashRecording,
   improveScene,
   inspectMedia,
@@ -60,6 +60,10 @@ import {
   type ThemePresetId,
   type VideoPurpose,
 } from "./index.js";
+import { resolveRuntimeConfig } from "./config.js";
+import { checkEmphasis } from "./render/card-check.js";
+import { applyActions } from "./render/renderer.js";
+import { normalizeScene } from "./scene/schema.js";
 
 function parseFlag(args: string[], flag: string): string | undefined {
   const idx = args.indexOf(flag);
@@ -143,8 +147,8 @@ const COMMANDS: Record<string, CommandSpec> = {
     positionals: 1,
   },
   "analyze-app": {
-    usage: "analyze-app <recording> [--out <sheet.png>] [--max-events 20] [--cell-width N] [--overwrite]",
-    values: ["--out", "--max-events", "--cell-width"],
+    usage: "analyze-app <recording> [--out <sheet.png>] [--max-events 20 | --events change-3,change-7] [--cell-width N] [--overwrite]",
+    values: ["--out", "--max-events", "--events", "--cell-width"],
     numbers: ["--max-events", "--cell-width"],
     switches: ["--overwrite"],
     positionals: 1,
@@ -421,7 +425,12 @@ async function handleValidate(rest: string[]): Promise<void> {
     }
     return;
   }
-  console.log(JSON.stringify({ ok: true, schemaVersion: valid.schemaVersion, scene: valid }, null, 2));
+  const { timeline } = await applyActions(normalizeScene(valid));
+  // Rendering refuses the same; here it costs no 3D frames.
+  const emphasis = await checkEmphasis(timeline, resolveRuntimeConfig());
+  const ok = !emphasis.some((issue) => issue.severity === "error");
+  if (!ok || (rest.includes("--strict") && emphasis.length > 0)) process.exitCode = 1;
+  console.log(JSON.stringify({ ok, schemaVersion: valid.schemaVersion, ...(emphasis.length > 0 ? { emphasis } : {}), scene: valid }, null, 2));
 }
 
 async function handlePreview(rest: string[]): Promise<void> {
@@ -501,6 +510,7 @@ async function handleAnalyzeApp(rest: string[]): Promise<void> {
   const result = await analyzeRecording({
     videoPath, outputPath: parseFlag(rest, "--out"), maxEvents: parseFiniteNumberFlag(rest, "--max-events"),
     cellWidth: parseFiniteNumberFlag(rest, "--cell-width"), overwrite: rest.includes("--overwrite"),
+    eventIds: parseFlag(rest, "--events")?.split(",").map((id) => id.trim()).filter(Boolean),
   });
   console.log(JSON.stringify({
     ok: true, sha256: await hashRecording(videoPath), ...result,
@@ -574,9 +584,9 @@ async function handleDirect(rest: string[]): Promise<void> {
   const briefFile = rest[0];
   if (!saveFile) throw new Error(usage("direct"));
   if (recording) {
-    const brief = await draftBrief(recording, parseFlag(rest, "--purpose") as VideoPurpose | undefined);
+    const { brief, notInBrief } = await draftFromRecording(recording, parseFlag(rest, "--purpose") as VideoPurpose | undefined);
     await writeScene(saveFile, brief, rest.includes("--overwrite"), [recording]);
-    console.log(JSON.stringify({ ok: true, savedBrief: saveFile, changes: brief.recording.moments?.length ?? 0, nextStep: `Look at the changes: analyze-app ${recording} --out changes.png. Keep the few that matter, name them, take "check" out of each, and write the texts in copy. Then: direct ${saveFile} --save scene.v1.json` }, null, 2));
+    console.log(JSON.stringify({ ok: true, savedBrief: saveFile, changes: brief.recording.moments?.length ?? 0, ...(notInBrief.length > 0 ? { notInBrief } : {}), nextStep: `Look at the changes: analyze-app ${recording} --out changes.png.${notInBrief.length > 0 ? ` The brief has room for 12; ${notInBrief.length} smaller ones are in notInBrief (see them with --events ${notInBrief.slice(0, 3).map(({ id }) => id).join(",")}) and may matter more.` : ""} Keep the few that matter, name them, take "check" out of each, and write the texts in copy. Then: direct ${saveFile} --save scene.v1.json` }, null, 2));
     return;
   }
   if (!briefFile || briefFile.startsWith("--")) throw new Error(usage("direct"));

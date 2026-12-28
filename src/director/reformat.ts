@@ -3,9 +3,10 @@
  * and how big they are is worked out again. Each shot gets several layouts, and the one the critique has the
  * least against is kept.
  */
+import { moveShot } from "./move-phone.js";
 import { createOverlayMeasurer } from "../render/overlay.js";
 import { applyActions, projectSceneCheckpoints } from "../render/renderer.js";
-import { computeReferenceScale, resolveFramingViewport } from "../scene/presets.js";
+import { computeReferenceScale } from "../scene/presets.js";
 import { normalizeScene, type NormalizedTimeline, type ResolvedOverlay, type SafeZonePresetId, type SceneConfigV2Input } from "../scene/schema.js";
 import { approveScene, compareWithApproval, type ApprovalChange } from "./approved.js";
 import { critiqueScene, type CritiqueIssue } from "./critique.js";
@@ -29,7 +30,6 @@ export interface ReformatResult {
 
 type Shot = SceneConfigV2Input["shots"][number];
 type Overlay = NonNullable<SceneConfigV2Input["overlays"]>[number];
-type Vec3 = [number, number, number];
 interface Box { left: number; top: number; right: number; bottom: number }
 interface Size { width: number; height: number }
 
@@ -76,47 +76,6 @@ async function phoneBoxes(timeline: NormalizedTimeline): Promise<Map<string, Box
   }
   return new Map([...boxes].map(([shotId, list]) => [shotId, joined(list)]));
 }
-
-/** Makes a phone `scale` times as big and moves its picture by `shift` frame heights, without touching how it turns. */
-function movePhone<T extends Pick<Shot, "viewport" | "framing" | "motion">>(layer: T, scale: number, shift: [number, number], from: Size, to: Size): T {
-  const keyframes = layer.motion?.keyframes;
-  if (keyframes && keyframes.length >= 2 && !layer.viewport) {
-    return {
-      ...layer,
-      motion: {
-        ...layer.motion,
-        keyframes: keyframes.map((keyframe) => {
-          const target = (keyframe.cameraTarget ?? [0, 0, 0]) as Vec3;
-          const camera = (keyframe.cameraPosition ?? [0, 0.045, 0.42]) as Vec3;
-          const back = camera.map((n, i) => (n - target[i]!) / scale) as Vec3;
-          const distance = Math.hypot(...back);
-          const [x, y, z] = back.map((n) => n / distance) as Vec3;
-          // The camera stands upright: right is level, up is square to both.
-          const level = Math.hypot(x, z) || 1;
-          const right: Vec3 = [z / level, 0, -x / level];
-          const up: Vec3 = [y * right[2], z * right[0] - x * right[2], -y * right[0]];
-          const frameHeight = 2 * distance * Math.tan(((keyframe.cameraFovDeg ?? 34) * Math.PI) / 360);
-          const move = right.map((r, i) => (-shift[0] * r + shift[1] * up[i]!) * frameHeight) as Vec3;
-          return { ...keyframe, cameraTarget: target.map((n, i) => n + move[i]!) as Vec3, cameraPosition: target.map((n, i) => n + back[i]! + move[i]!) as Vec3 };
-        }),
-      },
-    };
-  }
-  const old = layer.viewport ?? resolveFramingViewport(layer.framing ?? "center", from.width / from.height);
-  const { framing: _framing, ...rest } = layer;
-  return {
-    ...(rest as T),
-    viewport: {
-      ...old,
-      centerX: clamp(0.5 + (((old.centerX ?? 0.5) - 0.5) * (from.width / from.height) * scale + shift[0]) / (to.width / to.height), -0.5, 1.5),
-      centerY: clamp(0.5 + ((old.centerY ?? 0.5) - 0.5) * scale + shift[1], -0.5, 1.5),
-      heightRatio: clamp((old.heightRatio ?? 0.72) * scale, 0.15, 1.5),
-    },
-  };
-}
-
-const moveShot = (shot: Shot, scale: number, shift: [number, number], from: Size, to: Size): Shot =>
-  shot.devices ? { ...shot, devices: shot.devices.map((device) => movePhone(device, scale, shift, from, to)) } : movePhone(shot, scale, shift, from, to);
 
 /** The layouts worth trying for a shot, the most usual first. */
 function layoutsFor(kind: "graphic" | "phone" | "phone and text" | "close-up", aspect: number, phone: Box | undefined, textBelow: boolean): Layout[] {
@@ -283,6 +242,10 @@ export async function reformatScene({ scene, resolution, safeZone }: ReformatOpt
       const want = wanted.get(index);
       if (!phone || !want) continue;
       const scale = (want.bottom - want.top) / (phone.bottom - phone.top);
+      // A lifted card keeps its size next to the phone. Rings are on the phone and need nothing.
+      for (const item of next.shots[index]!.emphasis ?? []) {
+        if (item.type === "card") item.width = Number(clamp(((item.width ?? 0.86) * (from.width / from.height) * scale) / aspect, 0.1, 1).toFixed(3));
+      }
       const unit = (from.height / computeReferenceScale(from.width, from.height)) / (to.height / computeReferenceScale(to.width, to.height));
       for (const i of cards) {
         const box = old[i]!;

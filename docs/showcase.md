@@ -1,5 +1,7 @@
 # Showcase · one recording, silent MP4
 
+For existing `showcase/v1` projects. New ads use a 2.0 scene, whose [emphasis](../assets/guides/emphasis.md) has the same live card and scroll following with a free camera, transitions and sound.
+
 Use this workflow for a phone ad with custom shots, copy outside the screen and optional live UI emphasis. Use [sequence](sequence.md) for audio, mixed footage, holds or a delivery bundle. The two JSON formats are independent.
 
 ## Agent workflow
@@ -63,7 +65,7 @@ Region is [x,y,width,height] in normalized source coordinates, from the top left
 The error has code CARD and lists every failing shot in `issues`. Frames count from the start of the shot.
 
 ```json
-{ "shot": "undo", "frame": 10, "timeSec": 0.333, "reason": "CORNER_HIDDEN", "at": "top left",
+{ "shot": "result", "frame": 10, "timeSec": 0.333, "reason": "CORNER_HIDDEN", "at": "top left",
   "measured": 64, "limit": 128, "suggestion": { "region": [0.01, 0.86, 0.98, 0.1] } }
 ```
 

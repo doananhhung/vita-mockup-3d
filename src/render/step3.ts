@@ -1,3 +1,6 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { buildAudioFilterGraph, type AudioFilterGraphResult } from "../media/audio.js";
 import type { RuntimeConfig } from "../config.js";
 import { BT709_FILTER, encodeStallMs, runFfmpeg, type VideoEncoderPipe } from "../media/ffmpeg.js";
@@ -22,11 +25,14 @@ function mapTransitionToFfmpegXfade(type: ShotTransitionType): string {
 }
 
 export interface Step3FromFileParams {
-  step2VideoPath: string;
+  /** One file with all shots, or one file for each shot in order. */
+  step2VideoPath: string | string[];
   outputPath: string;
   timeline: NormalizedTimeline;
   clipAudioSource?: { path: string; startSec: number };
   runtime: Pick<RuntimeConfig, "videoCrf" | "videoPreset">;
+  /** Frame of the whole video at which this part starts. Text keeps the time of the whole video. */
+  firstFrame?: number;
 }
 
 export interface Step3RunResult {
@@ -91,12 +97,26 @@ export function buildShotTransitionFilter(
   return { filterParts, videoOutLabel: currentLabel, hasCrossfade: true };
 }
 
+/** Input arguments for one video, or for several that are read as one after another. */
+export async function withJoinedVideos<T>(paths: string | string[], use: (inputArgs: string[]) => Promise<T>): Promise<T> {
+  const files = typeof paths === "string" ? [paths] : paths;
+  if (files.length === 1) return use(["-i", files[0]!]);
+  const dir = await mkdtemp(path.join(tmpdir(), "vita-join-"));
+  try {
+    const list = path.join(dir, "list.txt");
+    await writeFile(list, files.map((file) => `file '${path.resolve(file).replaceAll("\\", "/").replaceAll("'", "'\\''")}'\n`).join(""));
+    return await use(["-f", "concat", "-safe", "0", "-i", list]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
 async function runAudioOnlyCopyStep3(
-  step2VideoPath: string,
+  videoInput: string[],
   outputPath: string,
   audioGraph: AudioFilterGraphResult,
 ): Promise<void> {
-  const args: string[] = ["-y", "-v", "error", "-i", step2VideoPath, ...audioGraph.inputArgs];
+  const args: string[] = ["-y", "-v", "error", ...videoInput, ...audioGraph.inputArgs];
   if (audioGraph.filterParts.length > 0) {
     args.push("-filter_complex", audioGraph.filterParts.join(";"));
   }
@@ -109,7 +129,7 @@ async function runAudioOnlyCopyStep3(
 }
 
 function buildStep3FullArgs(params: {
-  step2VideoPath: string;
+  videoInput: string[];
   outputPath: string;
   timeline: NormalizedTimeline;
   hasOverlays: boolean;
@@ -117,7 +137,7 @@ function buildStep3FullArgs(params: {
   audioGraph: AudioFilterGraphResult;
 }): string[] {
   const { width, height } = params.timeline.resolution;
-  const args: string[] = ["-y", "-v", "error", "-i", params.step2VideoPath];
+  const args: string[] = ["-y", "-v", "error", ...params.videoInput];
   if (params.hasOverlays) {
     args.push("-f", "rawvideo", "-pix_fmt", "rgba", "-s", `${width}x${height}`, "-r", String(params.timeline.fps), "-i", "pipe:0");
   }
@@ -151,10 +171,10 @@ function buildStep3FullArgs(params: {
   return args;
 }
 
-function* overlayFrames(timeline: NormalizedTimeline, overlaySession: OverlaySession): Generator<Uint8Array> {
+function* overlayFrames(timeline: NormalizedTimeline, overlaySession: OverlaySession, firstFrame: number): Generator<Uint8Array> {
   const emptyFrame = Buffer.alloc(timeline.resolution.width * timeline.resolution.height * 4);
   for (let f = 0; f < timeline.outputTotalFrames; f++) {
-    yield overlaySession.renderFrameRgba(f / timeline.fps) ?? emptyFrame;
+    yield overlaySession.renderFrameRgba((firstFrame + f) / timeline.fps) ?? emptyFrame;
   }
 }
 
@@ -177,7 +197,7 @@ export async function runStep3FromStep2File(params: Step3FromFileParams): Promis
     baseInputIndex: baseAudioIdx,
   });
   if (!hasOverlays && !hasCrossfade) {
-    await runAudioOnlyCopyStep3(params.step2VideoPath, params.outputPath, audioGraph);
+    await withJoinedVideos(params.step2VideoPath, (input) => runAudioOnlyCopyStep3(input, params.outputPath, audioGraph));
     return { step3Applied: hasStep3Work(params.timeline), step3Ms: performance.now() - t0 };
   }
   const overlaySession = hasOverlays
@@ -189,8 +209,9 @@ export async function runStep3FromStep2File(params: Step3FromFileParams): Promis
         layoutSafeZone: params.timeline.safeZone,
       })
     : null;
+  await withJoinedVideos(params.step2VideoPath, async (videoInput) => {
   const args = buildStep3FullArgs({
-    step2VideoPath: params.step2VideoPath,
+    videoInput,
     outputPath: params.outputPath,
     timeline: params.timeline,
     hasOverlays,
@@ -199,8 +220,9 @@ export async function runStep3FromStep2File(params: Step3FromFileParams): Promis
   });
   const { width, height } = params.timeline.resolution;
   await runFfmpeg(args, "Step 3", {
-    ...(overlaySession ? { frames: overlayFrames(params.timeline, overlaySession) } : {}),
+    ...(overlaySession ? { frames: overlayFrames(params.timeline, overlaySession, params.firstFrame ?? 0) } : {}),
     stallMs: encodeStallMs(width, height),
+  });
   });
   return { step3Applied: true, step3Ms: performance.now() - t0 };
 }

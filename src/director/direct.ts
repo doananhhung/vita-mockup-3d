@@ -10,7 +10,7 @@ import { DEFAULT_DEVICE_ID, momentSchema, normalizeScene, purposeSchema, safeZon
 import { describeUnknownName } from "../scene/suggest.js";
 import { critiqueScene, computeWcagContrastRatio as contrast, type CritiqueIssue } from "./critique.js";
 import { ASPECT_RESOLUTIONS, listThemePresets } from "./guide.js";
-import { analyzeRecording, openRecording } from "./recording.js";
+import { analyzeRecording, type OmittedEvent, openRecording } from "./recording.js";
 import { besideTitle, bigWord, camera, caption, endcard, isTall, NO_SHADOW, risingPhoneShot, title, view, wordShot, type Look } from "./storyboards.js";
 
 type Shot = SceneConfigV2Input["shots"][number];
@@ -583,15 +583,20 @@ export async function directAd({ brief: input, search = true }: DirectAdOptions)
  * they mean has to be seen, so each carries an open point, and the words are left out.
  */
 export async function draftBrief(recordingPath: string, purpose: AdBrief["purpose"] = "feature_demo"): Promise<AdBriefInput> {
-  const { events, palette } = await analyzeRecording({ videoPath: recordingPath, maxEvents: 12 });
-  const moments: MomentConfig[] = events.map((event, i) => {
+  return (await draftFromRecording(recordingPath, purpose)).brief;
+}
+
+/** The same, with the changes that are not in the brief. A brief holds few, and the small ones left out can be the ones that matter. */
+export async function draftFromRecording(recordingPath: string, purpose: AdBrief["purpose"] = "feature_demo"): Promise<{ brief: AdBriefInput; notInBrief: OmittedEvent[] }> {
+  const { events, palette, omitted = [] } = await analyzeRecording({ videoPath: recordingPath, maxEvents: 12 });
+  const moments: MomentConfig[] = events.map((event) => {
     const isResult = event.kind === "screen";
     return {
-      id: `change-${i + 1}`, kind: isResult ? "result" : "action", rect: event.rect,
+      id: event.id, kind: isResult ? "result" : "action", rect: event.rect,
       startSec: isResult ? event.endSec : event.startSec, ...(isResult ? {} : { endSec: event.endSec }),
       check: "Found by a computer. Look at it: does it matter, and is it an action or a result? Name it, narrow rect to what counts, and take this field out.",
     };
   });
   const brand = palette.accentRgb[0];
-  return { purpose, recording: { path: recordingPath, moments }, ...(brand ? { brandRgb: brand } : {}), copy: { hook: [], moments: {} } };
+  return { brief: { purpose, recording: { path: recordingPath, moments }, ...(brand ? { brandRgb: brand } : {}), copy: { hook: [], moments: {} } }, notInBrief: omitted };
 }

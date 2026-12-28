@@ -12,7 +12,7 @@ import { renderSceneVideo, renderVideo, type CutPipeline } from "../render/rende
 import { type SceneConfigV2Input, sceneConfigV2Schema } from "../scene/schema.js";
 import { digest, media, prepare, probe } from "./project.js";
 import { checkPopout, auditSequence, auditRender, type AuditBrief } from "./audit.js";
-import { composeCut, bandOf } from "./composition.js";
+import { composeCut, bandOf, laidOut } from "./composition.js";
 import { heldFrames, outputFrames } from "./schema.js";
 import type { SequenceInput, Cut } from "./schema.js";
 
@@ -155,7 +155,7 @@ async function run(options: SequenceOptions) {
             c.kind === "graphic"
               ? { ...c, background: bg }
               : {
-                  ...c,
+                  ...laidOut(s, c),
                   id: undefined,
                   band: undefined,
                   holdSec: undefined,
@@ -193,7 +193,7 @@ async function run(options: SequenceOptions) {
       const popouts: CutPipeline["popouts"] = new Map();
       const planned: SceneConfigV2Input["shots"] = list.map(({ c, hit }, i) => {
         if (hit || c.kind !== "device") return { kind: "graphic", id: c.id, durationSec: c.durationSec };
-        const { popout, deviceId, band, holdSec, screenSegment, ...shot } = c;
+        const { popout, deviceId, band, holdSec, screenSegment, ...shot } = laidOut(s, c);
         if (popout) popouts.set(i, popout);
         const segment = { ...screenSegment, keepAudio: false };
         const config = deviceId

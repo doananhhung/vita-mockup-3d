@@ -1,5 +1,17 @@
 # Changelog
 
+## 3.0.0-rc.8 (candidate)
+
+- Add `emphasis` to the shots of a 2.0 scene: rings and lifted cards that stay on the real UI while the phone turns, moves or comes closer. Several in one shot, on any phone, with fixed regions, tracks or following of vertical scrolling. The followed patch and the marked region can differ.
+- `validate`, `critique` and `render` check every emphasis before rendering, report all problems at once and suggest a change that works. A card next to its own source in view is reported and can be kept on purpose.
+- Stills, contact sheets and probes draw cards and rings as the video does. A sequence preview no longer loses the part of a card outside the phone when phones are layered.
+- Cache Step 2 for each shot and the finished pictures between hard cuts, so an edit draws only what it changes and leaves other frames as they were. Results list `shotsRendered` and `partsReused`. Highlights of `renderVideo` use the cache too.
+- Slides and zooms between shots are drawn when the Step 2 cache is off. They were fades before.
+- `renderVideo` refuses highlights for a shot that does not exist.
+- `analyze-app` and `direct --draft` name changes alike (`change-7`), list those they leave out and the separate places inside one change. `analyze-app --events` shows chosen ones.
+- Sequence bands: `layout: "full"` keeps the background whole and moves the phone. Bands without it keep their picture and report `BAND_EDGE`.
+- The first page of AGENT_GUIDE is enough to start. Add `guide scene`, `emphasis`, `editing` and `troubleshooting`.
+
 ## 3.0.0-rc.7 (candidate)
 
 - Showcase check finds cards that cannot be drawn, with the same decision as the renderer. Errors list every failing shot with its frame, reason, measured value, limit and a checked change of the card.

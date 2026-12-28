@@ -138,7 +138,7 @@ test("the compact schema reference names only fields, values and ranges the sche
   const prose = new Set(("command lists all string the devices max override with per shot for shots without their own or bpm total " +
     "number boolean graphic has no phone preferred over as shares of screen computes readable close up times in seconds " +
     "recording and its pixels needs at root sizes scale short side timing default whole placement inline accent " +
-    "highlight style animation every clip is heard a x y w h s").split(" "));
+    "highlight style animation every clip is heard a x y w h s ring card frame").split(" "));
   const bare = reference.replace(/^##.*$/gm, "").replace(/"[^"]*"|\([^()]*\)|`[^`]*`|\*[^*]*\*/g, " ");
   const words = bare.match(/\b[a-z][A-Za-z0-9]*\b/g);
   assert.deepEqual([...new Set(words.filter((word) => !keys.has(word) && !prose.has(word)))], []);

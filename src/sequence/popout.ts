@@ -3,7 +3,7 @@ import type { ScreenPicture } from "../media/screen.js";
 import type { CachedPass1Frame } from "../render/cache.js";
 import type { Popout } from "./schema.js";
 
-type Box = [number, number, number, number];
+export type Box = [number, number, number, number];
 export interface LiveCard {
   rows?: Record<number, number>;
   device: string;
@@ -33,7 +33,7 @@ export interface ProjectedCard {
   effect: Popout;
   fit: ScreenFit;
 }
-type Matrix = [
+export type Matrix = [
   number,
   number,
   number,
@@ -68,7 +68,7 @@ function inverse([a, b, c, d, e, f, g, h, i]: Matrix): Matrix | null {
     a * e - b * d,
   ].map((v) => v / det) as Matrix;
 }
-function project(m: Matrix, x: number, y: number) {
+export function project(m: Matrix, x: number, y: number) {
   const z = m[6] * x + m[7] * y + m[8];
   return [
     (m[0] * x + m[1] * y + m[2]) / z,
@@ -141,6 +141,39 @@ export function surfaceOf(body: CachedPass1Frame): CardSurface {
   };
 }
 
+/** The region in one frame of the shot. A followed region that was not found is `undefined`, never guessed. */
+export function regionAt({ effect, live, clock, indices }: ProjectedCard, localFrame: number): Box | undefined {
+  if (live?.rows) {
+    const top = live.rows[indices![localFrame]!];
+    return top === undefined ? undefined : [effect.rect[0], top, effect.rect[2], effect.rect[3]];
+  }
+  return live ? atTime(live, clock![localFrame]!) : effect.rect;
+}
+/** From fractions of the recording to fractions of the glass. */
+export function glassMap({ source, visibleSource: v, screenRect: r, texture }: ScreenFit) {
+  return {
+    u: (a: number) => (r.x + ((a * source.width - v.x) * r.width) / v.width) / texture.width,
+    b: (a: number) => (r.y + ((a * source.height - v.y) * r.height) / v.height) / texture.height,
+  };
+}
+/** The flat part of the main display that faces the camera and holds this stretch of its width. */
+export function flatFace(surface: CardSurface, left: number, right: number) {
+  const face = surface.screens.find((f) => f.screen_id === 0 && f.visible && f.u_range[0] <= left && f.u_range[1] >= right);
+  const inv = face && inverse(face.homography_px_to_uv);
+  return face && inv ? { matrix: face.homography_px_to_uv, inv } : undefined;
+}
+/** Mixes a colour over a pixel of an RGB picture, or of an RGBA one that may be transparent. */
+export function mixPixel(out: Uint8Array, at: number, stride: number, r: number, g: number, b: number, alpha: number) {
+  const under = stride === 4 ? out[at + 3]! / 255 : 1;
+  const total = alpha + under * (1 - alpha);
+  if (!(total > 0)) return;
+  const over = under === 1 ? alpha : alpha / total;
+  out[at] = Math.round(out[at]! * (1 - over) + r * over);
+  out[at + 1] = Math.round(out[at + 1]! * (1 - over) + g * over);
+  out[at + 2] = Math.round(out[at + 2]! * (1 - over) + b * over);
+  if (under !== 1) out[at + 3] = Math.round(total * 255);
+}
+
 /** Places a card in one frame, without drawing. The renderer and the check share this decision. */
 export function placePopout(
   { effect, fit, live, clock, indices }: ProjectedCard,
@@ -158,19 +191,10 @@ export function placePopout(
     ...detail,
   });
   if (!hasPicture) return miss("NO_PICTURE");
-  // A missing measurement must never interpolate through an occlusion.
-  let box = effect.rect;
-  if (live?.rows) {
-    const top = live.rows[indices![localFrame]!];
-    if (top === undefined) return { state: "idle" as const };
-    box = [box[0], top, box[2], box[3]];
-  } else if (live) box = atTime(live, clock![localFrame]!);
+  const box = regionAt({ effect, fit, ...(live ? { live } : {}), ...(clock ? { clock } : {}), ...(indices ? { indices } : {}) }, localFrame);
+  if (!box) return { state: "idle" as const };
   const [x, y, w, h] = box,
-    { source, visibleSource: v, screenRect: r, texture } = fit;
-  const u = (a: number) =>
-    (r.x + ((a * source.width - v.x) * r.width) / v.width) / texture.width;
-  const b = (a: number) =>
-    (r.y + ((a * source.height - v.y) * r.height) / v.height) / texture.height;
+    { u, b } = glassMap(fit);
   const left = u(x),
     right = u(x + w),
     top = b(y),
@@ -182,17 +206,9 @@ export function placePopout(
     ["bottom", bottom, 1],
   ] as const)
     if (limit ? measured > 1 : measured < 0) return miss("OUTSIDE_PICTURE", { at, measured, limit });
-  const face = surface.screens.find(
-    (f) =>
-      f.screen_id === 0 &&
-      f.visible &&
-      f.u_range[0] <= left &&
-      f.u_range[1] >= right,
-  );
-  if (!face) return miss("NO_FLAT_FACE");
-  const matrix = face.homography_px_to_uv,
-    inv = inverse(matrix);
-  if (!inv) return miss("NO_FLAT_FACE");
+  const flat = flatFace(surface, left, right);
+  if (!flat) return miss("NO_FLAT_FACE");
+  const { matrix, inv } = flat;
   const corners = [
     [left, top],
     [right, top],
@@ -299,9 +315,6 @@ export function drawPopout(
   }
   const live = card.live;
   const { effect, u, b, left, right, top, bottom, matrix, inv, cx, cy, f, scale, dx, dy, l, a, endX, endY } = place;
-  const mix = (i: number, c: number, alpha: number) => {
-    out[i] = Math.round(out[i]! * (1 - alpha) + c * alpha);
-  };
   const shade = Math.max(1, Math.round(height * 0.007 * f));
   const radius =
     Math.min(right - left, ((bottom - top) * pic.height) / pic.width) *
@@ -338,9 +351,7 @@ export function drawPopout(
           0.19 *
           f *
           Math.max(0, Math.min(1, 0.5 + mask(u, v) / Math.max(radius * 2, 1)));
-        if (alpha > 0)
-          for (let ch = 0; ch < 3; ch++)
-            mix((y * width + x) * stride + ch, 0, alpha);
+        if (alpha > 0) mixPixel(out, (y * width + x) * stride, stride, 0, 0, 0, alpha);
       }
   }
   for (let j = a; j < Math.min(height, endY + shade); j++)
@@ -356,8 +367,7 @@ export function drawPopout(
           0,
           Math.min(1, 0.5 + mask(su, sv) / Math.max(1, radius)),
         );
-        if (shadow > 0)
-          for (let k = 0; k < 3; k++) mix(idx + k, 0, 0.22 * f * shadow);
+        if (shadow > 0) mixPixel(out, idx, stride, 0, 0, 0, 0.22 * f * shadow);
         continue;
       }
       const tx = Math.max(0, Math.min(pic.width - 1, u * pic.width - 0.5)),
@@ -366,19 +376,16 @@ export function drawPopout(
         iy = Math.floor(ty),
         fx = tx - ix,
         fy = ty - iy;
-      for (let k = 0; k < 3; k++) {
+      const colour = (k: number) => {
         const line = (row: number) =>
           pic.buffer[3 * (row * pic.width + ix) + k]! * (1 - fx) +
           pic.buffer[
             3 * (row * pic.width + Math.min(ix + 1, pic.width - 1)) + k
           ]! *
             fx;
-        mix(
-          idx + k,
-          line(iy) * (1 - fy) + line(Math.min(iy + 1, pic.height - 1)) * fy,
-          (live ? 1 : f) * Math.min(1, edge),
-        );
-      }
+        return line(iy) * (1 - fy) + line(Math.min(iy + 1, pic.height - 1)) * fy;
+      };
+      mixPixel(out, idx, stride, colour(0), colour(1), colour(2), (live ? 1 : f) * Math.min(1, edge));
     }
   // Both anchors originate in the recording, including fit and crop.
   const tap = effect.tap;
@@ -405,8 +412,7 @@ export function drawPopout(
         const alpha =
           (1 - progress) *
           Math.max(0, Math.min(1, thickness + 0.5 - Math.abs(d - radius)));
-        for (let ch = 0; ch < 3; ch++)
-          mix((j * width + i) * stride + ch, 255, alpha);
+        mixPixel(out, (j * width + i) * stride, stride, 255, 255, 255, alpha);
       }
   }
   return true;

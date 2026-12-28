@@ -1,4 +1,5 @@
 import { mkdtemp, rm } from "node:fs/promises";
+import { checkEmphasis, type EmphasisIssueCode } from "../render/card-check.js";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { resolveRuntimeConfig, type RuntimeConfig } from "../config.js";
@@ -29,6 +30,7 @@ import {
 import { findUnstatedPurpose, type IssueFix, type MomentIssueCode } from "./moments.js";
 
 export type CritiqueIssueCode =
+  | EmphasisIssueCode
   | MomentIssueCode
   | "RECORDING_NOT_LISTED"
   | "TEXT_COVERS_APP"
@@ -58,6 +60,7 @@ export interface CritiqueIssue {
   shotId?: string;
   overlayId?: string;
   momentId?: string;
+  emphasisId?: string;
   timeSec?: number;
   measuredValue: string;
   threshold: string;
@@ -880,6 +883,9 @@ export async function critiqueScene(options: CritiqueSceneOptions): Promise<Crit
   }));
   for (const issue of (await checkMoments(timeline, options.runtime)).issues) issues.push({ ...issue, severity: "error" });
   for (const issue of await checkStaging(timeline, options.runtime)) issues.push({ ...issue, severity: "warning" });
+  for (const { code, severity, shotId, timeSec, measured, limit, message, suggestedFix, emphasisId } of await checkEmphasis(timeline, runtime)) {
+    issues.push({ code, severity, shotId, emphasisId, timeSec, measuredValue: measured === undefined ? message : String(measured), threshold: limit === undefined ? "the whole region in view" : String(limit), message, suggestedFix });
+  }
   for (const issue of findUnstatedPurpose(timeline)) issues.push({ ...issue, severity: "error" });
   // Without a purpose it is an error already.
   const unlisted = timeline.recordings.length === 0 && timeline.purpose ? timeline.shots.find((shot) => shot.action) : undefined;

@@ -6,17 +6,17 @@ Available in 3.0.0-rc.5. Example fields for a silent device or footage cut at 10
 
 ```json
 {
-  "band": {"edge":"top","size":0.18,"font":64,"text":"Save a note","fg":"#ffffff","bg":"#162044"},
+  "band": {"layout":"full","edge":"top","size":0.18,"font":64,"text":"Save a note","fg":"#ffffff"},
   "holdSec":0.5
 }
 ```
 
-- The band reserves 10–45% of picture height above or below the scaled picture. Set font in output pixels. Optional detail adds a smaller line. Text overflow blocks rendering. Optional evidence [start,end] in source seconds must contain the active source interval. Check meaning against the footage yourself.
+- The band reserves 10–45% of picture height above or below the phone. With `"layout": "full"` the background fills the frame and the phone moves into the room that is left; `bg` is an optional soft shade behind the text. Use it in every new device cut. In a close-up the phone still passes behind the text, so set `bg` or stay further away. Projects without `layout` keep their old picture, in which the whole cut is made smaller and an edge shows (`BAND_EDGE`); footage always works that way and needs `bg`. Set font in output pixels. Optional detail adds a smaller line. Text overflow blocks rendering. Optional evidence [start,end] in source seconds must contain the active source interval. Check meaning against the footage yourself.
 - durationSec is playback time. holdSec adds whole frames of the final picture, up to 30 seconds within the 60-second sequence limit. Omit it for any sequence retaining audio. Adjacent matching bands share reading time. Review font size, contrast, cuts and the actual first and last frames on a phone.
 - On a device cut, optional popout fields include destination [x,y] (centre in the unbanded frame), shadow "layered" and tap {"anchor":"card","point":[0.5,0.45],"timeSec":0.5}. Specify point in normalized source coordinates within rect, and time in local playback seconds within the effect. Use "screen" to keep the marker on the original UI. The effect does not detect taps.
 - Reuse the private cache for copy edits. A band is applied after base cut reuse. The final file still needs encoding. Use --cut-cache-mib 0 to disable encoded reuse. Reported geometry and encoded sizes are disk usage, not peak RAM. CACHE_REVIEW means you should compare reused cuts against source and prior findings.
 
-Use `sequence/v1` for straight cuts between a phone, full-frame footage and graphic cards. Keep scene 2.0 for existing projects, stills, transitions, multiple devices, fold animation, separate cover content or a mixed soundtrack. Do not convert a scene by dropping unsupported fields.
+Use `sequence/v1` for straight cuts between a phone, full-frame footage and graphic cards. Use a 2.0 scene for everything else, such as stills, transitions, multiple devices, fold animation, separate cover content or a mixed soundtrack. Do not convert a scene by dropping unsupported fields.
 
 ## Start with the brief
 

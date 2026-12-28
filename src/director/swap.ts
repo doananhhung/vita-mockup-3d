@@ -314,6 +314,33 @@ export async function swapRecording(options: SwapRecordingOptions): Promise<Swap
       if (shot.action.endSec > newEnd) openPoints.push(`Shot "${shot.id}" zooms to ${shot.action.startSec} to ${shot.action.endSec} s, but the new recording is only ${round(newEnd)} s long.`);
     }
   }
+  for (const shot of scene.shots as ShotInput[]) {
+    for (const item of shot.emphasis ?? []) {
+      const holder = shot.devices ? (item.device ? shot.devices.find((device) => device.id === item.device) : shot.devices[0]) : shot;
+      const change = shots.find((entry) => entry.shotId === shot.id);
+      const plays = holder?.screenSegment ?? shot.screenSegment;
+      if (!change || !plays || !samePath(plays.path, options.toPath)) continue;
+      // A part inside a moment that was found again moves with it.
+      const [x, y, w, h] = item.region;
+      const [px, py] = [(x + w / 2) * from.width, (y + h / 2) * from.height];
+      const near = matches.find((match) => {
+        const rect = match.rect && moments.find((moment) => moment.id === match.momentId)!.rect;
+        return rect && px >= rect[0] && px <= rect[0] + rect[2] && py >= rect[1] && py <= rect[1] + rect[3];
+      });
+      const old = near && scaleRect(moments.find((moment) => moment.id === near.momentId)!.rect!, from, to);
+      const carry = (region: readonly number[]): [number, number, number, number] => {
+        const rect = scaleRect([region[0]! * from.width, region[1]! * from.height, region[2]! * from.width, region[3]! * from.height], from, to);
+        const size = [Math.min(1, rect[2] / to.width), Math.min(1, rect[3] / to.height)] as const;
+        const at = [(rect[0] + (old ? near!.rect![0] - old[0] : 0)) / to.width, (rect[1] + (old ? near!.rect![1] - old[1] : 0)) / to.height] as const;
+        const place = (value: number) => Number(value.toFixed(5));
+        return [place(Math.max(0, Math.min(1 - size[0], at[0]))), place(Math.max(0, Math.min(1 - size[1], at[1]))), Math.floor(size[0] * 1e5) / 1e5, Math.floor(size[1] * 1e5) / 1e5];
+      };
+      item.region = carry(item.region);
+      if (item.follow) item.follow = { ...item.follow, atSec: round(Math.max(0, item.follow.atSec + change.shiftSec)), ...(item.follow.region ? { region: carry(item.follow.region) } : {}) };
+      if (item.track) item.track = item.track.map((point) => ({ atSec: round(Math.max(0, point.atSec + change.shiftSec)), region: carry(point.region) }));
+      openPoints.push(`Shot "${shot.id}": the ${item.type} "${item.id}" was carried over to ${JSON.stringify(item.region)}${near ? `, with the moment "${near.momentId}"` : ", at the same place as before"}. Look at a preview: it must still point at the same control.`);
+    }
+  }
   if (shared) scene.screenClip = { ...shared, path: options.toPath };
 
   scene.recordings = scene.recordings!.map((recording): RecordingConfig | (typeof recording) => {

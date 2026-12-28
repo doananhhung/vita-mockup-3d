@@ -1,12 +1,10 @@
-# Dream Agent · sequence/v1
+# Existing `sequence/v1` projects and filmed footage
 
-For a new ad choose the idea first with `vita-mockup-3d guide creative-direction`. For an edit skip this and change only the requested part.
-
-If the idea needs a live UI card that follows scrolling, use [showcase](showcase.md): silent, straight cuts, a single phone stays centred. Review the visible action, and the CTA if there is one, before delivery. For audio, footage or a sequence bundle, use the sequence workflow below.
+Start a new ad with the first page of `AGENT_GUIDE.md` (one 2.0 scene). Use this page for a project already made with `sequence/v1`, or when filmed footage has to stand between phone shots. For an edit change only the requested part.
 
 For sequence ads run `vita-mockup-3d sequence deliver scene.json v1 --cache .cuts --bundle`. Preserve the project, manifest and report together. For a revision use a fresh directory and the original build.
 
-On RC.5, use a [band](sequence.md#captions-and-timing) when copy would hide the UI. If it overflows, shorten the wording or request a layout change. Use holdSec only on a silent result that needs more reading time. Inspect CAMERA_JUMP in motion and verify a visible action before adding a tap marker. A cache hit saves rendering work but does not certify the result.
+Use a [band](sequence.md#captions-and-timing) with `"layout": "full"` when copy would hide the UI. If it overflows, shorten the wording or request a layout change. Use holdSec only on a silent result that needs more reading time. Inspect CAMERA_JUMP in motion and verify a visible action before adding a tap marker. A cache hit saves rendering work but does not certify the result.
 
 Use for a phone ad with footage, screen recordings or local graphic cards. Keep existing scene 2.0 projects on their original workflow. Work in a private directory with FFmpeg, ffprobe, the pinned package and @napi-rs/canvas. Check the installed build with `await getBuildInfo()`. Only use this workflow if `sequence --help` includes deliver.
 

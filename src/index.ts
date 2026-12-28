@@ -201,13 +201,13 @@ export {
   type RenderVideoResult,
 } from "./render/renderer.js";
 export { hashRecording, type IssueFix, type MomentIssue, type MomentIssueCode, type MomentReport, type MomentSighting } from "./director/moments.js";
-export { analyzeRecording, type AnalyzeRecordingOptions, type RecordingAnalysis, type RecordingEvent } from "./director/recording.js";
+export { analyzeRecording, type AnalyzeRecordingOptions, type OmittedEvent, type RecordingAnalysis, type RecordingEvent, type RecordingRegion } from "./director/recording.js";
 export { confirmRecordings, reviewMoments, swapRecording, type MomentMatch, type ReviewMomentsResult, type SwapRecordingResult } from "./director/swap.js";
 export {
   APPROVAL_PARTS, handoffScene, approveScene, compareWithApproval, isApproval, keepApprovedFiles, parseApprovalParts, restoreApproved,
   type ApprovalAllowance, type ApprovalChange, type ApprovalPart, type ApprovalReport, type RestoredScene, type SceneApproval,
 } from "./director/approved.js";
-export { adBriefSchema, directAd, draftBrief, type AdBrief, type AdBriefInput, type DirectAdOptions, type DirectAdResult, type DirectorDecision } from "./director/direct.js";
+export { adBriefSchema, directAd, draftBrief, draftFromRecording, type AdBrief, type AdBriefInput, type DirectAdOptions, type DirectAdResult, type DirectorDecision } from "./director/direct.js";
 export { improveScene, type ImproveRound, type ImproveSceneOptions, type ImproveSceneResult } from "./director/improve.js";
 export { reformatScene, type ReformatOptions, type ReformatResult } from "./director/reformat.js";
 export { renderFinal, type Acceptance, type RenderFinalOptions, type RenderFinalResult } from "./director/final.js";

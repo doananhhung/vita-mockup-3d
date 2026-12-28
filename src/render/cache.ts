@@ -137,6 +137,20 @@ export interface ComputeStep2CacheKeyParams {
   screenClipHashes: Array<{ shotIndex: number; deviceLayerId?: string; path: string; size: number; mtimeMs: number; segment?: ScreenSegmentConfig }>;
   bgImageHashes: Array<{ shotIndex: number; path: string; size: number; mtimeMs: number }>;
   runtime: Pick<RuntimeConfig, "anisoMaxTaps" | "glassReflectionIntensity" | "step2CacheCrf" | "videoPreset" | "maxScreenWidth">;
+  /** Rings and cards with the places found for them. */
+  emphasis?: unknown;
+}
+
+/** The key of one shot alone. Where the shot stands in the video, and the other shots, do not change its picture. */
+export function computeShotStep2CacheKey(params: Omit<ComputeStep2CacheKeyParams, "step1Keys"> & { shotIndex: number; step1Keys: string[] }): string {
+  const shot = params.timeline.shots[params.shotIndex]!;
+  const own = <T extends { shotIndex: number }>(items: T[]) => items.filter((item) => item.shotIndex === params.shotIndex).map((item) => ({ ...item, shotIndex: 0 }));
+  return computeStep2CacheKey({
+    ...params,
+    timeline: { ...params.timeline, totalFrames: shot.frameCount, shots: [shot] },
+    screenClipHashes: own(params.screenClipHashes),
+    bgImageHashes: own(params.bgImageHashes),
+  });
 }
 
 /**
@@ -144,7 +158,8 @@ export interface ComputeStep2CacheKeyParams {
  */
 export function computeStep2CacheKey(params: ComputeStep2CacheKeyParams): string {
   const payload = {
-    v: 6,
+    v: 7,
+    ...(params.emphasis === undefined ? {} : { emphasis: params.emphasis }),
     maxScreenWidth: params.runtime.maxScreenWidth,
     step1Keys: params.step1Keys,
     resolution: params.timeline.resolution,
@@ -321,7 +336,7 @@ export async function enforceSharedCacheDiskBudget(params: {
   cacheRootDir: string;
   maxDiskBytes: number;
   preserveStep1Keys?: Set<string>;
-  preserveStep2Key?: string;
+  preserveStep2Key?: string | ReadonlySet<string>;
 }): Promise<void> {
   if (params.maxDiskBytes <= 0) return;
   let entries: string[];
@@ -352,7 +367,7 @@ export async function enforceSharedCacheDiskBudget(params: {
   for (const item of items) {
     if (totalBytes <= params.maxDiskBytes) break;
     if (item.kind === "step1" && params.preserveStep1Keys?.has(item.key)) continue;
-    if (item.kind === "step2" && params.preserveStep2Key === item.key) continue;
+    if (item.kind === "step2" && (typeof params.preserveStep2Key === "string" ? params.preserveStep2Key === item.key : params.preserveStep2Key?.has(item.key))) continue;
     await rm(item.fullPath, { recursive: true, force: true });
     totalBytes -= item.bytes;
   }
@@ -403,7 +418,7 @@ export class Step2Cache {
   }
 
   async touchAndEnforceBudget(
-    preserveStep2Key?: string,
+    preserveStep2Key?: string | ReadonlySet<string>,
     preserveStep1Keys?: Set<string>,
   ): Promise<void> {
     await enforceSharedCacheDiskBudget({

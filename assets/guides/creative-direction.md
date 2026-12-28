@@ -21,6 +21,8 @@ Hai loại sau thì bỏ qua các phần còn lại.
 5. Phần nào của nguồn chứng minh thông điệp? Với video, ghi mốc giây. Với ảnh chụp màn hình, ghi tên ảnh và vùng hình.
 6. Chiếc điện thoại đóng vai trò gì: nhân vật chính, bằng chứng, nơi câu chuyện đi qua, hay chỉ xuất hiện đúng lúc cần?
 7. Xem xong, họ nên nhớ hoặc làm gì?
+8. Điều gì trong sản phẩm có thể trở thành ý tưởng hình ảnh xuyên suốt?
+9. Nền, camera, nhịp và chữ thay đổi thế nào để phục vụ ý đó? Thứ gì không phục vụ thì bỏ.
 
 Lời khẳng định nào không có trong nguồn hoặc yêu cầu thì đổi hoặc bỏ. Không bịa tính năng, số liệu, giá hay ưu đãi.
 
@@ -42,7 +44,7 @@ Mặc định tự duyệt ý tưởng. Chỉ hỏi khi người dùng muốn th
 
 Các câu hỏi giúp tự kiểm tra, dùng khi phù hợp:
 
-- Ý tưởng đã dùng điều riêng của sản phẩm này chưa, hay gắn vào ứng dụng nào cũng được?
+- Đổi tên và màu sang một ứng dụng khác, video có còn dùng được không? Nếu còn, ý tưởng chưa dùng điều riêng của sản phẩm này.
 - Mỗi cảnh có thêm điều gì cho câu chuyện hoặc cảm xúc không?
 - Nếu câu chuyện dựa vào hình, tắt tiếng và che chữ có còn hiểu không? Video chủ đích dựa vào chữ hoặc giọng đọc thì kiểm tra chữ đủ thời gian đọc và lời rõ.
 - Chuyển động có giúp người xem thấy hoặc cảm nhận điều cần nhớ không?

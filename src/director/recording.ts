@@ -9,6 +9,9 @@ import { drawSheet, type SheetCell } from "./sheet.js";
 export type RecordingRect = [x: number, y: number, width: number, height: number];
 
 export interface RecordingEvent {
+  /** `change-1` is the first change of the recording. It does not depend on how many are listed. */
+  id: string;
+  /** The number in `id`. */
   index: number;
   /** `local`: one part of the picture changes, such as typing or a tap. `screen`: much of it does, such as a new page or scrolling. */
   kind: "local" | "screen";
@@ -17,11 +20,22 @@ export interface RecordingEvent {
   endSec: number;
   /** The part that changes, in pixels of the recording. */
   rect: RecordingRect;
+  /** The separate places inside `rect`, such as a switch and a price far from it, the largest first. Only for a `local` change with more than one. */
+  regions?: RecordingRegion[];
   /** How long the picture then stays as it is. */
   stillSec: number;
   /** Largest share of the picture that differs between two frames. */
   changedShare: number;
 }
+
+export interface RecordingRegion {
+  rect: RecordingRect;
+  startSec: number;
+  endSec: number;
+}
+
+/** A change that is not in `events`, short enough to read them all. */
+export type OmittedEvent = Pick<RecordingEvent, "id" | "kind" | "startSec" | "endSec" | "rect" | "changedShare">;
 
 export interface RecordingPalette {
   mood: "dark" | "mid" | "light";
@@ -35,6 +49,8 @@ export interface AnalyzeRecordingOptions {
   /** A picture of the recording before and after every event, with its first and last frame. */
   outputPath?: string | undefined;
   maxEvents?: number | undefined;
+  /** Lists these changes and no others, by `id`. */
+  eventIds?: string[] | undefined;
   cellWidth?: number | undefined;
   overwrite?: boolean | undefined;
 }
@@ -48,6 +64,8 @@ export interface RecordingAnalysis {
   events: RecordingEvent[];
   /** Events left out because there are more than `maxEvents`; the smallest go first. */
   omittedEvents: number;
+  /** Those events. Small ones can matter most, such as a switch: ask for them with `eventIds`. */
+  omitted?: OmittedEvent[];
   palette: RecordingPalette;
   outputPath?: string;
 }
@@ -119,10 +137,19 @@ interface Change {
   frame: number;
   share: number;
   box: { left: number; top: number; right: number; bottom: number };
+  /** Changed cells of `CELL` pixels: how many pixels in each, by row and column. */
+  cells: Map<number, number>;
 }
+
+const CELL = 5;
+/** Cells this far apart belong to one place, so the letters of a word stay together. */
+const NEAR_CELLS = 3;
+const MAX_REGIONS = 8;
+const CELL_ROW = 4096;
 
 function compareFrames(before: Uint8Array, after: Uint8Array, width: number, frame: number): Change | null {
   const box = { left: Infinity, top: Infinity, right: -1, bottom: -1 };
+  const cells = new Map<number, number>();
   let count = 0;
   for (let i = 0, px = 0; i < after.length; i += 3, px++) {
     if (!differs(before, after, i)) continue;
@@ -133,11 +160,43 @@ function compareFrames(before: Uint8Array, after: Uint8Array, width: number, fra
     if (x > box.right) box.right = x;
     if (y < box.top) box.top = y;
     box.bottom = y;
+    const cell = Math.floor(y / CELL) * CELL_ROW + Math.floor(x / CELL);
+    cells.set(cell, (cells.get(cell) ?? 0) + 1);
   }
-  return count < MIN_CHANGED_PX ? null : { frame, share: count / (after.length / 3), box };
+  return count < MIN_CHANGED_PX ? null : { frame, share: count / (after.length / 3), box, cells };
 }
 
 const round = (value: number): number => Number(value.toFixed(3));
+
+/** The places that changed, apart from each other. */
+function separatePlaces(group: Change[]): Array<{ box: Change["box"]; first: number; last: number }> {
+  const all = new Map<number, { count: number; first: number; last: number }>();
+  for (const { cells, frame } of group) for (const [cell, count] of cells) {
+    const known = all.get(cell);
+    if (known) { known.count += count; known.last = frame; } else all.set(cell, { count, first: frame, last: frame });
+  }
+  const places: Array<{ box: Change["box"]; first: number; last: number; count: number }> = [];
+  const left = new Set(all.keys());
+  for (const start of all.keys()) {
+    if (!left.delete(start)) continue;
+    const place = { box: { left: Infinity, top: Infinity, right: -1, bottom: -1 }, first: Infinity, last: -1, count: 0 };
+    const queue = [start];
+    for (let cell = queue.pop(); cell !== undefined; cell = queue.pop()) {
+      const [x, y] = [cell % CELL_ROW, Math.floor(cell / CELL_ROW)];
+      const { count, first, last } = all.get(cell)!;
+      place.count += count;
+      place.first = Math.min(place.first, first);
+      place.last = Math.max(place.last, last);
+      place.box = { left: Math.min(place.box.left, x * CELL), top: Math.min(place.box.top, y * CELL), right: Math.max(place.box.right, x * CELL + CELL - 1), bottom: Math.max(place.box.bottom, y * CELL + CELL - 1) };
+      for (let dy = -NEAR_CELLS; dy <= NEAR_CELLS; dy++) for (let dx = -NEAR_CELLS; dx <= NEAR_CELLS; dx++) {
+        const next = (y + dy) * CELL_ROW + x + dx;
+        if (x + dx >= 0 && y + dy >= 0 && left.delete(next)) queue.push(next);
+      }
+    }
+    if (place.count >= MIN_CHANGED_PX) places.push(place);
+  }
+  return places.sort((a, b) => b.count - a.count).slice(0, MAX_REGIONS);
+}
 
 function groupChanges(changes: Change[], times: readonly number[], endSec: number, scale: { x: number; y: number }, source: { width: number; height: number }): RecordingEvent[] {
   const groups: Change[][] = [];
@@ -152,17 +211,23 @@ function groupChanges(changes: Change[], times: readonly number[], endSec: numbe
     if (group && same && pause <= PAUSE_SEC) group.push(change);
     else groups.push([change]);
   }
+  const inRecording = (box: Change["box"]): RecordingRect => {
+    const left = Math.max(0, Math.floor((box.left - 2) * scale.x));
+    const top = Math.max(0, Math.floor((box.top - 2) * scale.y));
+    const right = Math.min(source.width, Math.ceil((box.right + 3) * scale.x));
+    const bottom = Math.min(source.height, Math.ceil((box.bottom + 3) * scale.y));
+    return [left, top, right - left, bottom - top];
+  };
   return groups.map((group, i) => {
     const last = group.at(-1)!;
-    const left = Math.max(0, Math.floor((Math.min(...group.map((c) => c.box.left)) - 2) * scale.x));
-    const top = Math.max(0, Math.floor((Math.min(...group.map((c) => c.box.top)) - 2) * scale.y));
-    const right = Math.min(source.width, Math.ceil((Math.max(...group.map((c) => c.box.right)) + 3) * scale.x));
-    const bottom = Math.min(source.height, Math.ceil((Math.max(...group.map((c) => c.box.bottom)) + 3) * scale.y));
+    const isLocal = !group.some(isScreen);
+    const places = isLocal ? separatePlaces(group) : [];
     const next = groups[i + 1]?.[0];
     return {
-      index: i + 1, kind: group.some(isScreen) ? "screen" as const : "local" as const,
+      id: `change-${i + 1}`, index: i + 1, kind: isLocal ? "local" as const : "screen" as const,
       startSec: round(times[group[0]!.frame]!), endSec: round(times[last.frame]!),
-      rect: [left, top, right - left, bottom - top] satisfies RecordingRect as RecordingRect,
+      rect: inRecording({ left: Math.min(...group.map((c) => c.box.left)), top: Math.min(...group.map((c) => c.box.top)), right: Math.max(...group.map((c) => c.box.right)), bottom: Math.max(...group.map((c) => c.box.bottom)) }),
+      ...(places.length > 1 ? { regions: places.map(({ box, first, last: end }) => ({ rect: inRecording(box), startSec: round(times[first]!), endSec: round(times[end]!) })) } : {}),
       stillSec: round((next ? times[next.frame]! : endSec) - times[last.frame]!),
       changedShare: Number(Math.max(...group.map((c) => c.share)).toFixed(4)),
     };
@@ -221,8 +286,11 @@ export async function analyzeRecording(options: AnalyzeRecordingOptions): Promis
   });
   const all = groupChanges(changes, times, probe.timeline.endSec, { x: width / size.width, y: height / size.height }, { width, height });
   const maxEvents = Math.max(1, Math.round(options.maxEvents ?? DEFAULT_MAX_EVENTS));
-  const kept = new Set([...all].sort((a, b) => b.changedShare * (b.endSec - b.startSec + 0.1) - a.changedShare * (a.endSec - a.startSec + 0.1)).slice(0, maxEvents));
-  const events = all.filter((event) => kept.has(event)).map((event, i) => ({ ...event, index: i + 1 }));
+  const unknown = options.eventIds?.filter((id) => !all.some((event) => event.id === id)) ?? [];
+  if (unknown.length > 0) throw new Error(`There is no ${unknown.join(", ")} in this recording. It has change-1 to change-${all.length}.`);
+  const kept = options.eventIds ? new Set(all.filter((event) => options.eventIds!.includes(event.id))) : new Set([...all].sort((a, b) => b.changedShare * (b.endSec - b.startSec + 0.1) - a.changedShare * (a.endSec - a.startSec + 0.1)).slice(0, maxEvents));
+  const events = all.filter((event) => kept.has(event));
+  const omitted = all.filter((event) => !kept.has(event)).map(({ id, kind, startSec, endSec, rect, changedShare }) => ({ id, kind, startSec, endSec, rect, changedShare }));
 
   const lastFrame = times.length - 1;
   const settled = [...new Set([0, ...events.map((event) => recording.indexAt(event.endSec)), lastFrame])].sort((a, b) => a - b);
@@ -231,7 +299,7 @@ export async function analyzeRecording(options: AnalyzeRecordingOptions): Promis
   if (options.outputPath) await drawAnalysis(recording, events, { ...options, outputPath: options.outputPath });
   return {
     media: probe.info, durationSec: round(probe.timeline.endSec), frameCount: times.length, lastFrameSec: round(times[lastFrame]!),
-    events, omittedEvents: all.length - events.length, palette: readPalette(pictures),
+    events, omittedEvents: omitted.length, ...(omitted.length > 0 ? { omitted } : {}), palette: readPalette(pictures),
     ...(options.outputPath ? { outputPath: options.outputPath } : {}),
   };
 }

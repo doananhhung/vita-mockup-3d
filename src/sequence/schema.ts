@@ -40,7 +40,9 @@ const composition = {
       detail: line.optional(),
       font: z.number().int().positive().max(1024),
       fg: colour,
-      bg: colour,
+      bg: colour.optional(),
+      /** `full`: the background fills the frame and the phone moves into the room beside the text; `bg` is then an optional soft shade behind the text. Without it the finished cut is made smaller, as before 3.0.0-rc.8, which leaves an edge where the background is not one plain colour. */
+      layout: z.enum(["full"]).optional(),
       evidence: z.tuple([time, time]).optional(),
     })
     .optional(),
@@ -113,6 +115,10 @@ export const sequenceSchema = z
       const frames = s.durationSec * fps;
       if (Math.round(frames) < 1 || Math.abs(frames - Math.round(frames)) > 1e-6)
         issue("Align duration to whole frames");
+      if (s.kind !== "graphic" && s.band) {
+        if (s.band.layout !== "full" && !s.band.bg) issue("band.bg is needed unless band.layout is \"full\"");
+        if (s.band.layout === "full" && s.kind === "footage") issue("band.layout \"full\" needs a phone; footage has no phone to move");
+      }
       if (s.kind === "graphic") {
         if (s.overlays.some((o) => o.shotId && o.shotId !== s.id)) issue("Overlay must belong to its own cut");
         continue;

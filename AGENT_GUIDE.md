@@ -1,26 +1,58 @@
 # AGENT_GUIDE.md: Operating `vita-mockup-3d` in Vita Dream Sandbox
 
-**New ad? Decide the idea first.** Run `npx vita-mockup-3d guide creative-direction`, then choose the workflow under [Make an ad](#make-an-ad). For a variation or an edit, change only what was asked.
+Makes 3D phone ads from an app or website recording or screenshot, on CPU. You choose the idea, shots, camera, colours, text and sound; the package draws them and checks them. **This first page is enough to start.** Shell output may be cut at about 4,000 characters, so read further pages one at a time with `guide <topic>`.
 
-If the idea needs a live UI card that follows scrolling, use [showcase](docs/showcase.md): silent, straight cuts, a single phone stays centred. Review the visible action and the CTA before delivery. For audio, footage or a sequence bundle, use the sequence workflow below.
+**1. Decide the idea.** New ad: `npx vita-mockup-3d guide creative-direction`. Variation or edit: change only what was asked, see `guide editing`.
 
-For a recording with a caption outside the UI, use a [sequence band](docs/sequence.md#captions-and-timing). Check the installed version first. The examples with bands, holds and moving cards require 3.0.0-rc.5 or a compatible later build.
+**2. Look at the source.** `npx vita-mockup-3d analyze-app app.mp4 --out changes.png` lists every change with its time and place in pixels. A small one can matter most.
 
-For sequence ads start with the [short Agent workflow](docs/agent-quickstart.md). Use sequence deliver to render, check and review in one command.
+**3. Write one 2.0 scene.** It does free cameras, one to four phones, own backgrounds, text, transitions, sound, rings around the real UI and cards lifted from the moving recording.
 
-Before writing a timeline, read [Sequence workflow](docs/sequence.md) for mixed footage, projected UI, variants and brief checks. Preserve existing 2.0 scenes.
+```json
+{
+  "schemaVersion": "2.0", "purpose": "feature_demo", "resolution": { "width": 1080, "height": 1920 },
+  "background": { "type": "radial_gradient", "innerRgb": [40, 96, 120], "outerRgb": [8, 22, 34] },
+  "recordings": [{ "path": "app.mp4", "moments": [{ "id": "saved", "kind": "result", "startSec": 2, "rect": [60, 900, 960, 240] }] }],
+  "shots": [
+    { "id": "hook", "kind": "graphic", "durationSec": 1.2 },
+    { "id": "proof", "durationSec": 3, "viewport": { "centerX": 0.5, "centerY": 0.6, "heightRatio": 0.7 },
+      "motion": { "preset": "gentle_float" }, "screenSegment": { "path": "app.mp4", "startSec": 1 },
+      "emphasis": [{ "id": "result", "type": "ring", "region": [0.06, 0.38, 0.88, 0.11], "startSec": 1 }] }
+  ],
+  "overlays": [
+    { "id": "t1", "kind": "headline", "slot": "center", "shotId": "hook", "text": "Say *one thing*" },
+    { "id": "t2", "kind": "headline", "slot": "top_safe", "shotId": "proof", "text": "Then show it" }
+  ]
+}
+```
+
+This shows the format, not a structure to copy. Fields: `schema scene`, `schema shot`, `schema overlay`, `schema audio`.
+
+**4. Check, look, render.**
+
+```bash
+npx vita-mockup-3d validate scene.json --critique
+npx vita-mockup-3d moments scene.json --out moments.png
+npx vita-mockup-3d moments scene.json --confirm --save scene.v1.json
+npx vita-mockup-3d contact-sheet --scene scene.v1.json --out sheet.png
+npx vita-mockup-3d render --scene scene.v1.json --out final.mp4
+```
+
+Look at `moments.png` before you confirm. Until then `validate` reports `RECORDING_NOT_CONFIRMED`; that is expected. `probe --scene scene.v1.json --time 2.5 --out probe.png` draws one full frame. Watch the finished MP4 before you deliver it, and deliver as many videos as were asked for.
+
+**More pages:** `guide scene` (camera, layout, one take over several shots, two-colour text), `guide emphasis` (rings, cards, scrolling UI), `guide editing`, `guide troubleshooting`, `guide camera-and-shots`, `guide color-and-background`, `guide typography`, `guide audio-and-music`.
+
+**Other formats, only when a 2.0 scene cannot do it:** [sequence](docs/sequence.md) puts filmed footage between phone shots. [showcase](docs/showcase.md) and `sequence` stay for projects already made with them.
+
+## Install, versions and hand over
 
 For a new Dream project using npm, follow [Install, verify and render](docs/dream-npm.md). Run commands in a fresh private project directory. Use `npm install vita-mockup-3d@rc` for the release candidate. Verify the installed version with `node --input-type=module -e "import {getBuildInfo} from 'vita-mockup-3d'; console.log(JSON.stringify(await getBuildInfo()))"`. Calling JSON.stringify on the Promise directly prints `{}`.
 
 For a trusted bundle with setup.mjs, run `node setup.mjs` before editing and use the CLI path it prints. For new direct and compose scenes, recordings default to safe fit with white padding. Check displayRisks and review sampled frames before delivery.
 
-### When a check or render fails
-
-Read the shot, reason and suggestion in the error and change only that. If the same shot fails for the same reason twice, stop repeating small edits: change the approach (camera, timing or layout), or tell the user what failed and what you tried. Never drop or replace something the user asked for just to make a render pass.
-
 ### Verify claims against the final MP4
 
-For each caption about a selected option, price or completed action, identify the supporting UI state in the recording. On the exported timeline inspect the first and last visible caption frames, both sides of each UI change and any transition in between. Include fades and held frames. A contact sheet can miss a two-frame mismatch. For example, if the selected colour still reads Sky Blue, delay Urban Mint until the selection and car both change. End it before the next selection. Omit a redundant caption if the UI already says it. If the evidence is unclear, use neutral wording or ask for confirmation.
+For each caption about a selected option, price or completed action, identify the supporting UI state in the recording. On the exported timeline inspect the first and last visible caption frames, both sides of each UI change and any transition in between. Include fades and held frames. A contact sheet can miss a two-frame mismatch. For example, if the list still reads "Lesson 1", delay the caption "Lesson 2" until the title and the picture have both changed. End it before the next one. Omit a redundant caption if the UI already says it. If the evidence is unclear, use neutral wording or ask for confirmation.
 
 After a cut, retime, recording swap or camera edit, check again in the rendered MP4. Record the checked time ranges and any uncertainty. Neither `validate --critique` nor `moments --confirm` verifies the meaning of copy. See `guide storytelling-and-copy` for a frame-by-frame check.
 
@@ -68,8 +100,8 @@ Then pick what can build it:
 
 | The idea needs | Use | Limits |
 | :--- | :--- | :--- |
-| Free layout and camera, text-only shots, up to four phones, music, voice, transitions | A 2.0 scene, written by you | No live card cut from the moving recording. `cutout` gives a still one |
-| A live card that follows scrolling UI | [showcase](docs/showcase.md) | A single phone stays centred, straight cuts, silent, one recording |
+| Almost everything: free layout and camera, text-only shots, up to four phones, rings and live cards on the UI, scrolling UI, music, voice, transitions | A 2.0 scene, written by you | A followed region moves up or down only; other movement needs a `track` |
+| An existing `showcase/v1` project | [showcase](docs/showcase.md) | One to four phones, a phone on its own is centred, straight cuts, silent, one recording |
 | Filmed footage between phone shots | [sequence](docs/sequence.md) | Straight cuts, a card follows a fixed area, only the sound of the clips |
 
 No workflow puts a 3D phone over moving footage.
@@ -255,7 +287,7 @@ npx vita-mockup-3d approve scene.v2.json --save approved.json
 npx vita-mockup-3d diff-scene approved.json scene.v3.json --allow background,light
 npx vita-mockup-3d render --scene scene.v3.json --out v3.mp4 --approved approved.json --allow background,light
 ```
-The parts are `copy`, `text_style`, `shots`, `device`, `camera`, `timing`, `recording`, `requirements`, `background`, `light`, `sound`, `format` and `other`. `copy@endcard-cta` allows a part only in the shot, phone, text or moment with that id; prefer this for one button or one title. A file with new content under its old name counts as a change. Undo what `notAllowed` lists, or ask the creator; do not add a part to `--allow` by yourself.
+The parts are `copy`, `text_style`, `shots`, `device`, `camera`, `timing`, `recording`, `requirements`, `background`, `light`, `sound`, `format`, `emphasis` and `other`. `copy@endcard-cta` allows a part only in the shot, phone, text or moment with that id; prefer this for one button or one title. A file with new content under its old name counts as a change. Undo what `notAllowed` lists, or ask the creator; do not add a part to `--allow` by yourself.
 
 `approve --keep-files <folder>` also keeps a copy of every clip, picture and font. Then the approved version can be brought back, even when the files were replaced since:
 ```bash
@@ -290,7 +322,8 @@ The floor shadow stays on the floor, so it looks detached from a phone that is s
 | Step | Scope | When Re-executed |
 | :--- | :--- | :--- |
 | Step 1 (3D & Lighting) | Device geometry, `shots[]` / `devices[]` camera, `viewport`, `framing`, `lighting`, `shadow`, resolution | Only re-renders changed devices/shots (`kind: "graphic"` skips Step 1 in `0ms`). |
-| Step 2 (Screen & Background) | `screenSegment` trim/speed, `glassReflectionIntensity`, `background`, `backgroundOrbs`, `blurKeyframes`, `opacityKeyframes` | Reuses Step 1 cache; writes lightweight intermediate MP4 to `<cacheDir>/step2/`. |
+| Step 2 (Screen & Background) | `screenSegment` trim/speed, `glassReflectionIntensity`, `background`, `backgroundOrbs`, `blurKeyframes`, `opacityKeyframes` | Reuses Step 1 cache; writes one lightweight MP4 for each changed shot to `<cacheDir>/step2/`. |
+| Step 2 (Emphasis) | `emphasis` of a shot | Only that shot. |
 | Step 3 (Typography & Audio) | `overlays`, `typographyPreset`, `edgeScrims`, `transitionIn`, `audio` (3 tracks + `sfx[]` + ducking) | Reuses Step 1 and Step 2 caches (`step2CacheHit: true`); finishes in seconds. |
 
 ## 4. Composable First-Principles Primitives (`v2.2.0`)

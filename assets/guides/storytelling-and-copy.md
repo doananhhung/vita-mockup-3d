@@ -11,7 +11,7 @@ Với mỗi dòng chữ mô tả trạng thái cụ thể, xác định chi ti�
 3. Nếu chữ xuất hiện sớm, lùi thời điểm hiện. Nếu UI đổi trước khi chữ biến mất, kết thúc chữ sớm hơn. Bỏ nhãn lặp lại khi người xem đã đọc được trên màn hình. Nếu chưa đủ căn cứ, dùng lời trung tính hoặc hỏi lại.
 4. Render lại và ghi mốc đã kiểm tra cùng chỗ còn nghi ngờ. Lặp lại sau khi đổi clip, camera, nhịp cắt hoặc nội dung chữ.
 
-Ví dụ ở 30 fps, nếu khung 52 và 53 còn là Sky Blue, khung 54 mới đổi sang Urban Mint thì nhãn Urban Mint chỉ được xuất hiện từ giây 1,8. Để xem từ khung 52 đến khung 55, đếm từ 0, chạy lệnh sau với tên MP4 thực tế.
+Ví dụ ở 30 fps, nếu khung 52 và 53 còn là "Bài 1", khung 54 mới đổi sang "Bài 2" thì nhãn "Bài 2" chỉ được xuất hiện từ giây 1,8. Để xem từ khung 52 đến khung 55, đếm từ 0, chạy lệnh sau với tên MP4 thực tế.
 
 ```sh
 ffmpeg -v error -i output.mp4 -vf "select='between(n,52,55)'" -fps_mode passthrough -start_number 52 check-%03d.png

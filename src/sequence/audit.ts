@@ -1,6 +1,6 @@
 import { computeShotFramePose } from "../render/renderer.js";
 import { normalizeScene } from "../scene/schema.js";
-import { placement } from "./composition.js";
+import { placement, laidOut } from "./composition.js";
 import { outputFrames, sequenceSchema, type SequenceInput } from "./schema.js";
 import { probe, prepare, type Finding } from "./project.js";
 import { ffprobe } from "../media/ffmpeg.js";
@@ -255,7 +255,7 @@ export function singleCutScene(
   return cut.kind === "graphic"
     ? sceneConfigV2Schema.parse({ ...base, shots: [{ id, kind, durationSec }], overlays: cut.overlays })
     : (() => {
-        const { deviceId, popout, band, holdSec, screenSegment, ...shot } = cut;
+        const { deviceId, popout, band, holdSec, screenSegment, ...shot } = laidOut(s, cut);
         return sceneConfigV2Schema.parse({
           ...base,
           shots: [{ ...shot, screenSegment: { ...screenSegment, keepAudio: false } }],

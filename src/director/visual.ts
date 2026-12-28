@@ -731,8 +731,8 @@ function classifyShotModification(a: ResolvedShot, b: ResolvedShot): { invalidat
     fields.push("step1_3d_geometry_or_lighting");
     inv = maxInvalidation(inv, "step1");
   }
-  const step2A = { bg: a.background, orbs: a.backgroundOrbs, devs: a.devices.map((d) => ({ seg: d.screenSegment, cover: d.coverScreenSegment, g: d.glassReflectionIntensity, bl: d.blurKeyframes, op: d.opacityKeyframes })) };
-  const step2B = { bg: b.background, orbs: b.backgroundOrbs, devs: b.devices.map((d) => ({ seg: d.screenSegment, cover: d.coverScreenSegment, g: d.glassReflectionIntensity, bl: d.blurKeyframes, op: d.opacityKeyframes })) };
+  const step2A = { em: a.emphasis, bg: a.background, orbs: a.backgroundOrbs, devs: a.devices.map((d) => ({ seg: d.screenSegment, cover: d.coverScreenSegment, g: d.glassReflectionIntensity, bl: d.blurKeyframes, op: d.opacityKeyframes })) };
+  const step2B = { em: b.emphasis, bg: b.background, orbs: b.backgroundOrbs, devs: b.devices.map((d) => ({ seg: d.screenSegment, cover: d.coverScreenSegment, g: d.glassReflectionIntensity, bl: d.blurKeyframes, op: d.opacityKeyframes })) };
   if (!eq(step2A, step2B)) {
     fields.push("step2_screen_bg_or_dof");
     inv = maxInvalidation(inv, "step2");

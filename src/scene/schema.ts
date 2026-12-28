@@ -725,6 +725,67 @@ export const actionSchema = strictV2({
 });
 export type ActionConfig = z.infer<typeof actionSchema>;
 
+/** Fractions of the recording as it is seen (upright), before any fit: [x, y, width, height]. */
+const recordingRegionSchema = z
+  .tuple([z.number().min(0).max(1), z.number().min(0).max(1), z.number().positive().max(1), z.number().positive().max(1)])
+  .refine(([x, y, w, h]) => x + w <= 1 + 1e-9 && y + h <= 1 + 1e-9, { message: "The region must lie inside the recording: x + width and y + height at most 1" });
+
+const emphasisShape = {
+  id: z.string().min(1),
+  /** The phone, needed when the shot has several. */
+  device: z.string().min(1).optional(),
+  /** What to point out. With `follow`, where it is at `follow.atSec`. */
+  region: recordingRegionSchema,
+  /** Seconds of the shot. Default: the whole shot. */
+  startSec: z.number().min(0).max(60).default(0),
+  endSec: z.number().positive().max(60).optional(),
+  easeSec: z.number().min(0).max(3).default(0.25),
+  /** Follows the region while the recording scrolls up or down. */
+  follow: strictV2({
+    /** Second of the recording at which `region` is right. */
+    atSec: z.number().min(0),
+    /** A larger patch with clear detail that moves with the region, such as its whole row. Default: `region`. */
+    region: recordingRegionSchema.optional(),
+    /** Top and bottom of the scrolling part of the recording, without fixed bars. */
+    visible: z.tuple([z.number().min(0).max(1), z.number().min(0).max(1)]).refine(([a, b]) => b > a, { message: "visible is [top, bottom] with bottom greater than top" }).optional(),
+  }).optional(),
+  /** Where the region is at given seconds of the recording, for movement that `follow` cannot find. */
+  track: z.array(strictV2({ atSec: z.number().min(0), region: recordingRegionSchema })).min(1).max(120).optional(),
+  /** What to do in frames where the region cannot be found or seen: refuse to render, or leave the effect out there. */
+  whenHidden: z.enum(["error", "hide"]).default("error"),
+};
+/** Points out a part of the recording. It keeps to the phone while that turns, moves or comes closer. */
+export const emphasisSchema = z.discriminatedUnion("type", [
+  strictV2({
+    ...emphasisShape,
+    type: z.literal("ring"),
+    colorRgb: rgbTupleSchema.default([255, 213, 74]),
+    /** Pixels in a frame whose shorter side is 1080. */
+    widthPx: z.number().min(1).max(40).default(6),
+    paddingPx: z.number().min(0).max(120).default(8),
+    shape: z.enum(["rounded", "ellipse"]).default("rounded"),
+    /** Corner of a rounded ring: 0 is square, 1 a pill. */
+    roundness: z.number().min(0).max(1).default(0.5),
+    opacity: z.number().min(0.05).max(1).default(1),
+    glow: z.number().min(0).max(1).default(0.3),
+    motion: z.enum(["fade", "draw", "pop", "pulse"]).default("draw"),
+  }),
+  strictV2({
+    ...emphasisShape,
+    type: z.literal("card"),
+    /** Width of the lifted copy, as a fraction of the output. */
+    width: z.number().min(0.1).max(1).default(0.86),
+    /** [x, y, width, height] of the output that the card may use. It stays as close to its source as this allows. */
+    area: recordingRegionSchema.default([0.04, 0.04, 0.92, 0.92]),
+    shadow: z.enum(["standard", "layered"]).default("layered"),
+    /** Says that showing the card and its source at the same time is wanted. */
+    allowDuplicate: z.boolean().default(false),
+  }),
+]);
+export type EmphasisConfig = z.infer<typeof emphasisSchema>;
+/** `device` and `endSec` are filled in. */
+export type ResolvedEmphasis = EmphasisConfig & { device: string; endSec: number };
+
 export const shotSchema = strictV2({
     id: z.string().min(1),
     kind: shotKindSchema.default("device"),
@@ -756,8 +817,26 @@ export const shotSchema = strictV2({
     devices: z.array(deviceLayerSchema).min(1).max(4).optional(),
     action: actionSchema.optional(),
     transitionIn: shotTransitionSchema.optional(),
+    emphasis: z.array(emphasisSchema).max(16).optional(),
   })
   .superRefine((shot, ctx) => {
+    const ids = new Set<string>();
+    for (const [i, item] of (shot.emphasis ?? []).entries()) {
+      const issue = (field: string, message: string) => ctx.addIssue({ code: "custom", path: ["emphasis", i, field], message });
+      if (ids.has(item.id)) issue("id", `Duplicate emphasis id "${item.id}" in shot "${shot.id}"`);
+      ids.add(item.id);
+      if (shot.kind === "graphic") issue("type", `Shot "${shot.id}" is graphic and has no phone; an emphasis needs the recording on a phone`);
+      const devices = shot.devices?.map((dev) => dev.id) ?? ["primary"];
+      if (item.device === undefined && devices.length > 1) issue("device", `Name the phone: ${devices.join(", ")}`);
+      if (item.device !== undefined && !devices.includes(item.device)) issue("device", `Unknown phone "${item.device}" in shot "${shot.id}". Phones: ${devices.join(", ")}`);
+      if (item.follow && item.track) issue("track", "Use follow or track, not both");
+      if (item.track?.some((point, k) => k > 0 && point.atSec <= item.track![k - 1]!.atSec)) issue("track", "atSec must increase from point to point");
+      const patch = item.follow?.region ?? item.region;
+      if (item.follow?.visible && (patch[1] < item.follow.visible[0] - 1e-9 || patch[1] + patch[3] > item.follow.visible[1] + 1e-9)) issue("follow", "The followed region must lie inside visible");
+      const end = item.endSec ?? shot.durationSec;
+      if (end > shot.durationSec + 1e-6) issue("endSec", `endSec (${end}) is after the end of the shot (${shot.durationSec} s)`);
+      if (item.startSec >= end) issue("startSec", `startSec (${item.startSec}) must be before the end of the emphasis (${end} s)`);
+    }
     if (shot.kind === "graphic" && shot.devices && shot.devices.length > 0) {
       ctx.addIssue({ code: "custom", message: `Graphic shot "${shot.id}" cannot declare devices[]`, path: ["devices"] });
     }
@@ -998,6 +1077,8 @@ export interface ResolvedShot {
   screenSegment?: ScreenSegmentConfig;
   focusRect?: [number, number, number, number];
   devices: ResolvedDeviceLayer[];
+  /** In drawing order. Absent when the shot has none. */
+  emphasis?: ResolvedEmphasis[];
   action?: ActionConfig;
   transitionIn: ResolvedTransition;
   outputStartFrame: number;
@@ -1618,6 +1699,11 @@ function resolveShotV2(
 ): ResolvedShot {
   const glassRef = shot.glassReflectionIntensity ?? parsed.glassReflectionIntensity;
   const shotLighting = resolveLightingV2(parsed.lighting, shot.lighting);
+  const durationSec = frameCount / parsed.fps;
+  // Syncing to a beat can shorten the shot.
+  const emphasis = shot.emphasis?.map((item): ResolvedEmphasis => ({
+    ...item, device: item.device ?? shot.devices?.[0]?.id ?? "primary", endSec: Math.min(item.endSec ?? durationSec, durationSec),
+  }));
   const blurKeyframes = buildBlurKeyframesFromLegacy(shot.blurKeyframes, shot.deviceBlurPx, shot.deviceBlurStartSec);
   const opacityKeyframes = shot.opacityKeyframes
     ? shot.opacityKeyframes.map((k) => ({ ...k })).sort((a, b) => a.timeSec - b.timeSec)
@@ -1640,6 +1726,7 @@ function resolveShotV2(
     ...(screenSeg ? { screenSegment: screenSeg } : {}),
     ...(primary?.focusRect ? { focusRect: primary.focusRect } : shot.focusRect ? { focusRect: shot.focusRect } : {}),
     ...(shot.action ? { action: shot.action } : {}),
+    ...(emphasis?.length ? { emphasis } : {}),
     devices, transitionIn, outputStartFrame,
   };
 }

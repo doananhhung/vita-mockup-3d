@@ -1,5 +1,6 @@
 import { describeMiss, drawPopout, placePopout, surfaceOf, type LiveCard, type ProjectedCard } from "../sequence/popout.js";
-import { mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { Worker } from "node:worker_threads";
@@ -16,7 +17,7 @@ import {
 import {
   computeDeviceStep1CacheKey,
   computePass1CacheKey,
-  computeStep2CacheKey,
+  computeShotStep2CacheKey,
   explainFullDisk,
   Pass1Cache,
   splitBodyCache,
@@ -33,6 +34,8 @@ import {
   type Pass2Bindings,
   type ShotFrameSetup,
 } from "./compose-frame.js";
+import { drawEmphasis, EMPHASIS_VERSION, placeEmphasis, type PlacedEmphasis } from "./emphasis.js";
+import { joinShots } from "./parts.js";
 import { Pass2Pool, type ComposedFrame } from "./pass2-pool.js";
 import type { RenderWarning } from "../media/clip.js";
 import { resolveRuntimeConfig, type RuntimeConfig } from "../config.js";
@@ -43,7 +46,6 @@ import {
   probeClip,
   resolveMediaSource,
   openVideoEncodePipe,
-  remuxStep2Video,
   validateBackgroundImage,
   type MediaInfo,
   type VideoEncoderPipe,
@@ -1492,8 +1494,7 @@ async function renderPreviewDeviceLayer(params: {
   hdrMap: Map<string, LoadedHdrAsset>;
   runtime: RuntimeConfig;
   clip?: LayerClip;
-  card?: ProjectedCard["effect"] | undefined;
-}): Promise<{ devRgba: Uint8Array; pass1Ms: number; screenWidthPx: number; opacity: number }> {
+}): Promise<{ devRgba: Uint8Array; body: CachedPass1Frame; picture: DeviceScreens["main"]; pass1Ms: number; screenWidthPx: number; opacity: number }> {
   const { width, height } = params.timeline.resolution;
   const modelAssets = params.modelAssetsById.get(params.dev.deviceId)!;
   const hdrAsset = params.hdrMap.get(params.dev.lighting.envPreset)!;
@@ -1506,15 +1507,7 @@ async function renderPreviewDeviceLayer(params: {
   let devRgba = compositePass2(params.wasm, cachedFrame, screen, params.layered ? undefined : params.bgRgb, paramsJson);
   const blurPx = computeEffectiveDeviceBlurPx(params.dev, params.localFrameIndex, params.timeline.fps, width, height);
   if (blurPx > 0.4) devRgba = applyOpticalBlurRgba(devRgba, width, height, blurPx);
-  if (params.card && params.clip) {
-    const card = { effect: params.card, fit: params.clip.fit };
-    const timeSec = params.localFrameIndex / params.timeline.fps;
-    if (drawPopout(card, timeSec, cachedFrame, screen.main, devRgba, width, height, 4) === false) {
-      const place = placePopout(card, timeSec, surfaceOf(cachedFrame), !!screen.main, width, height);
-      throw Error(`Preview popout outside visible area: shot "${params.shot.id}", frame ${params.localFrameIndex}` + (place.state === "miss" ? `: ${describeMiss(place)} [${place.reason}]` : ""));
-    }
-  }
-  return { devRgba, pass1Ms, screenWidthPx, opacity: computeEffectiveDeviceOpacity(params.dev, params.localFrameIndex, params.timeline.fps) };
+  return { devRgba, body: cachedFrame, picture: screen.main, pass1Ms, screenWidthPx, opacity: computeEffectiveDeviceOpacity(params.dev, params.localFrameIndex, params.timeline.fps) };
 }
 
 interface DevicePreviewParams {
@@ -1546,14 +1539,30 @@ async function renderDevicePreviewPng(params: DevicePreviewParams): Promise<Rend
   const t2Start = performance.now();
   const clipWarnings: string[] = [];
   const prepareClip = createLayerClips(params.timeline.fps, params.runtime, clipWarnings);
+  const clips = new Map<ResolvedDeviceLayer, LayerClip>();
   try {
     for (const dev of params.shot.devices) {
       const clip = await prepareDeviceClip(prepareClip, dev, params.modelAssetsById.get(dev.deviceId)!.meta, params.shot.frameCount, clipLabel(params.shot, dev));
-      const layer = await renderPreviewDeviceLayer({ card:params.card, ...(clip ? { clip } : {}), wasm, sessionsByKey, timeline: params.timeline, shot: params.shot, dev, localFrameIndex: params.localFrameIndex, layered, ...(params.bgRgb ? { bgRgb: params.bgRgb } : {}), modelAssetsById: params.modelAssetsById, hdrMap: params.hdrMap, runtime: params.runtime });
+      const layer = await renderPreviewDeviceLayer({ ...(clip ? { clip } : {}), wasm, sessionsByKey, timeline: params.timeline, shot: params.shot, dev, localFrameIndex: params.localFrameIndex, layered, ...(params.bgRgb ? { bgRgb: params.bgRgb } : {}), modelAssetsById: params.modelAssetsById, hdrMap: params.hdrMap, runtime: params.runtime });
       totalPass1Ms += layer.pass1Ms;
       maxScreenW = Math.max(maxScreenW, layer.screenWidthPx);
       if (finalRgba) blendRgbaWithOpacityOverRgba(finalRgba, layer.devRgba, layer.opacity);
       else finalRgba = layer.devRgba;
+      const { body, picture, opacity } = layer;
+      const index = params.shot.devices.indexOf(dev);
+      if (params.card && clip) {
+        const card = { effect: params.card, fit: clip.fit };
+        const timeSec = params.localFrameIndex / params.timeline.fps;
+        if (drawPopout(card, timeSec, body, picture, finalRgba, width, height, 4) === false) {
+          const place = placePopout(card, timeSec, surfaceOf(body), !!picture, width, height);
+          throw Error(`Preview popout outside visible area: shot "${params.shot.id}", frame ${params.localFrameIndex}` + (place.state === "miss" ? `: ${describeMiss(place)} [${place.reason}]` : ""));
+        }
+      }
+      if (clip) clips.set(dev, clip);
+      if (params.shot.emphasis?.some((item) => item.device === dev.id)) {
+        const items = await placeEmphasis({ ...params.shot, emphasis: params.shot.emphasis.filter((item) => item.device === dev.id) }, clips, params.timeline.fps);
+        drawEmphasis({ items, index, localFrame: params.localFrameIndex, fps: params.timeline.fps, body, picture, out: finalRgba, width, height, stride: 4, opacity });
+      }
     }
     const rgba = finalRgba ?? new Uint8Array(width * height * 4);
     const warnings = maxScreenW > 0 && maxScreenW < params.runtime.minScreenPx ? [`Projected screen width (${Math.round(maxScreenW)}px) is below minScreenPx (${params.runtime.minScreenPx}px); UI text may look small.`] : [];
@@ -1645,6 +1654,7 @@ async function decodeSampledScreenFrames(
   modelAssetsById: Map<string, LoadedModelAssets>,
   runtime: RuntimeConfig,
   warnings: string[],
+  emphasis?: Map<ResolvedShot, PlacedEmphasis[]>,
 ): Promise<Map<string, DeviceScreens>> {
   const screenFrames = new Map<string, DeviceScreens>();
   const sampledByShot = new Map<number, Array<{ globalFrame: number; localFrame: number }>>();
@@ -1658,9 +1668,11 @@ async function decodeSampledScreenFrames(
   for (const [shotIdx, items] of sampledByShot.entries()) {
     const shot = timeline.shots[shotIdx]!;
     const ordered = [...items].sort((a, b) => a.localFrame - b.localFrame);
+    const clips = new Map<ResolvedDeviceLayer, LayerClip>();
     for (const dev of shot.devices) {
       const clip = await prepareDeviceClip(prepareClip, dev, modelAssetsById.get(dev.deviceId)!.meta, shot.frameCount, clipLabel(shot, dev));
       if (!clip) continue;
+      clips.set(dev, clip);
       const screen = openScreenFrames(clip, ordered.map((item) => item.localFrame));
       try {
         for (const item of ordered) {
@@ -1670,6 +1682,7 @@ async function decodeSampledScreenFrames(
         await screen.close();
       }
     }
+    if (emphasis && shot.emphasis) emphasis.set(shot, await placeEmphasis(shot, clips, timeline.fps));
   }
   return screenFrames;
 }
@@ -1710,6 +1723,7 @@ interface SheetCellContext {
   modelAssetsById: Map<string, LoadedModelAssets>;
   hdrMap: Map<string, LoadedHdrAsset>;
   screenFrames: Map<string, DeviceScreens>;
+  emphasis: Map<ResolvedShot, PlacedEmphasis[]>;
   overlaySession: OverlaySession;
   runtime: RuntimeConfig;
   canvas: Uint8Array;
@@ -1748,6 +1762,8 @@ function renderSingleSheetCellRgba(
     const op = computeEffectiveDeviceOpacity(dev, localFrameIndex, params.cellTimeline.fps);
     if (finalRgba) blendRgbaWithOpacityOverRgba(finalRgba, devRgba, op);
     else finalRgba = devRgba;
+    const items = params.emphasis.get(shot);
+    if (items) drawEmphasis({ items, index: shot.devices.indexOf(dev), localFrame: localFrameIndex, fps: params.cellTimeline.fps, body: cachedFrame, picture: scrEntry?.main, out: finalRgba, width: cellWidth, height: cellHeight, stride: 4, opacity: op, lenient: true });
   }
   return finalRgba ?? new Uint8Array(cellWidth * cellHeight * 4);
 }
@@ -1802,11 +1818,12 @@ export async function renderContactSheet(
     createOverlaySession({ width: cellWidth, height: cellHeight, overlays: cellTimeline.overlays, edgeScrims: cellTimeline.edgeScrims, safeZone, layoutSafeZone: cellTimeline.safeZone }),
   ]);
   const warnings: string[] = [];
-  const screenFrames = await decodeSampledScreenFrames(cellTimeline, sampledFrameIndices, modelAssetsById, runtime, warnings);
+  const emphasis = new Map<ResolvedShot, PlacedEmphasis[]>();
+  const screenFrames = await decodeSampledScreenFrames(cellTimeline, sampledFrameIndices, modelAssetsById, runtime, warnings, emphasis);
   const sheetW = cols * cellWidth + (cols + 1) * gapPx;
   const sheetH = rows * cellHeight + (rows + 1) * gapPx;
   const canvas = createSheetCanvas(sheetW, sheetH);
-  await renderContactSheetCells({ wasm: loadWasmBindings(), cellTimeline, sampledFrameIndices, modelAssetsById, hdrMap, screenFrames, overlaySession, runtime, canvas, sheetW, cols, gapPx });
+  await renderContactSheetCells({ wasm: loadWasmBindings(), cellTimeline, sampledFrameIndices, modelAssetsById, hdrMap, screenFrames, emphasis, overlaySession, runtime, canvas, sheetW, cols, gapPx });
   await encodeRgbaToPng(canvas, sheetW, sheetH, tempPath);
   await verifyOutput(tempPath, { width: sheetW, height: sheetH, frames: 1 });
   return { outputPath: options.outputPath, width: sheetW, height: sheetH, cols, rows, cellWidth, cellHeight, sampledFrameIndices, elapsedMs: performance.now() - t0, ...withActionWarnings(warnings, actions.warnings), warnings: [...warnings, ...[...actions.warnings, ...content.issues].map((w) => w.message)] };
@@ -1838,6 +1855,10 @@ export interface RenderVideoResult {
   cacheKey: string;
   step2CacheKey?: string;
   step2CacheHit: boolean;
+  /** Shots whose pictures were drawn again. The others came from the cache. Only with the shot cache. */
+  shotsRendered?: string[];
+  /** Stretches between hard cuts whose finished pictures were used unchanged, of how many. */
+  partsReused?: { reused: number; total: number };
   step3Applied: boolean;
   draftMode: boolean;
   shotCount: number;
@@ -2038,6 +2059,8 @@ async function collectMissingStep1Groups(params: {
   hdrMap: Map<string, LoadedHdrAsset>;
   cache: Pass1Cache;
   runtime: RuntimeConfig;
+  /** Places of the shots to look at. Default: all. */
+  only?: ReadonlySet<number>;
 }): Promise<{ groupsByDeviceId: Map<string, WorkerShotGroup[]>; missingCount: number; pass1CacheHitsRam: number; pass1CacheHitsDisk: number }> {
   const aspect = params.timeline.resolution.width / params.timeline.resolution.height;
   const groupsByDeviceId = new Map<string, WorkerShotGroup[]>();
@@ -2047,7 +2070,7 @@ async function collectMissingStep1Groups(params: {
   let missingCount = 0;
   for (let sIdx = 0; sIdx < params.timeline.shots.length; sIdx++) {
     const shot = params.timeline.shots[sIdx]!;
-    if (shot.kind === "graphic") continue;
+    if (shot.kind === "graphic" || (params.only && !params.only.has(sIdx))) continue;
     const keys = params.shotDeviceStep1Keys[sIdx]!;
     for (let dIdx = 0; dIdx < shot.devices.length; dIdx++) {
       const dev = shot.devices[dIdx]!;
@@ -2078,6 +2101,7 @@ async function runStep1Phase(params: {
   cache: Pass1Cache;
   effectiveCacheDir: string;
   runtime: RuntimeConfig;
+  only?: ReadonlySet<number>;
 }): Promise<{ pass1RenderedFrames: number; pass1CacheHitsRam: number; pass1CacheHitsDisk: number; workerCountUsed: number; pass1Ms: number }> {
   const tStart = performance.now();
   const probe = await collectMissingStep1Groups(params);
@@ -2107,6 +2131,7 @@ export interface CutPipeline {
   stream(index: number, draw: () => AsyncGenerator<ComposedFrame>): AsyncGenerator<ComposedFrame>;
 }
 interface EncodeShotStep2Params {
+  emphasis?: ReadonlyMap<ResolvedShot, PlacedEmphasis[]> | undefined;
   highlights?: Highlights | undefined;
   cuts?: CutPipeline | undefined;
   wasm: WasmModuleBindings;
@@ -2142,6 +2167,7 @@ function shotFrameSetup(params: EncodeShotStep2Params, bgRgb: Buffer | undefined
       }),
     })),
     ...(bgRgb ? { bgRgb } : {}),
+    ...(params.emphasis?.get(shot) ? { emphasis: params.emphasis.get(shot)! } : {}),
   };
 }
 
@@ -2220,14 +2246,13 @@ async function encodeShotStep2Frames(params: EncodeShotStep2Params): Promise<{ r
 }
 
 interface Step2PipelineParams {
+  emphasis?: ReadonlyMap<ResolvedShot, PlacedEmphasis[]> | undefined;
   highlights?: Highlights | undefined;
   cuts?: CutPipeline | undefined;
   wasm: WasmModuleBindings;
   timeline: NormalizedTimeline;
   shotDeviceStep1Keys: string[][];
   cache: Pass1Cache;
-  step2Cache: Step2Cache;
-  step2CacheKey?: string;
   clips: Map<ResolvedDeviceLayer, LayerClip>;
   modelAssetsById: Map<string, LoadedModelAssets>;
   clipSound?: string;
@@ -2235,38 +2260,8 @@ interface Step2PipelineParams {
   runtime: RuntimeConfig;
 }
 
-async function finalizeStep2Output(params: {
-  step2Cache: Step2Cache;
-  tempStep2Path: string;
-  step2CacheKey: string;
-  outputPath: string;
-  timeline: NormalizedTimeline;
-  runtime: RuntimeConfig;
-  clipSound?: string;
-}): Promise<{ remuxMs: number; step3Ms: number; step3Applied: boolean }> {
-  const committedPath = await params.step2Cache.commitTemp(params.tempStep2Path, params.step2CacheKey);
-  if (hasStep3Work(params.timeline)) {
-    const step3Res = await runStep3FromStep2File({
-      step2VideoPath: committedPath,
-      outputPath: params.outputPath,
-      timeline: params.timeline,
-      ...(params.clipSound ? { clipAudioSource: { path: params.clipSound, startSec: 0 } } : {}),
-      runtime: params.runtime,
-    });
-    return { remuxMs: 0, step3Ms: step3Res.step3Ms, step3Applied: step3Res.step3Applied };
-  }
-  const tRemux = performance.now();
-  await remuxStep2Video({
-    step2VideoPath: committedPath,
-    outputPath: params.outputPath,
-    ...(params.clipSound ? { audioSourcePath: params.clipSound } : {}),
-  });
-  return { remuxMs: performance.now() - tRemux, step3Ms: 0, step3Applied: false };
-}
-
-function openStep2OrInlineEncoder(params: Step2PipelineParams, tempStep2Path?: string): { encoder: VideoEncoderPipe; useInlineStep3: boolean } {
-  const cachingStep2 = Boolean(tempStep2Path);
-  const useInlineStep3 = !cachingStep2 && hasStep3Work(params.timeline);
+function openInlineEncoder(params: Step2PipelineParams): { encoder: VideoEncoderPipe; useInlineStep3: boolean } {
+  const useInlineStep3 = hasStep3Work(params.timeline);
   const inlineAudio = useInlineStep3
     ? buildAudioFilterGraph({
         outputDurationSec: params.timeline.outputDurationSec,
@@ -2276,15 +2271,15 @@ function openStep2OrInlineEncoder(params: Step2PipelineParams, tempStep2Path?: s
       })
     : null;
   const encoder = params.cuts?.encoder(params.outputPath) ?? openVideoEncodePipe({
-    outputPath: tempStep2Path ?? params.outputPath,
+    outputPath: params.outputPath,
     width: params.timeline.resolution.width,
     height: params.timeline.resolution.height,
     fps: params.timeline.fps,
-    crf: cachingStep2 ? params.runtime.step2CacheCrf : params.runtime.videoCrf,
+    crf: params.runtime.videoCrf,
     preset: params.runtime.videoPreset,
     ...(inlineAudio?.mapAudioLabel
       ? { extraAudioInputArgs: inlineAudio.inputArgs, audioFilterParts: inlineAudio.filterParts, audioMapLabel: inlineAudio.mapAudioLabel }
-      : !cachingStep2 && !useInlineStep3 && params.clipSound
+      : !useInlineStep3 && params.clipSound
         ? { audioSourcePath: params.clipSound }
         : {}),
   });
@@ -2294,106 +2289,67 @@ function openStep2OrInlineEncoder(params: Step2PipelineParams, tempStep2Path?: s
 async function runStep2EncodePipeline(
   params: Step2PipelineParams,
 ): Promise<{ extraPass1ReadMs: number; pass2AndEncodeMs: number; step3Ms: number; step3Applied: boolean }> {
-  let tempStep2Path: string | undefined;
-  if (params.step2CacheKey) {
-    await params.step2Cache.ensureDir();
-    tempStep2Path = params.step2Cache.tempPathFor(params.step2CacheKey);
-  }
-  const { encoder, useInlineStep3 } = openStep2OrInlineEncoder(params, tempStep2Path);
+  const { encoder, useInlineStep3 } = openInlineEncoder(params);
   let extraPass1ReadMs = 0;
   let pass2AndEncodeMs = 0;
-  let step3Ms = 0;
-  let step3Applied = useInlineStep3;
   // Workers read the 3D frames from disk. Below about a second of video, starting them costs more than it saves.
   const workers = params.cache.keepsOnDisk ? Math.min(params.runtime.workerCount, Math.floor(params.timeline.outputTotalFrames / 15)) : 0;
   const pool = workers > 1 ? new Pass2Pool(params.cache.directory, workers) : undefined;
   try {
     const inlineStep3 = useInlineStep3 ? await createInlineStep3Compositor({ timeline: params.timeline, encoder }) : undefined;
     for (let sIdx = 0; sIdx < params.timeline.shots.length; sIdx++) {
-      const shotTiming = await encodeShotStep2Frames({ highlights: params.highlights, cuts: params.cuts, wasm: params.wasm, timeline: params.timeline, shot: params.timeline.shots[sIdx]!, deviceStep1Keys: params.shotDeviceStep1Keys[sIdx]!, cache: params.cache, clips: params.clips, modelAssetsById: params.modelAssetsById, runtime: params.runtime, encoder, ...(inlineStep3 ? { inlineStep3 } : {}), ...(pool ? { pool } : {}) });
+      const shotTiming = await encodeShotStep2Frames({ emphasis: params.emphasis, highlights: params.highlights, cuts: params.cuts, wasm: params.wasm, timeline: params.timeline, shot: params.timeline.shots[sIdx]!, deviceStep1Keys: params.shotDeviceStep1Keys[sIdx]!, cache: params.cache, clips: params.clips, modelAssetsById: params.modelAssetsById, runtime: params.runtime, encoder, ...(inlineStep3 ? { inlineStep3 } : {}), ...(pool ? { pool } : {}) });
       extraPass1ReadMs += shotTiming.readMs;
       pass2AndEncodeMs += shotTiming.compositeMs;
     }
     await encoder.finish();
-    if (tempStep2Path && params.step2CacheKey) {
-      const fin = await finalizeStep2Output({ step2Cache: params.step2Cache, tempStep2Path, step2CacheKey: params.step2CacheKey, outputPath: params.outputPath, timeline: params.timeline, runtime: params.runtime, ...(params.clipSound ? { clipSound: params.clipSound } : {}) });
-      pass2AndEncodeMs += fin.remuxMs;
-      step3Ms = fin.step3Ms;
-      step3Applied = fin.step3Applied;
-    }
   } catch (err) {
     await encoder.abort();
-    if (tempStep2Path) await rm(tempStep2Path, { force: true });
     throw err;
   } finally {
     await pool?.close();
   }
-  return { extraPass1ReadMs, pass2AndEncodeMs, step3Ms, step3Applied };
+  return { extraPass1ReadMs, pass2AndEncodeMs, step3Ms: 0, step3Applied: useInlineStep3 };
 }
 
-interface Step2HitParams {
-  /** Checks the finished file; a cached video that fails it is dropped and rendered again. */
-  verify: () => Promise<void>;
-  step2Cache: Step2Cache;
-  step2CacheKey?: string;
-  primaryCacheKey: string;
-  timeline: NormalizedTimeline;
-  runtime: RuntimeConfig;
-  draftMode: boolean;
-  outputPath: string;
-  screenProbe: ScreenProbeResult;
-  clipSound?: string;
-  wallStart: number;
-  warnings: string[];
-}
-
-async function tryServeStep2CacheHit(params: Step2HitParams): Promise<RenderVideoResult | null> {
-  if (!params.step2CacheKey) return null;
-  const cachedStep2Path = await params.step2Cache.get(params.step2CacheKey);
-  if (!cachedStep2Path) return null;
-  let pass2AndEncodeMs = 0;
-  let step3Ms = 0;
-  let step3Applied = false;
+/** Draws shots into one file each. Two shots that look the same share a file. */
+async function renderShotFiles(params: Step2PipelineParams, shotKeys: string[], missing: number[], store: Step2Cache): Promise<{ readMs: number; ms: number }> {
+  const start = performance.now();
+  await store.ensureDir();
+  const { width, height } = params.timeline.resolution;
+  const frames = missing.reduce((sum, index) => sum + params.timeline.shots[index]!.frameCount, 0);
+  const workers = params.cache.keepsOnDisk ? Math.min(params.runtime.workerCount, Math.floor(frames / 15)) : 0;
+  const pool = workers > 1 ? new Pass2Pool(params.cache.directory, workers) : undefined;
+  let readMs = 0;
   try {
-  if (hasStep3Work(params.timeline)) {
-    const step3Res = await runStep3FromStep2File({
-      step2VideoPath: cachedStep2Path,
-      outputPath: params.outputPath,
-      timeline: params.timeline,
-      ...(params.clipSound ? { clipAudioSource: { path: params.clipSound, startSec: 0 } } : {}),
-      runtime: params.runtime,
-    });
-    step3Ms = step3Res.step3Ms;
-    step3Applied = step3Res.step3Applied;
-  } else {
-    const tRemux = performance.now();
-    await remuxStep2Video({
-      step2VideoPath: cachedStep2Path,
-      outputPath: params.outputPath,
-      ...(params.clipSound ? { audioSourcePath: params.clipSound } : {}),
-    });
-    pass2AndEncodeMs = performance.now() - tRemux;
+    for (const index of missing) {
+      const key = shotKeys[index]!;
+      const temp = store.tempPathFor(key);
+      const encoder = openVideoEncodePipe({ outputPath: temp, width, height, fps: params.timeline.fps, crf: params.runtime.step2CacheCrf, preset: params.runtime.videoPreset });
+      try {
+        const timing = await encodeShotStep2Frames({ ...params, shot: params.timeline.shots[index]!, deviceStep1Keys: params.shotDeviceStep1Keys[index]!, encoder, ...(pool ? { pool } : {}) });
+        readMs += timing.readMs;
+        await encoder.finish();
+        await store.commitTemp(temp, key);
+      } catch (err) {
+        await encoder.abort();
+        await rm(temp, { force: true });
+        throw err;
+      }
+    }
+  } finally {
+    await pool?.close();
   }
-    await params.verify();
-  } catch {
-    throwIfCancelled(); // Then nothing is wrong with the cached video.
-    await rm(cachedStep2Path, { force: true });
-    return null;
-  }
-  return {
-    outputPath: params.outputPath, cacheKey: params.primaryCacheKey, step2CacheKey: params.step2CacheKey, step2CacheHit: true,
-    step3Applied, draftMode: params.draftMode, shotCount: params.timeline.shots.length, totalFrames: params.timeline.totalFrames,
-    outputTotalFrames: params.timeline.outputTotalFrames, workerCountUsed: 1, pass1RenderedFrames: 0, pass1CacheHitsRam: 0,
-    pass1CacheHitsDisk: 0, totalWallMs: performance.now() - params.wallStart, pass1Ms: 0, pass2AndEncodeMs, step3Ms,
-    ...(params.screenProbe.inputMediaInfo ? { inputMediaInfo: params.screenProbe.inputMediaInfo } : {}),
-    warnings: params.warnings,
-  };
+  return { readMs, ms: performance.now() - start - readMs };
 }
 
 function buildRenderVideoResult(params: {
   outputPath: string;
   primaryCacheKey: string;
   step2CacheKey?: string;
+  step2CacheHit?: boolean;
+  shotsRendered?: string[];
+  partsReused?: { reused: number; total: number };
   draftMode: boolean;
   timeline: NormalizedTimeline;
   step1Stats: { workerCountUsed: number; pass1RenderedFrames: number; pass1CacheHitsRam: number; pass1CacheHitsDisk: number; pass1Ms: number };
@@ -2405,7 +2361,9 @@ function buildRenderVideoResult(params: {
   return {
     outputPath: params.outputPath, cacheKey: params.primaryCacheKey,
     ...(params.step2CacheKey ? { step2CacheKey: params.step2CacheKey } : {}),
-    step2CacheHit: false, step3Applied: params.step2Timing.step3Applied, draftMode: params.draftMode,
+    step2CacheHit: params.step2CacheHit ?? false, step3Applied: params.step2Timing.step3Applied, draftMode: params.draftMode,
+    ...(params.shotsRendered ? { shotsRendered: params.shotsRendered } : {}),
+    ...(params.partsReused ? { partsReused: params.partsReused } : {}),
     shotCount: params.timeline.shots.length, totalFrames: params.timeline.totalFrames, outputTotalFrames: params.timeline.outputTotalFrames,
     workerCountUsed: params.step1Stats.workerCountUsed, pass1RenderedFrames: params.step1Stats.pass1RenderedFrames,
     pass1CacheHitsRam: params.step1Stats.pass1CacheHitsRam, pass1CacheHitsDisk: params.step1Stats.pass1CacheHitsDisk,
@@ -2430,6 +2388,7 @@ export function renderVideo(options: RenderVideoOptions): Promise<RenderVideoRes
 
 export async function renderSceneVideo(options: RenderVideoOptions, cuts?: CutPipeline): Promise<RenderVideoResult> {
   const single = asSingleScene(options.scene, options);
+  if (single && options.highlights) throw new Error("highlights need a scene with schemaVersion \"2.0\"; put them in shots[].emphasis there");
   if (single) return renderSingleVideo(options, single);
   const wallStart = performance.now();
   const draftMode = Boolean(options.draft);
@@ -2443,6 +2402,11 @@ export async function renderSceneVideo(options: RenderVideoOptions, cuts?: CutPi
   }
   const moments = content.sightings.length > 0 ? { moments: content.sightings } : {};
   const { timeline, runtime } = applyDraftTransform(actions.timeline, resolveRuntimeConfig(options.runtime), draftMode);
+  for (const id of Object.keys(options.highlights ?? {})) {
+    const shot = timeline.shots.find((candidate) => candidate.id === id);
+    if (!shot) throw new Error(`highlights: there is no shot "${id}". Shots: ${timeline.shots.map((s) => s.id).join(", ")}`);
+    if (shot.emphasis) throw new Error(`Shot "${id}" has emphasis in the scene and an entry in highlights; use one of them`);
+  }
   const warnings: string[] = [...actions.warnings, ...content.issues].map((w) => w.message);
   const actionDetails = actions.warnings.length > 0 ? { warningDetails: actions.warnings } : {};
   assertEncodable(timeline, options.outputPath);
@@ -2468,10 +2432,29 @@ export async function renderSceneVideo(options: RenderVideoOptions, cuts?: CutPi
   const cache = options.cache ?? new Pass1Cache(effectiveCacheDir, budget.compressed, runtime.maxCacheDiskBytes, budget.perWorker);
   const step2Cache = new Step2Cache(effectiveCacheDir, runtime.maxCacheDiskBytes);
   const { shotDeviceStep1Keys, flatStep1Keys, primaryCacheKey } = computeTimelineStep1Keys(options.scene, timeline, modelAssetsById, hdrMap, runtime, draftMode);
-  const useStep2Cache = !options.highlights && resolveStep2CacheEnabled(timeline, runtime, options.runtime?.enableStep2Cache);
-  const step2CacheKey = useStep2Cache
-    ? computeStep2CacheKey({ step1Keys: flatStep1Keys, timeline, screenClipHashes: screenProbe.screenClipHashes, bgImageHashes, runtime })
-    : undefined;
+  const emphasis = new Map<ResolvedShot, PlacedEmphasis[]>();
+  for (const shot of timeline.shots) if (shot.emphasis) emphasis.set(shot, await placeEmphasis(shot, screenProbe.clips, timeline.fps));
+  const useStep2Cache = resolveStep2CacheEnabled(timeline, runtime, options.runtime?.enableStep2Cache);
+  // The compositor that works without files can only fade between shots.
+  const slides = timeline.shots.some((shot) => shot.transitionIn.overlapFrames > 0 && !["cut", "crossfade"].includes(shot.transitionIn.type));
+  const scratch = !useStep2Cache && !cuts && slides ? await mkdtemp(path.join(tmpdir(), "vita-shots-")) : undefined;
+  const store = useStep2Cache ? step2Cache : scratch ? new Step2Cache(scratch, 0) : undefined;
+  const shotKeys = store
+    ? timeline.shots.map((shot, shotIndex) => {
+        const drawn = { ...(emphasis.has(shot) ? { emphasis: [EMPHASIS_VERSION, emphasis.get(shot)] } : options.highlights?.[shot.id] ? { emphasis: ["card", options.highlights[shot.id]] } : {}) };
+        return computeShotStep2CacheKey({ shotIndex, step1Keys: shotDeviceStep1Keys[shotIndex]!, timeline, screenClipHashes: screenProbe.screenClipHashes, bgImageHashes, runtime, ...drawn });
+      })
+    : [];
+  const step2CacheKey = !useStep2Cache ? undefined : shotKeys.length === 1 ? shotKeys[0]! : sha256Hex(Buffer.from(shotKeys.join("|"), "utf8")).slice(0, 24);
+  if (emphasis.size > 0) {
+    const { checkEmphasis } = await import("./card-check.js");
+    const cached = useStep2Cache ? await Promise.all(shotKeys.map((key) => step2Cache.get(key))) : [];
+    const drawn = new Set(timeline.shots.filter((_, index) => cached[index]));
+    const found = await checkEmphasis(timeline, runtime, { clips: screenProbe.clips, placed: emphasis, drawn });
+    const errors = found.filter((issue) => issue.severity === "error");
+    if (errors.length > 0) throw new Error(`The emphasis cannot be drawn as written:\n${errors.map((issue) => `- ${issue.code}: ${issue.message} ${issue.suggestedFix}`).join("\n")}`);
+    warnings.push(...found.map((issue) => `${issue.message} ${issue.suggestedFix}`));
+  }
 
   const bed = await renderClipSoundBed(timeline, screenProbe.clips);
   const clipSound = bed ? { clipSound: bed.path } : {};
@@ -2479,38 +2462,56 @@ export async function renderSceneVideo(options: RenderVideoOptions, cuts?: CutPi
   const hasAudio = Boolean(cuts?.sound || bed || audio?.bgm || audio?.voiceover || audio?.sfx?.length);
   const verify = () =>
     verifyOutput(output.tempPath, { ...timeline.resolution, frames: cuts?.outputFrames ?? timeline.outputTotalFrames, fps: timeline.fps, hasAudio });
+  const kept = new Set(shotKeys);
   const publish = async () => {
     throwIfCancelled();
     await output.publish();
     // The video is in place; failing to trim the cache must not report it as failed.
-    await step2Cache.touchAndEnforceBudget(step2CacheKey, new Set(flatStep1Keys)).catch(() => {});
+    await step2Cache.touchAndEnforceBudget(kept, new Set(flatStep1Keys)).catch(() => {});
   };
   try {
-  const hitResult = await tryServeStep2CacheHit({
-    ...clipSound, verify,
-    step2Cache, ...(step2CacheKey ? { step2CacheKey } : {}), primaryCacheKey, timeline, runtime, draftMode, outputPath: output.tempPath, screenProbe, wallStart, warnings,
-  });
-  if (hitResult) {
-    await publish();
-    return { ...hitResult, ...actionDetails, ...moments, outputPath: options.outputPath };
-  }
-
   await validateAllBackgroundImages(timeline);
   const wasm = loadWasmBindings();
-  const step1Stats = await runStep1Phase({ wasm, timeline, shotDeviceStep1Keys, modelAssetsById, hdrMap, cache, effectiveCacheDir, runtime });
-  const step2Timing = await runStep2EncodePipeline({ highlights: options.highlights, cuts,
-    wasm, timeline, shotDeviceStep1Keys, cache, step2Cache, ...(step2CacheKey ? { step2CacheKey } : {}),
-    clips: screenProbe.clips, modelAssetsById,
-    ...clipSound, outputPath: output.tempPath, runtime,
-  });
+  const pipeline: Step2PipelineParams = { emphasis, highlights: options.highlights, cuts, wasm, timeline, shotDeviceStep1Keys, cache, clips: screenProbe.clips, modelAssetsById, ...clipSound, outputPath: output.tempPath, runtime };
+  const step1 = (only?: ReadonlySet<number>) => runStep1Phase({ wasm, timeline, shotDeviceStep1Keys, modelAssetsById, hdrMap, cache, effectiveCacheDir, runtime, ...(only ? { only } : {}) });
+  if (store) {
+    const fromShots = async (reuse: boolean) => {
+      const cached = await Promise.all(shotKeys.map((key) => (reuse ? store.get(key) : null)));
+      const missing = shotKeys.flatMap((key, index) => (cached[index] || shotKeys.indexOf(key) !== index ? [] : [index]));
+      const step1Stats = await step1(new Set(missing));
+      const drawn = missing.length > 0 ? await renderShotFiles(pipeline, shotKeys, missing, store) : { readMs: 0, ms: 0 };
+      const joined = await joinShots({ files: shotKeys.map((key) => store.filePathFor(key)), shotKeys, timeline, outputPath: output.tempPath, ...clipSound, runtime, ...(useStep2Cache ? { store } : {}), used: kept });
+      await verify();
+      return buildRenderVideoResult({
+        outputPath: options.outputPath, primaryCacheKey, ...(step2CacheKey ? { step2CacheKey } : {}), draftMode, timeline, step1Stats, wallStart, warnings,
+        step2Timing: { extraPass1ReadMs: drawn.readMs, pass2AndEncodeMs: drawn.ms, step3Ms: joined.ms, step3Applied: joined.step3Applied },
+        ...(useStep2Cache ? { step2CacheHit: missing.length === 0, shotsRendered: missing.map((index) => timeline.shots[index]!.id) } : {}),
+        ...(joined.parts > 0 ? { partsReused: { reused: joined.reused, total: joined.parts } } : {}),
+        ...(screenProbe.inputMediaInfo ? { inputMediaInfo: screenProbe.inputMediaInfo } : {}),
+      });
+    };
+    const before = useStep2Cache && (await Promise.all(shotKeys.map((key) => store.get(key)))).some(Boolean);
+    const result = await fromShots(true).catch(async (err: unknown) => {
+      throwIfCancelled(); // Then nothing is wrong with the cached videos.
+      if (!before) throw err;
+      // A cached file may be damaged. Drop what was used and draw it again, once.
+      await Promise.all([...kept].map((key) => rm(store.filePathFor(key), { force: true })));
+      return fromShots(false);
+    });
+    await publish();
+    return { ...actionDetails, ...moments, ...result };
+  }
+  const step1Stats = await step1();
+  const step2Timing = await runStep2EncodePipeline(pipeline);
   await verify();
   await publish();
   return { ...actionDetails, ...moments, ...buildRenderVideoResult({
-    outputPath: options.outputPath, primaryCacheKey, ...(step2CacheKey ? { step2CacheKey } : {}), draftMode, timeline, step1Stats, step2Timing, wallStart,
+    outputPath: options.outputPath, primaryCacheKey, draftMode, timeline, step1Stats, step2Timing, wallStart,
     ...(screenProbe.inputMediaInfo ? { inputMediaInfo: screenProbe.inputMediaInfo } : {}), warnings,
   }) };
   } finally {
     await bed?.dispose();
+    if (scratch) await rm(scratch, { recursive: true, force: true });
   }
   } finally {
     await output.discard();

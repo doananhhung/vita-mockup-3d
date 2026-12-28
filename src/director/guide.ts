@@ -283,6 +283,10 @@ const GUIDES_DIR = path.join(PACKAGE_ROOT, "assets", "guides");
 
 export type GuideTopicId =
   | "creative-direction"
+  | "scene"
+  | "emphasis"
+  | "editing"
+  | "troubleshooting"
   | "workflow"
   | "storytelling-and-copy"
   | "lighting"
@@ -315,6 +319,10 @@ export interface RecipeTemplateSummary {
 
 const GUIDE_CATALOG: readonly GuideTopicSummary[] = [
   { id: "creative-direction", title: "Nghĩ ý tưởng quảng cáo", summary: "Đọc trước khi tạo video mới: phân biệt tạo mới, biến thể, chỉnh sửa; chọn thông điệp và ý tưởng khác nhau." },
+  { id: "scene", title: "Write a 2.0 scene", summary: "Shots, camera, one take over several shots, two-colour text, purpose." },
+  { id: "emphasis", title: "Point at the real UI", summary: "Rings and lifted cards that stay on the UI, also while it scrolls." },
+  { id: "editing", title: "Change a finished video", summary: "What an edit draws again, approvals, another recording, other shapes, handoff." },
+  { id: "troubleshooting", title: "When a check or a render fails", summary: "What to do for each message, and when to stop repeating an edit." },
   { id: "workflow", title: "Quy trình 3 bước & tương tác", summary: "Bắt đầu từ yêu cầu, quản lý phiên bản và tái dùng bộ đệm." },
   { id: "lighting", title: "Ánh sáng 3 điểm & bảo vệ OLED", summary: "6 mẫu đèn dựng sẵn, tọa độ cầu và cách tách máy đen khỏi nền tối." },
   { id: "camera-and-shots", title: "Cảnh quay, góc máy & 3 hồi", summary: "Hook-Demo-CTA, ghép framing theo tỷ lệ, giới hạn góc nghiêng và focusRect." },
@@ -480,9 +488,12 @@ const SCHEMA_SECTIONS: Readonly<Record<Exclude<SchemaSectionId, "all">, string>>
     '- transitionIn?: { type?: "cut"|"crossfade"|"slide_up"|"slide_down"|"smooth_left"|"smooth_right"|"zoom_in", durationSec?: 0..2 }',
     '- viewport?: { centerX?: -0.5..1.5, centerY?: -0.5..1.5, heightRatio?: 0.15..1.5 } (preferred over framing)',
     '- framing?: "center" | "left_third" | "right_third" | "bottom_peek" | "top_heavy"',
-    '- motion?: { preset?: "rise_in"|"orbit_showcase"|"focus_zoom"|"tilt_settle"|"side_dock"|"hero_outro"|"hero_three_quarter"|"low_angle_pitch_reveal"|"diagonal_macro_glide"|"hero_reveal"|"gentle_float"|"turntable_360"|"closeup_hold"|"keyframes", easing?: "linear"|"ease_in_out_cubic"|"ease_out_cubic"|"ease_out_quint"|"ease_in_out_sine"|"ease_out_back"|"smooth_spline", yawStartDeg?, yawEndDeg?, pitchDeg?, rollDeg?, floatAmplitude?, cameraDistance?, cameraFovDeg?: 15..80, keyframes?: [{ timeSec, easing?, devicePosition?, deviceRotationDeg?, deviceScale?, cameraPosition?, cameraTarget?, cameraFovDeg? }] }',
+    '- motion?: { preset?: "rise_in"|"orbit_showcase"|"focus_zoom"|"tilt_settle"|"side_dock"|"hero_outro"|"hero_three_quarter"|"low_angle_pitch_reveal"|"diagonal_macro_glide"|"hero_reveal"|"gentle_float"|"turntable_360"|"closeup_hold"|"keyframes", easing?: "linear"|"ease_in_out_cubic"|"ease_out_cubic"|"ease_out_quint"|"ease_in_out_sine"|"ease_out_back"|"smooth_spline", yawStartDeg?, yawEndDeg?, pitchDeg?, rollDeg?, floatAmplitude? (metres, 0.003 by default; a phone is about 0.16 high), cameraDistance?, cameraFovDeg?: 15..80, keyframes?: [{ timeSec, easing?, devicePosition?, deviceRotationDeg?, deviceScale?, cameraPosition?, cameraTarget?, cameraFovDeg? }] }',
     '- screenSegment?: ScreenSegment, focusRect?: [x,y,w,h] as shares of the screen',
     '- action?: { startSec, endSec, rect: [x,y,w,h], textPx?, tilt?: "left"|"right"|"none" (default "left") } computes a readable close-up: times in seconds of the recording, rect and textPx in its pixels. Needs motion.preset "focus_zoom" and no devices, focusRect or keyframes',
+    '- emphasis?: [Emphasis] (max 16; marks a part of the recording and stays on it; see `guide emphasis`)',
+    '- Emphasis: { id, type: "ring"|"card", device? (with several phones), region: [x,y,w,h] (shares of the recording), startSec?, endSec? (seconds of the shot), easeSec?: 0..3, follow?: { atSec, region?, visible?: [y,y] (top and bottom of the part that scrolls) }, track?: [{ atSec, region }], whenHidden?: "error"|"hide" }',
+    '- ring: { colorRgb?, widthPx?: 1..40, paddingPx?: 0..120, shape?: "rounded"|"ellipse", roundness?: 0..1, opacity?: 0.05..1, glow?: 0..1, motion?: "fade"|"draw"|"pop"|"pulse" }; card: { width?: 0.1..1, area?: [x,y,w,h] (shares of the frame), shadow?: "standard"|"layered", allowDuplicate? }',
     '- deviceBlurPx?: 0..40, deviceBlurStartSec?, blurKeyframes?: [{ timeSec, value, easing? }], opacityKeyframes?: [{ timeSec, value, easing? }]',
     '- foldKeyframes?: [{ timeSec, value: 0..1, easing? }] (foldable phones only; 0 open, 1 shut), coverScreenSegment?: ScreenSegment (outer display; default: screenSegment)',
     '- background?, backgroundOrbs?, lighting?, shadow?, glassReflectionIntensity?: as at the root',

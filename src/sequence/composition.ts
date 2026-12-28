@@ -1,6 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import { loadCanvasModule } from "../render/overlay.js";
 import { BUNDLED_FONT_FAMILY } from "../render/fonts.js";
+import { moveShot } from "../director/move-phone.js";
 import { runFfmpeg } from "../media/ffmpeg.js";
 import { heldFrames, outputFrames, type Sequence, type Cut } from "./schema.js";
 import type { Finding } from "./project.js";
@@ -15,9 +16,19 @@ export function placement(s: Sequence, c: Cut) {
   const { width: w, height: h } = s.resolution,
     b = bandOf(c);
   const strip = b ? even(h * b.size) : 0;
+  if (b?.layout === "full") return { strip, scale: 1, width: w, x: 0, y: 0 };
   const scale = (h - strip) / h,
     width = even(w * scale);
   return { strip, scale, width, x: even((w - width) / 2), y: b?.edge === "top" ? strip : 0 };
+}
+
+/** The cut with its phone in the room that the text leaves. The background stays as large as the frame. */
+export function laidOut<T extends Cut>(s: Sequence, c: T): T {
+  const b = bandOf(c);
+  if (c.kind !== "device" || b?.layout !== "full") return c;
+  const { height } = s.resolution,
+    { strip } = placement(s, c);
+  return moveShot(c as Parameters<typeof moveShot>[0], (height - strip) / height, [0, ((b.edge === "top" ? 1 : -1) * strip) / (2 * height)], s.resolution, s.resolution) as T;
 }
 
 // A fixed type size keeps copy-only edits from moving neighbouring content.
@@ -30,8 +41,18 @@ async function artwork(s: Sequence, c: Cut) {
     { strip } = placement(s, c);
   const canvas = mod.createCanvas(w, strip),
     ctx = canvas.getContext("2d");
-  ctx.fillStyle = b.bg;
-  ctx.fillRect(0, 0, w, strip);
+  if (b.bg && b.layout === "full") {
+    // Fades out towards the phone, so there is no line across the background.
+    const shade = b.edge === "top" ? ctx.createLinearGradient(0, 0, 0, strip) : ctx.createLinearGradient(0, strip, 0, 0);
+    shade.addColorStop(0, b.bg);
+    shade.addColorStop(0.55, b.bg + "cc");
+    shade.addColorStop(1, b.bg + "00");
+    ctx.fillStyle = shade;
+    ctx.fillRect(0, 0, w, strip);
+  } else if (b.bg) {
+    ctx.fillStyle = b.bg;
+    ctx.fillRect(0, 0, w, strip);
+  }
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.fillStyle = b.fg;
@@ -83,9 +104,12 @@ export async function checkBands(s: Sequence, issues: Finding[]) {
         const v = parseInt(hex.slice(1 + i * 2, 3 + i * 2), 16) / 255;
         return sum + k * (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
       }, 0.05);
-    const a = lum(b.bg),
+    const plain = c.kind === "device" ? (c.background ?? s.background) : undefined;
+    if (b.layout !== "full" && plain && !(plain.type === "solid" && b.bg?.toLowerCase() === "#" + plain.rgb.map((v) => v.toString(16).padStart(2, "0")).join("")))
+      issues.push({ level: "warning", shot: c.id, code: "BAND_EDGE", message: "The band ends in a visible edge, because the cut is made smaller beside it. For a new video set band.layout to \"full\"; this changes the picture of an approved one" });
+    const a = lum(b.bg ?? b.fg),
       d = lum(b.fg);
-    if (Math.max(a, d) / Math.min(a, d) < 4.5)
+    if (b.bg && Math.max(a, d) / Math.min(a, d) < 4.5)
       issues.push({ level: "warning", shot: c.id, code: "LOW_CONTRAST", message: "Check text contrast" });
     if ((b.font * 360) / s.resolution.width < (b.detail ? 22 : 17))
       issues.push({ level: "warning", shot: c.id, code: "SMALL_COPY", message: "Check band at phone size" });
@@ -105,7 +129,7 @@ export async function composeCut(s: Sequence, c: Cut, source: string, target: st
     const image = target + ".band.png";
     await writeFile(image, (canvas as typeof canvas & { toBuffer(format: "image/png"): Buffer }).toBuffer("image/png"));
     args.push("-i", image);
-    graph +=
+    graph += b.layout === "full" ? "[plate];[plate][1:v]overlay=0:" + (b.edge === "top" ? 0 : h - strip) + ":repeatlast=1" :
       ",scale=" +
       width +
       ":" +
@@ -119,7 +143,7 @@ export async function composeCut(s: Sequence, c: Cut, source: string, target: st
       ":" +
       y +
       ":0x" +
-      b.bg.slice(1) +
+      b.bg!.slice(1) +
       ",setsar=1[plate];[plate][1:v]overlay=0:" +
       (y ? 0 : h - strip) +
       ":repeatlast=1";

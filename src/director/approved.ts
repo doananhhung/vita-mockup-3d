@@ -13,7 +13,7 @@ import { normalizeScene, type AnySceneConfigInput, type NormalizedTimeline, type
 import { describeUnknownName } from "../scene/suggest.js";
 import { hashRecording } from "./moments.js";
 
-export const APPROVAL_PARTS = ["copy", "text_style", "shots", "device", "camera", "timing", "recording", "requirements", "background", "light", "sound", "format", "other"] as const;
+export const APPROVAL_PARTS = ["copy", "text_style", "shots", "device", "camera", "timing", "recording", "requirements", "background", "light", "sound", "format", "emphasis", "other"] as const;
 /** What a creator approves or changes. `other` holds whatever has no part of its own, so nothing goes unseen. */
 export type ApprovalPart = (typeof APPROVAL_PARTS)[number];
 /** A part that may change: everywhere, or only in the shot, phone, text or moment with this id. */
@@ -80,9 +80,11 @@ const TIME_FIELDS = new Set(["startSec", "endSec", "shotId"]);
 const ACTION_RECORDING_FIELDS = new Set(["startSec", "endSec", "rect", "textPx"]);
 /** Of a moment, these are read from the recording and move with another one. The rest is what the video has to show. */
 const MOMENT_RECORDING_FIELDS = new Set(["startSec", "endSec", "rect", "check"]);
+/** Where the pointed-out part is in the recording; the rest is how it is pointed out. */
+const EMPHASIS_RECORDING_FIELDS = new Set(["region", "follow", "track"]);
 const FILE_FIELDS = new Set(["path", "imagePath", "fontPath", "iconPath"]);
 /** What it means that a whole entry of a list is there or gone. */
-const PART_OF_ITEM: Record<string, ApprovalPart> = { overlays: "copy", shots: "shots", devices: "device", moments: "requirements" };
+const PART_OF_ITEM: Record<string, ApprovalPart> = { overlays: "copy", shots: "shots", devices: "device", moments: "requirements", emphasis: "emphasis" };
 
 /** A name on the way to a value: a field of the schema, or an entry of a list by its id or number. */
 interface Step {
@@ -113,6 +115,8 @@ function partOf(steps: Step[]): ApprovalPart {
   if (fields.includes("moments")) return MOMENT_RECORDING_FIELDS.has(fields[fields.indexOf("moments") + 1]!) ? "recording" : "requirements";
   const action = fields.indexOf("action");
   if (action > 0) return fields.length === action + 1 || ACTION_RECORDING_FIELDS.has(fields[action + 1]!) ? "recording" : "camera";
+  const emphasis = fields.indexOf("emphasis");
+  if (emphasis > 0) return EMPHASIS_RECORDING_FIELDS.has(fields[emphasis + 1]!) ? "recording" : "emphasis";
   // A phone's own fields count for themselves; the phone as a whole is the device.
   const named = fields.map((field) => (Object.hasOwn(PART_OF, field) ? PART_OF[field] : undefined)).find((part) => part !== undefined);
   return named ?? (fields.includes("devices") ? "device" : "other");
