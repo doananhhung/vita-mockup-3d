@@ -122,18 +122,24 @@ test("a card fades with its phone", async () => {
 
 test("a preview shows what the video shows, with and without workers", async () => {
   const scene = { ...base, backgroundOrbs: [{ colorRgb: [200, 80, 40], centerX: 0.2, centerY: 0.3 }], shots: [shot([ring({ motion: "pulse", glow: 0.5 }), card({ region: [0.1, 0.2, 0.8, 0.12] })], { durationSec: 3, motion: { ...still(), keyframes: [{ timeSec: 0, ...pose(-20) }, { timeSec: 3, ...pose(20) }] } })] };
-  const render = async (name, workerCount) => {
-    await renderVideo({ scene, outputPath: file(name), cacheDir: file("cache-same"), runtime: { workerCount, enableStep2Cache: false, videoCrf: 0 } });
+  const render = async (name, workerCount, input = scene) => {
+    await renderVideo({ scene: input, outputPath: file(name), cacheDir: file("cache-same"), runtime: { workerCount, enableStep2Cache: false, videoCrf: 0 } });
     return decodeFrames(file(name), 360, 640);
   };
   const one = await render("one.mp4", 1), two = await render("two.mp4", 2);
   assert.deepEqual(two, one);
-  const preview = await picture(scene, 17);
-  // Older FFmpeg builds ignore the BT.709 tag of the video when they convert to RGB, so name it.
-  const frame = ffmpeg(["-i", file("one.mp4"), "-vf", "select='eq(n,17)',scale=in_color_matrix=bt709:in_range=tv,format=rgb24", "-frames:v", "1", "-f", "rawvideo", "pipe:1"]);
-  assert.equal(frame.length, preview.length);
-  const difference = preview.reduce((sum, v, i) => sum + Math.abs(v - frame[i]), 0) / preview.length;
-  assert.ok(difference < 1.5, `mean difference ${difference}`);
+  // The same scene without effects shows how much the colours change in the video itself, which differs between machines.
+  const plain = { ...scene, shots: scene.shots.map(({ emphasis: _, ...rest }) => rest) };
+  await render("plain.mp4", 1, plain);
+  const compare = async (input, name, flags) => {
+    const preview = await picture(input, 17);
+    const frame = ffmpeg(["-i", file(name), "-vf", `select='eq(n,17)',scale=in_color_matrix=bt709:in_range=tv${flags},format=rgb24`, "-frames:v", "1", "-f", "rawvideo", "pipe:1"]);
+    const channels = [0, 1, 2].map((c) => { let sum = 0; for (let i = c; i < frame.length; i += 3) sum += frame[i] - preview[i]; return (sum * 3 / frame.length).toFixed(2); });
+    return { mean: preview.reduce((sum, v, i) => sum + Math.abs(v - frame[i]), 0) / preview.length, channels: channels.join() };
+  };
+  const exact = ":flags=accurate_rnd+full_chroma_int";
+  const report = { effects: await compare(scene, "one.mp4", exact), plain: await compare(plain, "plain.mp4", exact), effectsFast: await compare(scene, "one.mp4", ""), plainFast: await compare(plain, "plain.mp4", "") };
+  assert.ok(report.effects.mean < 1.5, JSON.stringify(report));
 });
 
 test("following keeps to the target while the page scrolls, by a larger patch", async () => {
