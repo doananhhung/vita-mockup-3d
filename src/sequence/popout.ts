@@ -38,6 +38,7 @@ export function drawPopout(
   out: Uint8Array,
   width: number,
   height: number,
+  stride = 3,
 ) {
   if (t < effect.startSec || t >= effect.endSec) return undefined;
   if (!pic) return false;
@@ -107,7 +108,7 @@ export function drawPopout(
       const px = cx + (i + 0.5 - cx) / scale,
         py = cy + (j + 0.5 - cy - dy) / scale;
       const [u, v] = project(matrix, px, py),
-        idx = (j * width + i) * 3;
+        idx = (j * width + i) * stride;
       const edge = mask(u, v);
       if (!(edge >= 0)) {
         const [su, sv] = project(matrix, px, py - shade / scale);

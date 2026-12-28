@@ -280,3 +280,8 @@ export {sequenceSchema,type SequenceInput,type Sequence} from "./sequence/schema
 export {renderSequence,type SequenceOptions} from "./sequence/render.js";
 export {saveSequence,openSequence,type Finding} from "./sequence/project.js";
 export {auditSequence,auditRender,validateSequence,type AuditBrief} from "./sequence/audit.js";
+
+export {verifyDelivery,writeReceipt,readReceipt,type DeliveryRecord,type DeliveryCheck} from "./sequence/delivery.js";
+export {previewSequence,reviewVideo} from "./sequence/review.js";
+export {deliverSequence,type DeliverOptions} from "./sequence/agent.js";
+export {inspectOutput,type QualityPolicy} from "./sequence/quality.js";

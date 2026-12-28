@@ -2,6 +2,8 @@
 
 ## Code Attribution
 
+- Sequence signal checks adapt FFmpeg filter settings and interval handling from Hùng Đoàn’s v5 audit-render.ts (6b0795e).
+
 - Software CPU rasterizer core (`core/`) adapted from [`fframes-three-d`](https://github.com/dmtrKovalenko/fframes), Copyright (c) 2025-2026 Dmitriy Kovalenko, licensed under the MIT License.
 
 - Ranking of interface colours in `src/director/recording.ts` follows `analyze-app` of vita-mockup-3d 2.5.0 by Hùng Đoàn (466d55f).

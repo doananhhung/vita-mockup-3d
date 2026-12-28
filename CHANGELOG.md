@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.0.0-rc.4 (candidate)
+
+- Direct stills, review grids and one-command delivery for sequence/v1.
+- Verify parent, edit scope and export identity. CLI audit now requires a matching manifest by default. Use --technical for legacy files.
+- Optional scene-aware signal checks and explicit audio limits.
+
 ## 3.0.0-rc.3
 
 - Add sequence/v1 and sequence CLI for device shots, full-frame SDR clips, projected UI and graphic cuts.

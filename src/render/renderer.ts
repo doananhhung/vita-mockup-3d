@@ -1,3 +1,4 @@
+import {drawPopout,type ProjectedCard} from "../sequence/popout.js";
 import { mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { createRequire } from "node:module";
@@ -1491,6 +1492,7 @@ async function renderPreviewDeviceLayer(params: {
   hdrMap: Map<string, LoadedHdrAsset>;
   runtime: RuntimeConfig;
   clip?: LayerClip;
+  card?: ProjectedCard["effect"] | undefined;
 }): Promise<{ devRgba: Uint8Array; pass1Ms: number; screenWidthPx: number; opacity: number }> {
   const { width, height } = params.timeline.resolution;
   const modelAssets = params.modelAssetsById.get(params.dev.deviceId)!;
@@ -1504,10 +1506,12 @@ async function renderPreviewDeviceLayer(params: {
   let devRgba = compositePass2(params.wasm, cachedFrame, screen, params.layered ? undefined : params.bgRgb, paramsJson);
   const blurPx = computeEffectiveDeviceBlurPx(params.dev, params.localFrameIndex, params.timeline.fps, width, height);
   if (blurPx > 0.4) devRgba = applyOpticalBlurRgba(devRgba, width, height, blurPx);
+  if(params.card&&params.clip&&drawPopout({effect:params.card,fit:params.clip.fit},params.localFrameIndex/params.timeline.fps,cachedFrame,screen.main,devRgba,width,height,4)===false)throw Error("Preview popout outside visible area");
   return { devRgba, pass1Ms, screenWidthPx, opacity: computeEffectiveDeviceOpacity(params.dev, params.localFrameIndex, params.timeline.fps) };
 }
 
 interface DevicePreviewParams {
+  card?: ProjectedCard["effect"] | undefined;
   timeline: NormalizedTimeline;
   shot: ResolvedShot;
   frameIndex: number;
@@ -1538,7 +1542,7 @@ async function renderDevicePreviewPng(params: DevicePreviewParams): Promise<Rend
   try {
     for (const dev of params.shot.devices) {
       const clip = await prepareDeviceClip(prepareClip, dev, params.modelAssetsById.get(dev.deviceId)!.meta, params.shot.frameCount, clipLabel(params.shot, dev));
-      const layer = await renderPreviewDeviceLayer({ ...(clip ? { clip } : {}), wasm, sessionsByKey, timeline: params.timeline, shot: params.shot, dev, localFrameIndex: params.localFrameIndex, layered, ...(params.bgRgb ? { bgRgb: params.bgRgb } : {}), modelAssetsById: params.modelAssetsById, hdrMap: params.hdrMap, runtime: params.runtime });
+      const layer = await renderPreviewDeviceLayer({ card:params.card, ...(clip ? { clip } : {}), wasm, sessionsByKey, timeline: params.timeline, shot: params.shot, dev, localFrameIndex: params.localFrameIndex, layered, ...(params.bgRgb ? { bgRgb: params.bgRgb } : {}), modelAssetsById: params.modelAssetsById, hdrMap: params.hdrMap, runtime: params.runtime });
       totalPass1Ms += layer.pass1Ms;
       maxScreenW = Math.max(maxScreenW, layer.screenWidthPx);
       if (finalRgba) blendRgbaWithOpacityOverRgba(finalRgba, layer.devRgba, layer.opacity);
@@ -1557,7 +1561,10 @@ async function renderDevicePreviewPng(params: DevicePreviewParams): Promise<Rend
 }
 
 export async function renderPreview(options: RenderPreviewOptions): Promise<RenderPreviewResult> {
-  const single = asSingleScene(options.scene, options);
+  return renderSequenceStill(options);
+}
+export async function renderSequenceStill(options:RenderPreviewOptions,card?:ProjectedCard["effect"]):Promise<RenderPreviewResult>{
+  const single = card?undefined:asSingleScene(options.scene, options);
   if (single) return renderSinglePreview(options, single);
   const draftMode = Boolean(options.draft);
   const safeZone: SafeZonePresetId = options.safeZone ?? "none";
@@ -1584,7 +1591,7 @@ export async function renderPreview(options: RenderPreviewOptions): Promise<Rend
     : undefined;
   const result = shot.kind === "graphic"
     ? await renderGraphicPreviewPng({ timeline, shot, frameIndex, localFrameIndex, transparentBg, ...(bgRgb ? { bgRgb } : {}), overlaySession, outputPath: tempPath, draftMode })
-    : await renderDevicePreviewPng({ timeline, shot, frameIndex, localFrameIndex, transparentBg, ...(bgRgb ? { bgRgb } : {}), modelAssetsById, hdrMap, overlaySession, runtime, outputPath: tempPath, draftMode });
+    : await renderDevicePreviewPng({ card, timeline, shot, frameIndex, localFrameIndex, transparentBg, ...(bgRgb ? { bgRgb } : {}), modelAssetsById, hdrMap, overlaySession, runtime, outputPath: tempPath, draftMode });
   await verifyOutput(tempPath, { ...timeline.resolution, frames: 1 });
   return { ...result, ...withActionWarnings(result.warnings, actions.warnings), outputPath: options.outputPath };
   });

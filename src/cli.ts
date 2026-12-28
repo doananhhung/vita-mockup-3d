@@ -118,7 +118,7 @@ const SAFE_ZONES = safeZonePresetSchema.options;
 const SAFE_ZONE_USAGE = `[--safe-zone ${SAFE_ZONES.join("|")}]`;
 
 const COMMANDS: Record<string, CommandSpec> = {
-  sequence: {usage:"sequence validate|render|audit|preview|bundle <file or folder> [output] [--brief file] [--cache dir] [--workers N] [--frame N]"},
+  sequence: {usage:"sequence validate|render|audit|preview|bundle|review|deliver <file or folder> [output] [--brief file] [--cache dir] [--workers N] [--frame N]"},
   preflight: { usage: "preflight [--device <id>]", values: ["--device"] },
   devices: { usage: "devices" },
   guide: { usage: "guide [topic] [--json]", switches: ["--json"], positionals: 1 },

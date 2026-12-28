@@ -27,7 +27,7 @@ The rc tag can move. Keep the lockfile. Call getBuildInfo with await. Stringifyi
 Save the entire JavaScript block below as verify-build.mjs in the project folder. Include this file in the logs. For release acceptance, set VITA_EXPECTED_FINGERPRINT and VITA_EXPECTED_INTEGRITY from the trusted release record. For normal use record the actual values and keep the lockfile. For sequence/v1 see [sequence.md](sequence.md).
 
 ```js
-const expectedVersion = '3.0.0-rc.3';
+const expectedVersion = process.env.VITA_EXPECTED_VERSION ?? '3.0.0-rc.4';
 const expectedFingerprint = process.env.VITA_EXPECTED_FINGERPRINT;
 import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';

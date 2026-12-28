@@ -1,3 +1,4 @@
+import { identity, readReceipt, compareCuts } from "./delivery.js";
 import path from "node:path";
 import { availableParallelism } from "node:os";
 import { createHash, randomUUID } from "node:crypto";
@@ -13,7 +14,34 @@ import { digest, media, prepare, probe } from "./project.js";
 import { auditSequence, auditRender, type AuditBrief } from "./audit.js";
 import type { SequenceInput, Cut } from "./schema.js";
 
+export function footageFilters(
+  c: Extract<Cut, { kind: "footage" }>,
+  width: number,
+  height: number,
+  fps: number,
+  range?: string,
+) {
+  const m = c.footage,
+    v = { color_range: range };
+  const cover = m.fit === "cover",
+    end = m.startSec + c.durationSec * m.playbackRate;
+  const rgb = m.padRgb.map((c) => c.toString(16).padStart(2, "0")).join("");
+  const vf = [
+    `trim=start=${m.startSec}:end=${end}`,
+    `setpts=(PTS-STARTPTS)/${m.playbackRate}`,
+    `fps=${fps}`,
+    `scale=${width}:${height}:force_original_aspect_ratio=${cover ? "increase" : "decrease"}:force_divisible_by=2:in_color_matrix=${m.matrix}:in_range=${v.color_range === "pc" ? "pc" : "tv"}:out_range=pc:flags=lanczos+accurate_rnd+full_chroma_int`,
+    "format=rgb24",
+    cover ? `crop=${width}:${height}` : `pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:0x${rgb}`,
+    "setsar=0",
+    "tpad=stop_mode=clone:stop=1",
+  ].join(",");
+  return vf;
+}
 export interface SequenceOptions {
+  parent?: string;
+  allowedShots?: string[];
+  copyOnly?: boolean;
   scene: SequenceInput;
   outputPath: string;
   root?: string;
@@ -59,6 +87,14 @@ export function renderSequence(options: SequenceOptions) {
 }
 async function run(options: SequenceOptions) {
   const { s, hashes, probes, issues } = await prepare(options.scene, options.root ?? process.cwd());
+  const binding = identity(s, hashes);
+  const parent = options.parent ? await readReceipt(options.parent) : undefined;
+  if ((options.allowedShots || options.copyOnly) && !parent) throw Error("MISSING_PARENT");
+  if (parent && parent.build.fingerprint !== (await getBuildInfo()).fingerprint) throw Error("WRONG_BUILD");
+  if (options.copyOnly && parent?.layout !== binding.layout) throw Error("NOT_COPY_ONLY");
+  const changed = parent ? compareCuts(binding, parent) : undefined;
+  if (options.allowedShots && changed?.some((id) => !options.allowedShots!.includes(id)))
+    throw Error("UNEXPECTED_EDIT: " + changed.join(", "));
   const report = auditSequence(s, options.brief);
   const errors = report.issues.filter((x) => x.level === "error");
   if (errors.length) throw Error(JSON.stringify(errors));
@@ -271,20 +307,7 @@ async function run(options: SequenceOptions) {
           } else {
             const m = c.footage,
               { v } = probes.get(m.path)!;
-            const cover = m.fit === "cover",
-              end = m.startSec + c.durationSec * m.playbackRate;
-            const rgb = m.padRgb.map((c) => c.toString(16).padStart(2, "0")).join("");
-            const vf = [
-              `trim=start=${m.startSec}:end=${end}`,
-              `setpts=(PTS-STARTPTS)/${m.playbackRate}`,
-              `fps=${fps}`,
-              `scale=${width}:${height}:force_original_aspect_ratio=${cover ? "increase" : "decrease"}:force_divisible_by=2:in_color_matrix=${m.matrix}:in_range=${v.color_range === "pc" ? "pc" : "tv"}:out_range=pc:flags=lanczos+accurate_rnd+full_chroma_int`,
-              "format=rgb24",
-              cover ? `crop=${width}:${height}` : `pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:0x${rgb}`,
-              "setsar=0",
-              "tpad=stop_mode=clone:stop=1",
-              BT709_FILTER,
-            ].join(",");
+            const vf = footageFilters(c, width, height, fps, v.color_range) + "," + BT709_FILTER;
             await runFfmpeg(
               [
                 "-v",
@@ -346,9 +369,19 @@ async function run(options: SequenceOptions) {
       const audit = await auditRender(s, tmp, options.brief);
       audit.issues.push(...issues);
       if (audit.issues.some((x) => x.level === "error")) throw Error(JSON.stringify(audit.issues));
+      for (const [source, original] of hashes)
+        if ((await digest(source)) !== original) throw Error("Source changed during render");
       const cacheBytes = budget ? await trimCache(dir, budget) : 0;
       throwIfCancelled();
       return {
+        receipt: {
+          schema: "delivery/v1" as const,
+          build,
+          ...binding,
+          output: await digest(tmp),
+          ...(parent ? { parent: parent.output } : {}),
+        },
+        changed,
         outputPath: output,
         workers,
         cacheBytes,

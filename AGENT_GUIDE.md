@@ -1,5 +1,7 @@
 # AGENT_GUIDE.md: Operating `vita-mockup-3d` in Vita Dream Sandbox
 
+For new phone ads start with the [short Agent workflow](docs/agent-quickstart.md). Use sequence deliver to render, check and review in one command.
+
 Before writing a timeline, read [Sequence workflow](docs/sequence.md) for mixed footage, projected UI, variants and brief checks. Preserve existing 2.0 scenes.
 
 For a new Dream project using npm, follow [Install, verify and render](docs/dream-npm.md). Run commands in a fresh private project directory. Use `npm install vita-mockup-3d@rc` for the release candidate. Verify the installed version with `node --input-type=module -e "import {getBuildInfo} from 'vita-mockup-3d'; console.log(JSON.stringify(await getBuildInfo()))"`. Calling JSON.stringify on the Promise directly prints `{}`.

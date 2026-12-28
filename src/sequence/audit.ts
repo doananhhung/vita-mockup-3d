@@ -93,26 +93,8 @@ export async function validateSequence(input: SequenceInput, root = process.cwd(
   const report = auditSequence(s, brief);
   for (const cut of s.shots) {
     if (cut.kind === "footage") continue;
-    const { id, kind, durationSec } = cut;
-    const base = {
-      schemaVersion: "2.0",
-      purpose: "device",
-      deviceId: cut.kind === "device" ? (cut.deviceId ?? s.deviceId) : s.deviceId,
-      background: cut.background ?? s.background,
-      fps: s.fps,
-      resolution: s.resolution,
-    };
-    if (base.background.type === "transparent") throw Error("MP4 needs an opaque background");
-    const scene =
-      kind === "graphic"
-        ? sceneConfigV2Schema.parse({ ...base, shots: [{ id, kind, durationSec }], overlays: cut.overlays })
-        : (() => {
-            const { deviceId, popout, screenSegment, ...shot } = cut;
-            return sceneConfigV2Schema.parse({
-              ...base,
-              shots: [{ ...shot, screenSegment: { ...screenSegment, keepAudio: false } }],
-            });
-          })();
+    const id = cut.id;
+    const scene = singleCutScene(s, cut);
     const critique = await critiqueScene({ scene });
     for (const issue of critique.issues)
       issues.push({
@@ -160,4 +142,29 @@ export async function auditRender(input: SequenceInput, file: string, brief?: Au
   )
     mismatch("FRAME_TIME", "Unexpected frame timestamps");
   return report;
+}
+
+export function singleCutScene(
+  s: import("./schema.js").Sequence,
+  cut: Exclude<import("./schema.js").Cut, { kind: "footage" }>,
+) {
+  const { id, kind, durationSec } = cut;
+  const base = {
+    schemaVersion: "2.0",
+    purpose: "device",
+    deviceId: cut.kind === "device" ? (cut.deviceId ?? s.deviceId) : s.deviceId,
+    background: cut.background ?? s.background,
+    fps: s.fps,
+    resolution: s.resolution,
+  };
+  if (base.background.type === "transparent") throw Error("MP4 needs an opaque background");
+  return cut.kind === "graphic"
+    ? sceneConfigV2Schema.parse({ ...base, shots: [{ id, kind, durationSec }], overlays: cut.overlays })
+    : (() => {
+        const { deviceId, popout, screenSegment, ...shot } = cut;
+        return sceneConfigV2Schema.parse({
+          ...base,
+          shots: [{ ...shot, screenSegment: { ...screenSegment, keepAudio: false } }],
+        });
+      })();
 }

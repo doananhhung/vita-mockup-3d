@@ -30,7 +30,7 @@ $BIN sequence bundle ad.json handoff
 $BIN sequence render handoff reopened.mp4 --cache .fresh
 ```
 
-Use `--brief brief.json` for validate, render, preview or audit. All fields are optional. Example `{"requiredIds":["detail"],"exactFrames":90,"maxFrames":100,"suppliedClips":1,"audio":false,"minShotSec":0.5,"maxDurationSec":4}`. `requiredCopy` is an array of exact graphic strings. Errors stop delivery. Check warnings and inspect review frame indices (zero-based). Preview renders the sequence, so use the same cache. For an existing MP4, extract frames directly with FFmpeg.
+Use `--brief brief.json` for validate, render, preview or audit. All fields are optional. Example `{"requiredIds":["detail"],"exactFrames":90,"maxFrames":100,"suppliedClips":1,"audio":false,"minShotSec":0.5,"maxDurationSec":4}`. `requiredCopy` is an array of exact graphic strings. Errors stop delivery. Check warnings and inspect review frame indices (zero-based). Preview draws selected frames directly. For delivery verification keep the adjacent MP4 manifest. See [Agent workflow](agent-quickstart.md). For an existing MP4, extract frames directly with FFmpeg.
 
 ## Contract
 
@@ -40,4 +40,4 @@ Use `--brief brief.json` for validate, render, preview or audit. All fields are 
 - Graphic takes an optional background and scene 2.0 overlays with local timing, e.g. `{"kind":"graphic","id":"out","durationSec":2,"overlays":[{"kind":"headline","id":"copy","slot":"center","text":"Explore"}]}`. Check font coverage and line breaks.
 - JS exports `sequenceSchema`, `validateSequence(scene,root,brief)`, `renderSequence({scene,root,outputPath,cacheDir,workers,cutCacheBytes,signal,brief})`, `auditSequence(scene,brief)`, `auditRender(scene,file,brief)`, `saveSequence(scene,folder,root)`, `openSequence(folder)`. Import from the package root. Use a private local cache supporting hard links, outside output paths. Encoded cuts default to 192 MiB after a job, separate from geometry and scratch. Zero disables encoded cut reuse.
 - A bundle contains one editable revision, hashed assets and a build fingerprint. Transfer the entire folder, pinned package lock and rights information separately. Use the same build and fonts. Do not distribute restricted sources. A sandbox cache is disposable.
-- Audit checks the timeline and stream properties separately. It does not prove the video depicts the supplied brief. Check first, inspect and last frames of each cut, sound, timing, UI, copy and claims against the source before delivery.
+- auditRender checks the timeline and stream properties separately. verifyDelivery also binds the original output to source and timeline. It does not prove the video depicts the supplied brief. Check first, inspect and last frames of each cut, sound, timing, UI, copy and claims against the source before delivery.
