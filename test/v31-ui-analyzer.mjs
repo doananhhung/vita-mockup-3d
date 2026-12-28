@@ -104,7 +104,8 @@ function assertCleanStoryboardBounds(map, label) {
   assert.ok(
     map.recommendedPalette.recommendedTheme === "midnight_dark" ||
       map.recommendedPalette.recommendedTheme === "apple_light" ||
-      map.recommendedPalette.recommendedTheme === "fintech_ice",
+      map.recommendedPalette.recommendedTheme === "fintech_ice" ||
+      map.recommendedPalette.recommendedTheme === "warm_editorial",
   );
   assert.ok(map.recommendedPalette.accentPalette.length >= 1);
 }

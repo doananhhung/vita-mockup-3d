@@ -65,6 +65,13 @@ pub struct ScreenProjection {
     pub visible: bool,
     /// Row-major 3x3 homography mapping full-frame pixel `(x + 0.5, y + 0.5, 1.0)` -> `(u*w, v*w, w)`.
     pub homography_px_to_uv: [f32; 9],
+    /// Row-major 3x3 clip-projection matrix mapping `(u, v, 1.0)` -> `(x*w, y*w, w)`.
+    #[serde(default)]
+    pub screen_to_px_clip: [f32; 9],
+    /// Clip-space delta for `+1.0` meter along the outward screen normal (scaled with device world scale).
+    /// `q(u, v, z_m) = M * [u, v, 1] + z_m * normal_px_clip; px = (q.x / q.z, q.y / q.z)`.
+    #[serde(default)]
+    pub normal_px_clip: [f32; 3],
     /// Tight bounding box of visible screen pixels in full-frame coordinates.
     pub screen_bbox: Bbox,
     /// Approximate projected width/height of the screen in pixels (for `MIN_SCREEN_PX` checks).
@@ -415,6 +422,8 @@ pub fn compute_screen_projection(
             screen_id: 0,
             visible: false,
             homography_px_to_uv: [0.0; 9],
+            screen_to_px_clip: [0.0; 9],
+            normal_px_clip: [0.0; 3],
             screen_bbox,
             projected_width_px: 0.0,
             projected_height_px: 0.0,
@@ -427,6 +436,30 @@ pub fn compute_screen_projection(
         h.x_axis.y, h.y_axis.y, h.z_axis.y,
         h.x_axis.z, h.y_axis.z, h.z_axis.z,
     ];
+    let screen_to_px_clip = [
+        m.x_axis.x, m.y_axis.x, m.z_axis.x,
+        m.x_axis.y, m.y_axis.y, m.z_axis.y,
+        m.x_axis.z, m.y_axis.z, m.z_axis.z,
+    ];
+
+    // Outward unit normal in world space scaled consistently with the device world transform.
+    let local_e1 = g.positions[i1] - g.positions[i0];
+    let local_e2 = g.positions[i2] - g.positions[i0];
+    let local_u = (local_e1 * du2.y - local_e2 * du1.y) / det;
+    let world_scale = if local_u.length() > 1e-6 {
+        u_vec.length() / local_u.length()
+    } else {
+        1.0
+    };
+    let mut n_unit = v_vec.cross(u_vec).normalize_or_zero();
+    if g.normals.len() == g.positions.len() {
+        let world_n = world.transform_vector3(g.normals[i0]).normalize_or_zero();
+        if world_n.length_squared() > 0.25 && n_unit.dot(world_n) < 0.0 {
+            n_unit = -n_unit;
+        }
+    }
+    let col_n = to_px_clip(view_proj * (n_unit * world_scale).extend(0.0));
+    let normal_px_clip = [col_n.x, col_n.y, col_n.z];
 
     let project_uv = |u: f32, v: f32| -> Option<Vec2> {
         let q = m * Vec3::new(u, v, 1.0);
@@ -445,6 +478,8 @@ pub fn compute_screen_projection(
         screen_id: 0,
         visible: screen_bbox.w > 0 && screen_bbox.h > 0,
         homography_px_to_uv,
+        screen_to_px_clip,
+        normal_px_clip,
         screen_bbox,
         projected_width_px,
         projected_height_px,
@@ -458,4 +493,83 @@ fn find_mesh_in_subtree(scene: &Scene, root: NodeId) -> Option<(NodeId, &crate::
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Geometry, Material, Node, Quat};
+
+    fn make_screen_scene(yaw_deg: f32) -> (Scene, NodeId) {
+        let mut scene = Scene::new();
+        let geom = Geometry::new(
+            vec![
+                Vec3::new(-0.035, 0.075, 0.0),
+                Vec3::new(0.035, 0.075, 0.0),
+                Vec3::new(0.035, -0.075, 0.0),
+                Vec3::new(-0.035, -0.075, 0.0),
+            ],
+            vec![Vec3::Z; 4],
+            vec![
+                Vec2::new(0.0, 0.0),
+                Vec2::new(1.0, 0.0),
+                Vec2::new(1.0, 1.0),
+                Vec2::new(0.0, 1.0),
+            ],
+            vec![0, 2, 1, 0, 3, 2],
+        );
+        let mut node = Node::mesh(geom, Material::unlit(Rgb::WHITE));
+        node.name = Some("SCREEN_0".into());
+        node.rotation = Quat::from_rotation_y(yaw_deg.to_radians());
+        let id = scene.add(node);
+        (scene, id)
+    }
+
+    fn eval_uvz(proj: &ScreenProjection, u: f32, v: f32, z_m: f32) -> (f32, f32, f32) {
+        let m = &proj.screen_to_px_clip;
+        let n = &proj.normal_px_clip;
+        let qx = m[0] * u + m[1] * v + m[2] + z_m * n[0];
+        let qy = m[3] * u + m[4] * v + m[5] + z_m * n[1];
+        let qw = m[6] * u + m[7] * v + m[8] + z_m * n[2];
+        (qx / qw, qy / qw, qw)
+    }
+
+    #[test]
+    fn screen_projection_exports_true_3d_normal_parallax() {
+        let camera = Camera::perspective(36.0).at(0.0, 0.0, 0.38).look_at(Vec3::ZERO);
+        let vp = camera.view_projection(1080.0 / 1920.0);
+        let bbox = Bbox { x: 200, y: 200, w: 680, h: 1520 };
+
+        let (s_pos, id_pos) = make_screen_scene(20.0);
+        let p_pos = compute_screen_projection(&s_pos, id_pos, vp, 1080.0, 1920.0, bbox).unwrap();
+        let (s_neg, id_neg) = make_screen_scene(-20.0);
+        let p_neg = compute_screen_projection(&s_neg, id_neg, vp, 1080.0, 1920.0, bbox).unwrap();
+
+        // Normal moves toward the camera, so clip w shrinks as +z grows.
+        assert!(p_pos.normal_px_clip[2] < -0.5, "expected normal_px_clip.z < -0.5, got {:?}", p_pos.normal_px_clip);
+
+        // At z=0, forward matrix M must invert homography_px_to_uv closely.
+        let (cx0, cy0, _) = eval_uvz(&p_pos, 0.5, 0.5, 0.0);
+        let h = &p_pos.homography_px_to_uv;
+        let uw = h[0] * cx0 + h[1] * cy0 + h[2];
+        let vw = h[3] * cx0 + h[4] * cy0 + h[5];
+        let ww = h[6] * cx0 + h[7] * cy0 + h[8];
+        assert!(((uw / ww) - 0.5).abs() < 1e-3);
+        assert!(((vw / ww) - 0.5).abs() < 1e-3);
+
+        // Card widens as it lifts closer to the camera along +Z.
+        let (l0, _, _) = eval_uvz(&p_pos, 0.1, 0.5, 0.0);
+        let (r0, _, _) = eval_uvz(&p_pos, 0.9, 0.5, 0.0);
+        let (l1, _, _) = eval_uvz(&p_pos, 0.1, 0.5, 0.015);
+        let (r1, _, _) = eval_uvz(&p_pos, 0.9, 0.5, 0.015);
+        assert!((r1 - l1) > (r0 - l0) + 10.0, "expected lifted card wider than z=0");
+
+        // Opposite yaw angles shift +Z centroid in opposite horizontal directions (true parallax).
+        let (px_pos_lift, _, _) = eval_uvz(&p_pos, 0.5, 0.5, 0.015);
+        let (px_neg_base, _, _) = eval_uvz(&p_neg, 0.5, 0.5, 0.0);
+        let (px_neg_lift, _, _) = eval_uvz(&p_neg, 0.5, 0.5, 0.015);
+        let dx_pos = px_pos_lift - cx0;
+        let dx_neg = px_neg_lift - px_neg_base;
+        assert!(dx_pos > 10.0 && dx_neg < -10.0, "expected opposite parallax dx_pos={dx_pos} dx_neg={dx_neg}");
+    }
 }

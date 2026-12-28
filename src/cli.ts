@@ -105,7 +105,7 @@ async function handlePreflight(rest: string[]): Promise<void> {
       {
         ...report,
         guideHint: "If bash stdout truncates around 4KB, copy node_modules/vita-mockup-3d/AGENT_GUIDE.md to guide.md and read it with your file-read tool instead of cat.",
-        nextStep: "Run `vita-mockup-3d schema` for compact v5.1.0 JSON fields, `inspect` on every input (cinemaRecommendation + logo hygiene), `clean-logo` for opaque logo cards, `analyze-app <clip.mp4> --deep`, author bold shots (`hero_large` + `tactile_card` `ui_popout` + `followPopoutId` `tap_ripple`, `top_bleed_macro` + `bottom_safe` metrics, optional `compose-from-app` scaffold), `analyze-voice <audio>` or standalone `align-voice --audio vo.mp3 --text \"...\" --out align.json`, `validate --critique --strict`, `render`, and `audit-render`.",
+        nextStep: "Run `vita-mockup-3d schema` and `grammars` to inspect all framing, camera, transition, and micro-FX primitives, `inspect` on every input (cinemaRecommendation + logo hygiene), `clean-logo` for opaque logo cards, `analyze-app <clip.mp4> --deep`, design shots freely around the brand's actual UI and visual identity (or use `compose-from-app` as an optional scaffold), `analyze-voice <audio>` or standalone `align-voice --audio vo.mp3 --text \"...\" --out align.json`, `validate --critique --strict`, `render`, and `audit-render`.",
       },
       null,
       2,
@@ -730,9 +730,11 @@ async function handleCleanLogo(rest: string[]): Promise<void> {
   }
   const tolerance = parseFiniteNumberFlag(rest, "--tolerance");
   const upscaleMinWidth = parseFiniteNumberFlag(rest, "--min-width");
+  const stripInteriorHoles = rest.includes("--strip-holes");
   const result = await cleanOpaqueLogo(inputPath, outputPath, {
     ...(tolerance !== undefined ? { tolerance } : {}),
     ...(upscaleMinWidth !== undefined ? { upscaleMinWidth } : {}),
+    ...(stripInteriorHoles ? { stripInteriorHoles: true } : {}),
   });
   console.log(JSON.stringify({ ok: true, ...result }, null, 2));
 }

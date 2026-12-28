@@ -874,84 +874,85 @@ function renderCircleIris(params: {
   const out = new Uint8Array(width * height * 3);
   const halfAa = aaWidth * 0.5;
   const ringReach = ringHalfWidth + halfAa;
+  const innerR = Math.max(0, radius - ringReach - halfAa);
+  const outerR = radius + ringReach + halfAa;
+  const innerR2 = innerR * innerR;
+  const outerR2 = outerR * outerR;
+  const rowBytes = width * 3;
+  const insideSrc = mode === "out" ? toRgb24 : fromRgb24;
+  const outsideSrc = mode === "out" ? fromRgb24 : toRgb24;
 
   for (let y = 0; y < height; y++) {
     const dy = y + 0.5 - cy;
     const dy2 = dy * dy;
     const rowOff = y * width;
-    for (let x = 0; x < width; x++) {
-      const dx = x + 0.5 - cx;
-      const dist = Math.sqrt(dx * dx + dy2);
+    const rowByte = rowOff * 3;
+    if (dy2 >= outerR2) {
+      out.set(outsideSrc.subarray(rowByte, rowByte + rowBytes), rowByte);
+      continue;
+    }
+    const maxOuterDx = Math.sqrt(outerR2 - dy2);
+    const ox0 = Math.max(0, Math.min(width, Math.floor(cx - maxOuterDx - 0.5)));
+    const ox1 = Math.max(ox0, Math.min(width, Math.ceil(cx + maxOuterDx + 0.5)));
+    if (ox0 > 0) {
+      out.set(outsideSrc.subarray(rowByte, rowByte + ox0 * 3), rowByte);
+    }
+    if (ox1 < width) {
+      out.set(outsideSrc.subarray(rowByte + ox1 * 3, rowByte + rowBytes), rowByte + ox1 * 3);
+    }
 
-      // Inside-circle coverage in [0, 1] with smooth subpixel anti-aliasing.
-      const insideAlpha = clamp01((radius - dist + halfAa) / aaWidth);
-      const toWeight = mode === "out" ? insideAlpha : 1 - insideAlpha;
-      const fromWeight = 1 - toWeight;
-
-      const p3 = (rowOff + x) * 3;
-      let r = fromRgb24[p3]! * fromWeight + toRgb24[p3]! * toWeight;
-      let g = fromRgb24[p3 + 1]! * fromWeight + toRgb24[p3 + 1]! * toWeight;
-      let b = fromRgb24[p3 + 2]! * fromWeight + toRgb24[p3 + 2]! * toWeight;
-
-      if (ringPeak > 1e-4) {
-        const ringDist = Math.abs(dist - radius);
-        if (ringDist < ringReach) {
-          const ringCov = clamp01((ringReach - ringDist) / aaWidth);
-          const ringAlpha = ringPeak * ringCov;
-          const invRing = 1 - ringAlpha;
-          r = r * invRing + ringR * ringAlpha;
-          g = g * invRing + ringG * ringAlpha;
-          b = b * invRing + ringB * ringAlpha;
-        }
+    let ix0 = ox1;
+    let ix1 = ox1;
+    if (innerR > 0 && dy2 < innerR2) {
+      const maxInnerDx = Math.sqrt(innerR2 - dy2);
+      ix0 = Math.max(ox0, Math.min(ox1, Math.ceil(cx - maxInnerDx + 0.5)));
+      ix1 = Math.max(ix0, Math.min(ox1, Math.floor(cx + maxInnerDx - 0.5)));
+      if (ix1 > ix0) {
+        out.set(insideSrc.subarray(rowByte + ix0 * 3, rowByte + ix1 * 3), rowByte + ix0 * 3);
       }
+    }
 
-      out[p3] = clampByte(r);
-      out[p3 + 1] = clampByte(g);
-      out[p3 + 2] = clampByte(b);
+    const blendBand = (xStart: number, xEnd: number): void => {
+      for (let x = xStart; x < xEnd; x++) {
+        const dx = x + 0.5 - cx;
+        const dist = Math.sqrt(dx * dx + dy2);
+
+        const insideAlpha = clamp01((radius - dist + halfAa) / aaWidth);
+        const toWeight = mode === "out" ? insideAlpha : 1 - insideAlpha;
+        const fromWeight = 1 - toWeight;
+
+        const p3 = (rowOff + x) * 3;
+        let r = fromRgb24[p3]! * fromWeight + toRgb24[p3]! * toWeight;
+        let g = fromRgb24[p3 + 1]! * fromWeight + toRgb24[p3 + 1]! * toWeight;
+        let b = fromRgb24[p3 + 2]! * fromWeight + toRgb24[p3 + 2]! * toWeight;
+
+        if (ringPeak > 1e-4) {
+          const ringDist = Math.abs(dist - radius);
+          if (ringDist < ringReach) {
+            const ringCov = clamp01((ringReach - ringDist) / aaWidth);
+            const ringAlpha = ringPeak * ringCov;
+            const invRing = 1 - ringAlpha;
+            r = r * invRing + ringR * ringAlpha;
+            g = g * invRing + ringG * ringAlpha;
+            b = b * invRing + ringB * ringAlpha;
+          }
+        }
+
+        out[p3] = r <= 0 ? 0 : r >= 255 ? 255 : (r + 0.5) | 0;
+        out[p3 + 1] = g <= 0 ? 0 : g >= 255 ? 255 : (g + 0.5) | 0;
+        out[p3 + 2] = b <= 0 ? 0 : b >= 255 ? 255 : (b + 0.5) | 0;
+      }
+    };
+
+    if (ix1 > ix0) {
+      blendBand(ox0, ix0);
+      blendBand(ix1, ox1);
+    } else {
+      blendBand(ox0, ox1);
     }
   }
 
   return out;
-}
-
-function sampleRgb24Bilinear(
-  buf: Uint8Array,
-  width: number,
-  height: number,
-  fx: number,
-  fy: number,
-): [number, number, number] {
-  const maxX = width - 1;
-  const maxY = height - 1;
-  const cx = fx <= 0 ? 0 : fx >= maxX ? maxX : fx;
-  const cy = fy <= 0 ? 0 : fy >= maxY ? maxY : fy;
-
-  const x0 = Math.floor(cx);
-  const y0 = Math.floor(cy);
-  const x1 = x0 < maxX ? x0 + 1 : maxX;
-  const y1 = y0 < maxY ? y0 + 1 : maxY;
-  const tx = cx - x0;
-  const ty = cy - y0;
-  const itx = 1 - tx;
-  const ity = 1 - ty;
-
-  const w00 = itx * ity;
-  const w10 = tx * ity;
-  const w01 = itx * ty;
-  const w11 = tx * ty;
-
-  const i00 = (y0 * width + x0) * 3;
-  const i10 = (y0 * width + x1) * 3;
-  const i01 = (y1 * width + x0) * 3;
-  const i11 = (y1 * width + x1) * 3;
-
-  const r =
-    buf[i00]! * w00 + buf[i10]! * w10 + buf[i01]! * w01 + buf[i11]! * w11;
-  const g =
-    buf[i00 + 1]! * w00 + buf[i10 + 1]! * w10 + buf[i01 + 1]! * w01 + buf[i11 + 1]! * w11;
-  const b =
-    buf[i00 + 2]! * w00 + buf[i10 + 2]! * w10 + buf[i01 + 2]! * w01 + buf[i11 + 2]! * w11;
-  return [r, g, b];
 }
 
 function renderWhipZoom(params: {
@@ -975,7 +976,7 @@ function renderWhipZoom(params: {
   const fromZoom = 1 + 0.55 * easeInCubic(Math.min(1, progress * 2));
   const toZoom = 1 + 0.45 * easeInCubic(Math.min(1, (1 - progress) * 2));
 
-  const tapCount = blurStrength > 1e-4 ? 15 : 1;
+  const tapCount = blurStrength > 1e-4 ? 11 : 1;
   const fromTapInvScales: number[] = [];
   const toTapInvScales: number[] = [];
   const tapWeights: number[] = [];
@@ -995,10 +996,21 @@ function renderWhipZoom(params: {
   const out = new Uint8Array(width * height * 3);
   const needFrom = fromWeight > 1e-4;
   const needTo = swapWeight > 1e-4;
+  const maxX = width - 1;
+  const maxY = height - 1;
+  const rowStride = width * 3;
+  const normWeights = new Float32Array(tapCount);
+  const fromScales = new Float32Array(tapCount);
+  const toScales = new Float32Array(tapCount);
+  for (let k = 0; k < tapCount; k++) {
+    normWeights[k] = tapWeights[k]! * invWeightSum;
+    fromScales[k] = fromTapInvScales[k]!;
+    toScales[k] = toTapInvScales[k]!;
+  }
 
   for (let y = 0; y < height; y++) {
     const dy = y - cy;
-    const rowOff = y * width;
+    const dstRow = y * rowStride;
     for (let x = 0; x < width; x++) {
       const dx = x - cx;
       let fr = 0;
@@ -1010,146 +1022,159 @@ function renderWhipZoom(params: {
 
       if (needFrom) {
         for (let k = 0; k < tapCount; k++) {
-          const s = fromTapInvScales[k]!;
-          const w = tapWeights[k]!;
-          const [sr, sg, sb] = sampleRgb24Bilinear(
-            fromRgb24,
-            width,
-            height,
-            cx + dx * s,
-            cy + dy * s,
-          );
-          fr += sr * w;
-          fg += sg * w;
-          fb += sb * w;
+          const s = fromScales[k]!;
+          const w = normWeights[k]!;
+          let fx = cx + dx * s;
+          let fy = cy + dy * s;
+          if (fx < 0) fx = 0;
+          else if (fx > maxX) fx = maxX;
+          if (fy < 0) fy = 0;
+          else if (fy > maxY) fy = maxY;
+          const x0 = fx | 0;
+          const y0 = fy | 0;
+          const x1 = x0 < maxX ? x0 + 1 : maxX;
+          const y1 = y0 < maxY ? y0 + 1 : maxY;
+          const tx = fx - x0;
+          const ty = fy - y0;
+          const itx = 1 - tx;
+          const ity = 1 - ty;
+          const w00 = itx * ity * w;
+          const w10 = tx * ity * w;
+          const w01 = itx * ty * w;
+          const w11 = tx * ty * w;
+          const r0 = y0 * rowStride;
+          const r1 = y1 * rowStride;
+          const c0 = x0 * 3;
+          const c1 = x1 * 3;
+          const i00 = r0 + c0;
+          const i10 = r0 + c1;
+          const i01 = r1 + c0;
+          const i11 = r1 + c1;
+          fr += fromRgb24[i00]! * w00 + fromRgb24[i10]! * w10 + fromRgb24[i01]! * w01 + fromRgb24[i11]! * w11;
+          fg += fromRgb24[i00 + 1]! * w00 + fromRgb24[i10 + 1]! * w10 + fromRgb24[i01 + 1]! * w01 + fromRgb24[i11 + 1]! * w11;
+          fb += fromRgb24[i00 + 2]! * w00 + fromRgb24[i10 + 2]! * w10 + fromRgb24[i01 + 2]! * w01 + fromRgb24[i11 + 2]! * w11;
         }
-        fr *= invWeightSum;
-        fg *= invWeightSum;
-        fb *= invWeightSum;
       }
 
       if (needTo) {
         for (let k = 0; k < tapCount; k++) {
-          const s = toTapInvScales[k]!;
-          const w = tapWeights[k]!;
-          const [sr, sg, sb] = sampleRgb24Bilinear(
-            toRgb24,
-            width,
-            height,
-            cx + dx * s,
-            cy + dy * s,
-          );
-          tr += sr * w;
-          tg += sg * w;
-          tb += sb * w;
+          const s = toScales[k]!;
+          const w = normWeights[k]!;
+          let fx = cx + dx * s;
+          let fy = cy + dy * s;
+          if (fx < 0) fx = 0;
+          else if (fx > maxX) fx = maxX;
+          if (fy < 0) fy = 0;
+          else if (fy > maxY) fy = maxY;
+          const x0 = fx | 0;
+          const y0 = fy | 0;
+          const x1 = x0 < maxX ? x0 + 1 : maxX;
+          const y1 = y0 < maxY ? y0 + 1 : maxY;
+          const tx = fx - x0;
+          const ty = fy - y0;
+          const itx = 1 - tx;
+          const ity = 1 - ty;
+          const w00 = itx * ity * w;
+          const w10 = tx * ity * w;
+          const w01 = itx * ty * w;
+          const w11 = tx * ty * w;
+          const r0 = y0 * rowStride;
+          const r1 = y1 * rowStride;
+          const c0 = x0 * 3;
+          const c1 = x1 * 3;
+          const i00 = r0 + c0;
+          const i10 = r0 + c1;
+          const i01 = r1 + c0;
+          const i11 = r1 + c1;
+          tr += toRgb24[i00]! * w00 + toRgb24[i10]! * w10 + toRgb24[i01]! * w01 + toRgb24[i11]! * w11;
+          tg += toRgb24[i00 + 1]! * w00 + toRgb24[i10 + 1]! * w10 + toRgb24[i01 + 1]! * w01 + toRgb24[i11 + 1]! * w11;
+          tb += toRgb24[i00 + 2]! * w00 + toRgb24[i10 + 2]! * w10 + toRgb24[i01 + 2]! * w01 + toRgb24[i11 + 2]! * w11;
         }
-        tr *= invWeightSum;
-        tg *= invWeightSum;
-        tb *= invWeightSum;
       }
 
-      const p3 = (rowOff + x) * 3;
-      out[p3] = clampByte(fr * fromWeight + tr * swapWeight);
-      out[p3 + 1] = clampByte(fg * fromWeight + tg * swapWeight);
-      out[p3 + 2] = clampByte(fb * fromWeight + tb * swapWeight);
+      const p3 = dstRow + x * 3;
+      const r = fr * fromWeight + tr * swapWeight;
+      const g = fg * fromWeight + tg * swapWeight;
+      const b = fb * fromWeight + tb * swapWeight;
+      out[p3] = r <= 0 ? 0 : r >= 255 ? 255 : (r + 0.5) | 0;
+      out[p3 + 1] = g <= 0 ? 0 : g >= 255 ? 255 : (g + 0.5) | 0;
+      out[p3 + 2] = b <= 0 ? 0 : b >= 255 ? 255 : (b + 0.5) | 0;
     }
   }
 
   return out;
 }
 
-function sampleHorizontalStrip(
-  fromRgb24: Uint8Array,
-  toRgb24: Uint8Array,
-  width: number,
-  y: number,
-  u: number,
-  direction: "left" | "right",
-): [number, number, number] {
-  const rowBase = y * width;
-  const maxX = width - 1;
-  // For "left": from occupies [0, width), to occupies [width, 2*width).
-  // For "right": to occupies [-width, 0), from occupies [0, width).
-  let buf: Uint8Array;
-  let localX: number;
-  if (direction === "left") {
-    if (u < width) {
-      buf = fromRgb24;
-      localX = u;
-    } else {
-      buf = toRgb24;
-      localX = u - width;
-    }
-  } else {
-    if (u >= 0) {
-      buf = fromRgb24;
-      localX = u;
-    } else {
-      buf = toRgb24;
-      localX = u + width;
-    }
-  }
-
-  const clamped = localX <= 0 ? 0 : localX >= maxX ? maxX : localX;
-  const x0 = Math.floor(clamped);
-  const x1 = x0 < maxX ? x0 + 1 : maxX;
-  const frac = clamped - x0;
-  const inv = 1 - frac;
-
-  const i0 = (rowBase + x0) * 3;
-  const i1 = (rowBase + x1) * 3;
-  return [
-    buf[i0]! * inv + buf[i1]! * frac,
-    buf[i0 + 1]! * inv + buf[i1 + 1]! * frac,
-    buf[i0 + 2]! * inv + buf[i1 + 2]! * frac,
-  ];
-}
-
-function sampleVerticalStrip(
-  fromRgb24: Uint8Array,
-  toRgb24: Uint8Array,
+function boxBlur1DHorizontalRgb24(
+  src: Uint8Array,
+  dst: Uint8Array,
   width: number,
   height: number,
-  x: number,
-  u: number,
-  direction: "up" | "down",
-): [number, number, number] {
-  const maxY = height - 1;
-  // For "up": from occupies [0, height), to occupies [height, 2*height).
-  // For "down": to occupies [-height, 0), from occupies [0, height).
-  let buf: Uint8Array;
-  let localY: number;
-  if (direction === "up") {
-    if (u < height) {
-      buf = fromRgb24;
-      localY = u;
-    } else {
-      buf = toRgb24;
-      localY = u - height;
+  radius: number,
+): void {
+  const rowStride = width * 3;
+  const maxX = width - 1;
+  const win = radius * 2 + 1;
+  const inv = 1 / win;
+  for (let y = 0; y < height; y++) {
+    const rowByte = y * rowStride;
+    let sumR = 0;
+    let sumG = 0;
+    let sumB = 0;
+    for (let dx = -radius; dx <= radius; dx++) {
+      const cx = dx < 0 ? 0 : dx > maxX ? maxX : dx;
+      const i = rowByte + cx * 3;
+      sumR += src[i]!;
+      sumG += src[i + 1]!;
+      sumB += src[i + 2]!;
     }
-  } else {
-    if (u >= 0) {
-      buf = fromRgb24;
-      localY = u;
-    } else {
-      buf = toRgb24;
-      localY = u + height;
+    for (let x = 0; x < width; x++) {
+      const outIdx = rowByte + x * 3;
+      dst[outIdx] = (sumR * inv + 0.5) | 0;
+      dst[outIdx + 1] = (sumG * inv + 0.5) | 0;
+      dst[outIdx + 2] = (sumB * inv + 0.5) | 0;
+      const lx = x - radius < 0 ? 0 : x - radius;
+      const rx = x + radius + 1 > maxX ? maxX : x + radius + 1;
+      const lIdx = rowByte + lx * 3;
+      const rIdx = rowByte + rx * 3;
+      sumR += src[rIdx]! - src[lIdx]!;
+      sumG += src[rIdx + 1]! - src[lIdx + 1]!;
+      sumB += src[rIdx + 2]! - src[lIdx + 2]!;
     }
   }
+}
 
-  const clamped = localY <= 0 ? 0 : localY >= maxY ? maxY : localY;
-  const y0 = Math.floor(clamped);
-  const y1 = y0 < maxY ? y0 + 1 : maxY;
-  const frac = clamped - y0;
-  const inv = 1 - frac;
-
-  const i0 = (y0 * width + x) * 3;
-  const i1 = (y1 * width + x) * 3;
-  return [
-    buf[i0]! * inv + buf[i1]! * frac,
-    buf[i0 + 1]! * inv + buf[i1 + 1]! * frac,
-    buf[i0 + 2]! * inv + buf[i1 + 2]! * frac,
-  ];
+function boxBlur1DVerticalRgb24(
+  src: Uint8Array,
+  dst: Uint8Array,
+  width: number,
+  height: number,
+  radius: number,
+): void {
+  const rowStride = width * 3;
+  const maxY = height - 1;
+  const win = radius * 2 + 1;
+  const inv = 1 / win;
+  const colSums = new Int32Array(rowStride);
+  for (let dy = -radius; dy <= radius; dy++) {
+    const cy = dy < 0 ? 0 : dy > maxY ? maxY : dy;
+    const sRow = cy * rowStride;
+    for (let c = 0; c < rowStride; c++) {
+      colSums[c] = colSums[c]! + src[sRow + c]!;
+    }
+  }
+  for (let y = 0; y < height; y++) {
+    const dstRow = y * rowStride;
+    const topY = y - radius < 0 ? 0 : y - radius;
+    const botY = y + radius + 1 > maxY ? maxY : y + radius + 1;
+    const tRow = topY * rowStride;
+    const bRow = botY * rowStride;
+    for (let c = 0; c < rowStride; c++) {
+      const s = colSums[c]!;
+      dst[dstRow + c] = (s * inv + 0.5) | 0;
+      colSums[c] = s + src[bRow + c]! - src[tRow + c]!;
+    }
+  }
 }
 
 function renderWhipPan(params: {
@@ -1168,86 +1193,134 @@ function renderWhipPan(params: {
   const eased = easeInOutQuart(progress);
   const velNorm = easeInOutQuartVelocityNorm(progress);
   const blurRadiusPx = velNorm * span * 0.14;
-
-  const tapCount = blurRadiusPx >= 0.5 ? 19 : 1;
-  const tapOffsets: number[] = [];
-  const tapWeights: number[] = [];
-  let weightSum = 0;
-
-  for (let k = 0; k < tapCount; k++) {
-    const t = tapCount === 1 ? 0 : (k / (tapCount - 1)) * 2 - 1; // [-1, 1]
-    const w = Math.exp(-t * t * 1.75);
-    tapOffsets.push(t * blurRadiusPx);
-    tapWeights.push(w);
-    weightSum += w;
-  }
-  const invWeightSum = 1 / weightSum;
-
-  const out = new Uint8Array(width * height * 3);
+  const rowStride = width * 3;
+  const shifted = new Uint8Array(width * height * 3);
 
   if (isHorizontal) {
-    const dirH: "left" | "right" = direction === "right" ? "right" : "left";
-    const shift = dirH === "left" ? eased * width : -eased * width;
-    for (let y = 0; y < height; y++) {
-      const rowOff = y * width;
-      for (let x = 0; x < width; x++) {
-        const baseU = x + shift;
-        let ar = 0;
-        let ag = 0;
-        let ab = 0;
-        for (let k = 0; k < tapCount; k++) {
-          const [sr, sg, sb] = sampleHorizontalStrip(
-            fromRgb24,
-            toRgb24,
-            width,
-            y,
-            baseU + tapOffsets[k]!,
-            dirH,
-          );
-          const w = tapWeights[k]!;
-          ar += sr * w;
-          ag += sg * w;
-          ab += sb * w;
+    const exactShift = Math.max(0, Math.min(width, eased * width));
+    if (blurRadiusPx < 0.5) {
+      const maxX = width - 1;
+      for (let y = 0; y < height; y++) {
+        const rb = y * rowStride;
+        for (let x = 0; x < width; x++) {
+          const u = direction === "right" ? x - exactShift : x + exactShift;
+          const u0 = Math.floor(u);
+          const u1 = u0 + 1;
+          let bufA: Uint8Array;
+          let lx0: number;
+          let bufB: Uint8Array;
+          let lx1: number;
+          if (direction === "left") {
+            if (u0 < width) { bufA = fromRgb24; lx0 = u0; } else { bufA = toRgb24; lx0 = u0 - width; }
+            if (u1 < width) { bufB = fromRgb24; lx1 = u1; } else { bufB = toRgb24; lx1 = u1 - width; }
+          } else {
+            if (u0 >= 0) { bufA = fromRgb24; lx0 = u0; } else { bufA = toRgb24; lx0 = u0 + width; }
+            if (u1 >= 0) { bufB = fromRgb24; lx1 = u1; } else { bufB = toRgb24; lx1 = u1 + width; }
+          }
+          if (lx0 < 0) lx0 = 0; else if (lx0 > maxX) lx0 = maxX;
+          if (lx1 < 0) lx1 = 0; else if (lx1 > maxX) lx1 = maxX;
+          const t = u - u0;
+          const it = 1 - t;
+          const i0 = rb + lx0 * 3;
+          const i1 = rb + lx1 * 3;
+          const o = rb + x * 3;
+          shifted[o] = (bufA[i0]! * it + bufB[i1]! * t + 0.5) | 0;
+          shifted[o + 1] = (bufA[i0 + 1]! * it + bufB[i1 + 1]! * t + 0.5) | 0;
+          shifted[o + 2] = (bufA[i0 + 2]! * it + bufB[i1 + 2]! * t + 0.5) | 0;
         }
-        const p3 = (rowOff + x) * 3;
-        out[p3] = clampByte(ar * invWeightSum);
-        out[p3 + 1] = clampByte(ag * invWeightSum);
-        out[p3 + 2] = clampByte(ab * invWeightSum);
+      }
+      return shifted;
+    }
+    const shiftInt = Math.max(0, Math.min(width, Math.round(exactShift)));
+    const remW = width - shiftInt;
+    const shiftBytes = shiftInt * 3;
+    const remBytes = remW * 3;
+    if (direction === "right") {
+      for (let y = 0; y < height; y++) {
+        const rb = y * rowStride;
+        if (shiftInt > 0) {
+          shifted.set(toRgb24.subarray(rb + remBytes, rb + rowStride), rb);
+        }
+        if (remW > 0) {
+          shifted.set(fromRgb24.subarray(rb, rb + remBytes), rb + shiftBytes);
+        }
+      }
+    } else {
+      for (let y = 0; y < height; y++) {
+        const rb = y * rowStride;
+        if (remW > 0) {
+          shifted.set(fromRgb24.subarray(rb + shiftBytes, rb + rowStride), rb);
+        }
+        if (shiftInt > 0) {
+          shifted.set(toRgb24.subarray(rb, rb + shiftBytes), rb + remBytes);
+        }
       }
     }
+    const r = Math.max(1, Math.min(width - 1, Math.round(blurRadiusPx * 0.5)));
+    const scratch = new Uint8Array(shifted.byteLength);
+    const out = new Uint8Array(shifted.byteLength);
+    boxBlur1DHorizontalRgb24(shifted, scratch, width, height, r);
+    boxBlur1DHorizontalRgb24(scratch, out, width, height, r);
     return out;
   }
 
-  const dirV: "up" | "down" = direction === "down" ? "down" : "up";
-  const shift = dirV === "up" ? eased * height : -eased * height;
-  for (let y = 0; y < height; y++) {
-    const baseU = y + shift;
-    const rowOff = y * width;
-    for (let x = 0; x < width; x++) {
-      let ar = 0;
-      let ag = 0;
-      let ab = 0;
-      for (let k = 0; k < tapCount; k++) {
-        const [sr, sg, sb] = sampleVerticalStrip(
-          fromRgb24,
-          toRgb24,
-          width,
-          height,
-          x,
-          baseU + tapOffsets[k]!,
-          dirV,
-        );
-        const w = tapWeights[k]!;
-        ar += sr * w;
-        ag += sg * w;
-        ab += sb * w;
+  const exactShift = Math.max(0, Math.min(height, eased * height));
+  if (blurRadiusPx < 0.5) {
+    const maxY = height - 1;
+    for (let y = 0; y < height; y++) {
+      const u = direction === "down" ? y - exactShift : y + exactShift;
+      const u0 = Math.floor(u);
+      const u1 = u0 + 1;
+      let bufA: Uint8Array;
+      let ly0: number;
+      let bufB: Uint8Array;
+      let ly1: number;
+      if (direction === "up") {
+        if (u0 < height) { bufA = fromRgb24; ly0 = u0; } else { bufA = toRgb24; ly0 = u0 - height; }
+        if (u1 < height) { bufB = fromRgb24; ly1 = u1; } else { bufB = toRgb24; ly1 = u1 - height; }
+      } else {
+        if (u0 >= 0) { bufA = fromRgb24; ly0 = u0; } else { bufA = toRgb24; ly0 = u0 + height; }
+        if (u1 >= 0) { bufB = fromRgb24; ly1 = u1; } else { bufB = toRgb24; ly1 = u1 + height; }
       }
-      const p3 = (rowOff + x) * 3;
-      out[p3] = clampByte(ar * invWeightSum);
-      out[p3 + 1] = clampByte(ag * invWeightSum);
-      out[p3 + 2] = clampByte(ab * invWeightSum);
+      if (ly0 < 0) ly0 = 0; else if (ly0 > maxY) ly0 = maxY;
+      if (ly1 < 0) ly1 = 0; else if (ly1 > maxY) ly1 = maxY;
+      const t = u - u0;
+      const it = 1 - t;
+      const rA = ly0 * rowStride;
+      const rB = ly1 * rowStride;
+      const rDst = y * rowStride;
+      for (let c = 0; c < rowStride; c++) {
+        shifted[rDst + c] = (bufA[rA + c]! * it + bufB[rB + c]! * t + 0.5) | 0;
+      }
+    }
+    return shifted;
+  }
+
+  const shiftInt = Math.max(0, Math.min(height, Math.round(exactShift)));
+  const remH = height - shiftInt;
+  const shiftBytes = shiftInt * rowStride;
+  const remBytes = remH * rowStride;
+  const totalBytes = height * rowStride;
+  if (direction === "down") {
+    if (shiftInt > 0) {
+      shifted.set(toRgb24.subarray(remBytes, totalBytes), 0);
+    }
+    if (remH > 0) {
+      shifted.set(fromRgb24.subarray(0, remBytes), shiftBytes);
+    }
+  } else {
+    if (remH > 0) {
+      shifted.set(fromRgb24.subarray(shiftBytes, totalBytes), 0);
+    }
+    if (shiftInt > 0) {
+      shifted.set(toRgb24.subarray(0, shiftBytes), remBytes);
     }
   }
+  const r = Math.max(1, Math.min(height - 1, Math.round(blurRadiusPx * 0.5)));
+  const scratch = new Uint8Array(shifted.byteLength);
+  const out = new Uint8Array(shifted.byteLength);
+  boxBlur1DVerticalRgb24(shifted, scratch, width, height, r);
+  boxBlur1DVerticalRgb24(scratch, out, width, height, r);
   return out;
 }
 

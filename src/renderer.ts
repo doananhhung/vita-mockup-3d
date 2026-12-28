@@ -3,7 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { Worker } from "node:worker_threads";
-import { buildAudioFilterGraph, validateSceneAudioInputs, type FootageAudioSource } from "./audio.js";
+import { buildAudioFilterGraph, measureAudioLoudnormPass1, validateSceneAudioInputs, type FootageAudioSource } from "./audio.js";
 import {
   applyOpticalBlurRgba,
   blendRgbaWithOpacityOverRgb24,
@@ -22,7 +22,9 @@ import {
   Pass1Cache,
   sha256Hex,
   Step2Cache,
+  type CachedDeviceScreenTrack,
   type CachedPass1Frame,
+  type Step2ContextSidecar,
 } from "./cache.js";
 import { evaluateExtraCameraMotion, isExtraMotionPreset } from "./camera-motions.js";
 import { resolveRuntimeConfig, type RuntimeConfig } from "./config.js";
@@ -46,10 +48,12 @@ import {
   probeCanvasSupport,
   validateOverlayAssets,
   type OverlaySession,
+  type ShotDeviceBoundsWindow,
 } from "./overlay.js";
 import type { WorkerShotGroup } from "./pass1-worker.js";
 import type {
   Pass2LayerFrameRef,
+  Pass2ShotConfig,
   Pass2WorkerError,
   Pass2WorkerInitData,
   Pass2WorkerMessage,
@@ -628,10 +632,21 @@ export function applyScreenPatchRectsRgb24(
 }
 
 interface ParsedPass1ScreenMeta {
+  bboxX?: number;
+  bboxY?: number;
+  bboxW?: number;
+  bboxH?: number;
   screens?: Array<{
     visible?: boolean;
+    screen_bbox?: { x?: number; y?: number; w?: number; h?: number };
     homography_px_to_uv?: number[];
+    screen_to_px_clip?: number[];
+    normal_px_clip?: number[];
   }>;
+}
+
+function isFiniteNumberArray(arr: unknown, expectedLen: number): arr is number[] {
+  return Array.isArray(arr) && arr.length === expectedLen && arr.every((v) => typeof v === "number" && Number.isFinite(v));
 }
 
 function extractOverlayScreenContextFromMeta(
@@ -643,12 +658,20 @@ function extractOverlayScreenContextFromMeta(
 ): OverlayScreenContext {
   let visible = false;
   let homographyPxToUv: number[] = [];
+  let screenToPxClip: number[] | undefined;
+  let normalPxClip: number[] | undefined;
   try {
     const parsed = JSON.parse(metaJson) as ParsedPass1ScreenMeta;
     const scr = parsed.screens?.[0];
     if (scr && Array.isArray(scr.homography_px_to_uv) && scr.homography_px_to_uv.length === 9) {
       visible = Boolean(scr.visible);
       homographyPxToUv = scr.homography_px_to_uv;
+    }
+    if (scr && isFiniteNumberArray(scr.screen_to_px_clip, 9)) {
+      screenToPxClip = scr.screen_to_px_clip;
+    }
+    if (scr && isFiniteNumberArray(scr.normal_px_clip, 3)) {
+      normalPxClip = scr.normal_px_clip;
     }
   } catch {
     // Malformed Pass 1 metadata marks screen context invisible with empty homography.
@@ -657,10 +680,135 @@ function extractOverlayScreenContextFromMeta(
     deviceId: deviceLayerId,
     homographyPxToUv,
     visible,
+    ...(screenToPxClip ? { screenToPxClip } : {}),
+    ...(normalPxClip ? { normalPxClip } : {}),
     ...(screenRgb && screenWidth > 0 && screenHeight > 0 ? { screenRgb } : {}),
     screenWidth: screenRgb && screenWidth > 0 && screenHeight > 0 ? screenWidth : 0,
     screenHeight: screenRgb && screenWidth > 0 && screenHeight > 0 ? screenHeight : 0,
   };
+}
+
+interface BboxRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+function unionBbox(a: BboxRect | undefined, b: BboxRect | undefined): BboxRect | undefined {
+  if (!b || b.width <= 0 || b.height <= 0) return a;
+  if (!a || a.width <= 0 || a.height <= 0) return { x: b.x, y: b.y, width: b.width, height: b.height };
+  const x0 = Math.min(a.x, b.x);
+  const y0 = Math.min(a.y, b.y);
+  const x1 = Math.max(a.x + a.width, b.x + b.width);
+  const y1 = Math.max(a.y + a.height, b.y + b.height);
+  return { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
+}
+
+function buildShotDeviceBoundsFromCheckpoints(
+  timeline: NormalizedTimeline,
+  checkpoints: readonly ProjectedCheckpoint[],
+): {
+  windows: ShotDeviceBoundsWindow[];
+  byShotIndex: Map<number, { deviceBbox: BboxRect; screenBbox?: BboxRect }>;
+} {
+  const byShotIndex = new Map<number, { deviceBbox: BboxRect; screenBbox?: BboxRect }>();
+  for (const cp of checkpoints) {
+    const devBbox = cp.deviceBbox.width > 0 && cp.deviceBbox.height > 0 ? cp.deviceBbox : undefined;
+    const scrBbox = cp.screenVisible && cp.screenBbox.width > 0 && cp.screenBbox.height > 0 ? cp.screenBbox : undefined;
+    if (!devBbox) continue;
+    const prev = byShotIndex.get(cp.shotIndex);
+    const nextDev = unionBbox(prev?.deviceBbox, devBbox)!;
+    const nextScr = unionBbox(prev?.screenBbox, scrBbox);
+    byShotIndex.set(cp.shotIndex, {
+      deviceBbox: nextDev,
+      ...(nextScr ? { screenBbox: nextScr } : {}),
+    });
+  }
+  const safeFps = Math.max(1, timeline.fps);
+  const windows: ShotDeviceBoundsWindow[] = [];
+  for (const [shotIndex, entry] of byShotIndex.entries()) {
+    const shot = timeline.shots[shotIndex];
+    if (!shot) continue;
+    const nextShot = timeline.shots[shotIndex + 1];
+    windows.push({
+      startSec: shot.outputStartFrame / safeFps,
+      endSec: nextShot ? nextShot.outputStartFrame / safeFps : timeline.outputDurationSec,
+      deviceBbox: entry.deviceBbox,
+      ...(entry.screenBbox ? { screenBbox: entry.screenBbox } : {}),
+    });
+  }
+  return { windows, byShotIndex };
+}
+
+async function readShotDeviceBoundsFromPass1Cache(params: {
+  timeline: NormalizedTimeline;
+  shotDeviceStep1Keys: string[][];
+  cache: Pass1Cache;
+}): Promise<{
+  windows: ShotDeviceBoundsWindow[];
+  byShotIndex: Map<number, { deviceBbox: BboxRect; screenBbox?: BboxRect }>;
+}> {
+  const byShotIndex = new Map<number, { deviceBbox: BboxRect; screenBbox?: BboxRect }>();
+  for (let sIdx = 0; sIdx < params.timeline.shots.length; sIdx++) {
+    const shot = params.timeline.shots[sIdx]!;
+    if (shot.kind !== "device" || shot.devices.length === 0) continue;
+    const keys = params.shotDeviceStep1Keys[sIdx] ?? [];
+    const sampleFrames = [...new Set([Math.floor(shot.frameCount * 0.25), Math.floor(shot.frameCount * 0.65)])];
+    let devUnion: BboxRect | undefined;
+    let scrUnion: BboxRect | undefined;
+    for (let dIdx = 0; dIdx < shot.devices.length; dIdx++) {
+      const key = keys[dIdx];
+      if (!key) continue;
+      for (const lf of sampleFrames) {
+        const clamped = Math.max(0, Math.min(shot.frameCount - 1, lf));
+        const loaded = await params.cache.get(key, clamped);
+        if (!loaded) continue;
+        try {
+          const parsed = JSON.parse(loaded.frame.metaJson) as ParsedPass1ScreenMeta;
+          if (typeof parsed.bboxW === "number" && typeof parsed.bboxH === "number" && parsed.bboxW > 0 && parsed.bboxH > 0) {
+            devUnion = unionBbox(devUnion, {
+              x: Math.round(parsed.bboxX ?? 0),
+              y: Math.round(parsed.bboxY ?? 0),
+              width: Math.round(parsed.bboxW),
+              height: Math.round(parsed.bboxH),
+            });
+          }
+          const scr = parsed.screens?.[0];
+          if (scr?.visible && scr.screen_bbox && typeof scr.screen_bbox.w === "number" && typeof scr.screen_bbox.h === "number") {
+            scrUnion = unionBbox(scrUnion, {
+              x: Math.round(scr.screen_bbox.x ?? 0),
+              y: Math.round(scr.screen_bbox.y ?? 0),
+              width: Math.round(scr.screen_bbox.w),
+              height: Math.round(scr.screen_bbox.h),
+            });
+          }
+        } catch {
+          // Skip malformed checkpoint metadata.
+        }
+      }
+    }
+    if (devUnion) {
+      byShotIndex.set(shot.shotIndex, {
+        deviceBbox: devUnion,
+        ...(scrUnion ? { screenBbox: scrUnion } : {}),
+      });
+    }
+  }
+  const safeFps = Math.max(1, params.timeline.fps);
+  const windows: ShotDeviceBoundsWindow[] = [];
+  for (const [shotIndex, entry] of byShotIndex.entries()) {
+    const shot = params.timeline.shots[shotIndex];
+    if (!shot) continue;
+    const nextShot = params.timeline.shots[shotIndex + 1];
+    windows.push({
+      startSec: shot.outputStartFrame / safeFps,
+      endSec: nextShot ? nextShot.outputStartFrame / safeFps : params.timeline.outputDurationSec,
+      deviceBbox: entry.deviceBbox,
+      ...(entry.screenBbox ? { screenBbox: entry.screenBbox } : {}),
+    });
+  }
+  return { windows, byShotIndex };
 }
 
 function rgb24ToOpaqueRgba(rgb24: Uint8Array | undefined, width: number, height: number): Uint8Array {
@@ -1475,7 +1623,10 @@ export interface ProjectedCheckpoint {
 }
 
 interface ParsedPass1Meta {
-  bbox: { x: number; y: number; w: number; h: number };
+  bboxX: number;
+  bboxY: number;
+  bboxW: number;
+  bboxH: number;
   screens: Array<{
     visible: boolean;
     screen_bbox: { x: number; y: number; w: number; h: number };
@@ -1524,7 +1675,11 @@ function projectSingleCheckpoint(
     effectiveBlurPx: computeEffectiveDeviceBlurPx(device, localFrame, probeTimeline.fps, fullWidth, fullHeight),
     screenVisible: Boolean(scr?.visible),
     screenBbox: scaleBbox(scr?.screen_bbox, scaleX, scaleY),
-    deviceBbox: scaleBbox(parsed.bbox, scaleX, scaleY),
+    deviceBbox: scaleBbox(
+      { x: parsed.bboxX, y: parsed.bboxY, w: parsed.bboxW, h: parsed.bboxH },
+      scaleX,
+      scaleY,
+    ),
     projectedScreenWidthPx: (scr?.projected_width_px ?? 0) * scaleX,
   };
 }
@@ -1786,13 +1941,46 @@ export async function renderPreview(options: RenderPreviewOptions): Promise<Rend
   const { shot, localFrameIndex } = locateShotForOutputFrame(timeline, frameIndex);
   await validateOverlayAssets(timeline.overlays);
   const isDeviceShot = shot.kind === "device" && shot.devices.length > 0;
-  const [modelAssetsById, hdrMap, overlaySession] = await Promise.all([
+  const [modelAssetsById, hdrMap] = await Promise.all([
     isDeviceShot ? loadModelAssetsForShots(timeline.deviceId, [shot]) : Promise.resolve(new Map<string, LoadedModelAssets>()),
     isDeviceShot ? loadHdrAssetsForShots([shot]) : Promise.resolve(new Map<string, LoadedHdrAsset>()),
-    options.overlaySession
-      ? Promise.resolve(options.overlaySession)
-      : createOverlaySession({ width: timeline.resolution.width, height: timeline.resolution.height, overlays: timeline.overlays, edgeScrims: timeline.edgeScrims, shotEdgeScrims: buildShotEdgeScrimWindows(timeline), safeZone, layoutSafeZone: timeline.safeZone }),
   ]);
+  let previewDeviceBounds: ShotDeviceBoundsWindow[] = [];
+  if (!options.overlaySession && isDeviceShot && timeline.overlays.length > 0) {
+    const probeW = Math.max(120, Math.min(360, timeline.resolution.width)) & ~1;
+    const probeH = Math.max(120, Math.round(probeW / (timeline.resolution.width / timeline.resolution.height)) & ~1);
+    const probeTimeline: NormalizedTimeline = { ...timeline, resolution: { width: probeW, height: probeH } };
+    const probeRuntime: RuntimeConfig = { ...runtime, msaaSamples: 1 };
+    const sessionsByKey = new Map<string, WasmMockupSessionHandle>();
+    try {
+      const cps = collectShotCheckpoints({
+        shot,
+        probeTimeline,
+        probeRuntime,
+        scaleX: timeline.resolution.width / probeW,
+        scaleY: timeline.resolution.height / probeH,
+        wasm: loadWasmBindings(),
+        modelAssetsById,
+        hdrMap,
+        sessionsByKey,
+      });
+      previewDeviceBounds = buildShotDeviceBoundsFromCheckpoints(timeline, cps).windows;
+    } finally {
+      for (const s of sessionsByKey.values()) s.free();
+    }
+  }
+  const overlaySession = options.overlaySession
+    ? options.overlaySession
+    : await createOverlaySession({
+        width: timeline.resolution.width,
+        height: timeline.resolution.height,
+        overlays: timeline.overlays,
+        edgeScrims: timeline.edgeScrims,
+        shotEdgeScrims: buildShotEdgeScrimWindows(timeline),
+        ...(previewDeviceBounds.length > 0 ? { shotDeviceBounds: previewDeviceBounds } : {}),
+        safeZone,
+        layoutSafeZone: timeline.safeZone,
+      });
   if (shot.kind === "footage") {
     return renderFootagePreviewPng({ timeline, shot, frameIndex, localFrameIndex, overlaySession, outputPath: options.outputPath, draftMode });
   }
@@ -2152,11 +2340,49 @@ export async function renderContactSheet(
   await validateOverlayAssets(cellTimeline.overlays);
   const deviceShots = cellTimeline.shots.filter((shot) => shot.kind === "device" && shot.devices.length > 0);
   const hasDeviceShot = deviceShots.length > 0;
-  const [modelAssetsById, hdrMap, overlaySession] = await Promise.all([
+  const [modelAssetsById, hdrMap] = await Promise.all([
     hasDeviceShot ? loadModelAssetsForShots(cellTimeline.deviceId, deviceShots) : Promise.resolve(new Map<string, LoadedModelAssets>()),
     hasDeviceShot ? loadHdrAssetsForShots(deviceShots) : Promise.resolve(new Map<string, LoadedHdrAsset>()),
-    createOverlaySession({ width: cellWidth, height: cellHeight, overlays: cellTimeline.overlays, edgeScrims: cellTimeline.edgeScrims, shotEdgeScrims: buildShotEdgeScrimWindows(cellTimeline), safeZone, layoutSafeZone: cellTimeline.safeZone }),
   ]);
+  let sheetDeviceBounds: ShotDeviceBoundsWindow[] = [];
+  if (hasDeviceShot && cellTimeline.overlays.length > 0) {
+    const probeW = Math.max(120, Math.min(360, cellWidth)) & ~1;
+    const probeH = Math.max(120, Math.round(probeW / (cellWidth / cellHeight)) & ~1);
+    const probeTimeline: NormalizedTimeline = { ...cellTimeline, resolution: { width: probeW, height: probeH } };
+    const probeRuntime: RuntimeConfig = { ...runtime, msaaSamples: 1 };
+    const sessionsByKey = new Map<string, WasmMockupSessionHandle>();
+    const cps: ProjectedCheckpoint[] = [];
+    try {
+      for (const s of deviceShots) {
+        cps.push(
+          ...collectShotCheckpoints({
+            shot: s,
+            probeTimeline,
+            probeRuntime,
+            scaleX: cellWidth / probeW,
+            scaleY: cellHeight / probeH,
+            wasm: loadWasmBindings(),
+            modelAssetsById,
+            hdrMap,
+            sessionsByKey,
+          }),
+        );
+      }
+      sheetDeviceBounds = buildShotDeviceBoundsFromCheckpoints(cellTimeline, cps).windows;
+    } finally {
+      for (const s of sessionsByKey.values()) s.free();
+    }
+  }
+  const overlaySession = await createOverlaySession({
+    width: cellWidth,
+    height: cellHeight,
+    overlays: cellTimeline.overlays,
+    edgeScrims: cellTimeline.edgeScrims,
+    shotEdgeScrims: buildShotEdgeScrimWindows(cellTimeline),
+    ...(sheetDeviceBounds.length > 0 ? { shotDeviceBounds: sheetDeviceBounds } : {}),
+    safeZone,
+    layoutSafeZone: cellTimeline.safeZone,
+  });
   const [screenFrames, footageFrames] = await Promise.all([
     decodeSampledScreenFrames(cellTimeline, sampledFrameIndices, cellWidth, modelAssetsById),
     decodeSampledFootageFrames(cellTimeline, sampledFrameIndices, cellWidth, cellHeight),
@@ -2531,8 +2757,116 @@ interface EncodeShotStep2Params {
   modelAssetsById: Map<string, LoadedModelAssets>;
   runtime: RuntimeConfig;
   encoder: VideoEncoderPipe;
+  cacheTeeEncoder?: VideoEncoderPipe;
   inlineStep3?: InlineStep3Compositor;
   captureScreenContexts?: boolean;
+  recordSidecarShot?: (devices: CachedDeviceScreenTrack[]) => void;
+  persistentPool?: PersistentPass2WorkerPool;
+}
+
+interface PersistentPass2WorkerPool {
+  readonly size: number;
+  readonly workers: Worker[];
+  configureShot(config: Pass2ShotConfig): void;
+  releaseUnused(activeCount: number): void;
+  setFrameHandler(fn: (msg: Pass2WorkerResult | Pass2WorkerError) => void): void;
+  setErrorHandler(fn: (err: Error) => void): void;
+  terminate(): Promise<void>;
+}
+
+function createPersistentPass2WorkerPool(
+  cacheDir: string,
+  size: number,
+  maxCacheRamBytes: number,
+): PersistentPass2WorkerPool {
+  const workerScriptUrl = new URL("./pass2-worker.js", import.meta.url);
+  const perWorkerRamBytes =
+    maxCacheRamBytes > 0
+      ? Math.min(32 * 1024 * 1024, Math.floor(maxCacheRamBytes / Math.max(1, size + 1)))
+      : 0;
+  const initData: Pass2WorkerInitData = {
+    cacheDir,
+    persistent: true,
+    ramCacheBytes: perWorkerRamBytes,
+    width: 1,
+    height: 1,
+    paramsJson: "{}",
+  };
+  let frameHandler: ((msg: Pass2WorkerResult | Pass2WorkerError) => void) | null = null;
+  let errorHandler: ((err: Error) => void) | null = null;
+  const workers: Worker[] = [];
+  for (let i = 0; i < size; i++) {
+    const w = new Worker(workerScriptUrl, { workerData: initData });
+    w.on("message", (msg: Pass2WorkerResult | Pass2WorkerError) => {
+      frameHandler?.(msg);
+    });
+    w.on("error", (err) => {
+      errorHandler?.(err);
+    });
+    workers.push(w);
+  }
+  return {
+    size,
+    workers,
+    configureShot(config: Pass2ShotConfig): void {
+      const msg: Pass2WorkerMessage = { type: "configure_shot", config };
+      for (const w of workers) {
+        w.postMessage(msg);
+      }
+    },
+    releaseUnused(activeCount: number): void {
+      const msg: Pass2WorkerMessage = { type: "release_shot" };
+      for (let i = Math.max(0, activeCount); i < workers.length; i++) {
+        try {
+          workers[i]!.postMessage(msg);
+        } catch {
+          // Ignore already-closed ports.
+        }
+      }
+    },
+    setFrameHandler(fn): void {
+      frameHandler = fn;
+    },
+    setErrorHandler(fn): void {
+      errorHandler = fn;
+    },
+    async terminate(): Promise<void> {
+      frameHandler = null;
+      errorHandler = null;
+      const shutdownMsg: Pass2WorkerMessage = { type: "shutdown" };
+      for (const w of workers) {
+        try {
+          w.postMessage(shutdownMsg);
+        } catch {
+          // Ignore already-closed ports.
+        }
+      }
+      await Promise.all(workers.map((w) => w.terminate()));
+    },
+  };
+}
+
+async function emitShotFrame(
+  params: EncodeShotStep2Params,
+  localFrameIndex: number,
+  frameRgb: Uint8Array,
+  screenContexts?: readonly OverlayScreenContext[],
+  isOwnedBuffer = false,
+): Promise<void> {
+  if (params.cacheTeeEncoder) {
+    await params.cacheTeeEncoder.writeFrame(frameRgb);
+  }
+  if (params.inlineStep3) {
+    await params.inlineStep3.pushShotFrame(
+      params.shot.shotIndex,
+      localFrameIndex,
+      frameRgb,
+      screenContexts,
+      isOwnedBuffer && !params.cacheTeeEncoder,
+    );
+  } else {
+    await params.encoder.writeFrame(frameRgb);
+  }
 }
 
 async function encodeFootageShotFrames(
@@ -2544,6 +2878,14 @@ async function encodeFootageShotFrames(
   }
   const { width, height } = params.timeline.resolution;
   const t0 = performance.now();
+  const nextShot = params.timeline.shots[params.shot.shotIndex + 1];
+  const nextOverlap =
+    params.timeline.transitionTimingMode === "preserve_total" &&
+    nextShot &&
+    nextShot.transitionIn.type !== "cut" &&
+    nextShot.transitionIn.overlapFrames > 0
+      ? nextShot.transitionIn.overlapFrames
+      : 0;
   const decoder = openFootageDecodePipe({
     path: footage.path,
     startSec: footage.startSec,
@@ -2559,18 +2901,23 @@ async function encodeFootageShotFrames(
     ...(footage.grade ? { grade: footage.grade } : {}),
   });
   const blackFrame = new Uint8Array(width * height * 3);
+  let lastValidFrame: Buffer | null = null;
   try {
     for (let lf = 0; lf < params.shot.frameCount; lf++) {
       const decoded = await decoder.nextFrame();
       if (!decoded && lf === 0) {
         throw new Error(`Footage clip "${footage.path}" yielded 0 decodable frames`);
       }
-      const frameRgb = decoded ?? blackFrame;
-      if (params.inlineStep3) {
-        await params.inlineStep3.pushShotFrame(params.shot.shotIndex, lf, frameRgb);
+      let frameRgb: Uint8Array;
+      if (decoded) {
+        lastValidFrame = decoded;
+        frameRgb = decoded;
+      } else if (nextOverlap > 0 && lf >= params.shot.frameCount - nextOverlap && lastValidFrame !== null) {
+        frameRgb = lastValidFrame;
       } else {
-        await params.encoder.writeFrame(frameRgb);
+        frameRgb = blackFrame;
       }
+      await emitShotFrame(params, lf, frameRgb);
     }
   } finally {
     await decoder.close();
@@ -2589,8 +2936,7 @@ async function encodeGraphicShotFrames(
   const baseRgb = hasDrift ? renderGraphicBackgroundRgb24(params.shot.background, width, height, bgRgb) : null;
   for (let lf = 0; lf < params.shot.frameCount; lf++) {
     const frameRgb = staticRgb ?? renderBackgroundFromBaseRgb24(baseRgb!, width, height, params.shot.backgroundOrbs, lf / params.timeline.fps);
-    if (params.inlineStep3) await params.inlineStep3.pushShotFrame(params.shot.shotIndex, lf, frameRgb);
-    else await params.encoder.writeFrame(frameRgb);
+    await emitShotFrame(params, lf, frameRgb);
   }
   return { readMs: 0, compositeMs: performance.now() - t0 };
 }
@@ -2875,12 +3221,15 @@ async function encodeSingleFastShotParallel(
 ): Promise<{ readMs: number; compositeMs: number }> {
   const { width, height } = params.timeline.resolution;
   const totalFrames = params.shot.frameCount;
-  const poolSize = Math.max(2, Math.min(params.runtime.workerCount, 6, Math.floor(totalFrames / 2)));
+  const usePersistent = Boolean(params.persistentPool);
+  const poolSize = params.persistentPool
+    ? Math.min(params.persistentPool.size, Math.max(2, Math.floor(totalFrames / 2)))
+    : Math.max(2, Math.min(params.runtime.workerCount, 6, Math.floor(totalFrames / 2)));
   const maxInFlight = poolSize * 2;
   const workerScriptUrl = new URL("./pass2-worker.js", import.meta.url);
-  const captureContexts = Boolean(params.captureScreenContexts && params.inlineStep3);
-  const initData: Pass2WorkerInitData = {
-    cacheDir: params.cache.directory,
+  const needSidecar = Boolean(params.recordSidecarShot);
+  const captureContexts = Boolean((params.captureScreenContexts && params.inlineStep3) || needSidecar);
+  const shotConfig: Pass2ShotConfig = {
     width,
     height,
     fps: params.timeline.fps,
@@ -2897,10 +3246,13 @@ async function encodeSingleFastShotParallel(
       : {}),
     ...(captureContexts ? { includeMetaJson: true } : {}),
   };
-  const workers: Worker[] = [];
+  const workers: Worker[] = params.persistentPool ? params.persistentPool.workers.slice(0, poolSize) : [];
   const workerLastScreenId = new Array<number>(poolSize).fill(-2);
   const readyFrames = new Map<number, { frameRgb: Uint8Array; metaJson?: string }>();
-  const dispatchedScreens = captureContexts ? new Map<number, Buffer | undefined>() : null;
+  const dispatchedScreens = params.captureScreenContexts && params.inlineStep3
+    ? new Map<number, Buffer | undefined>()
+    : null;
+  const sidecarFrames: Array<{ visible: boolean; h: number[]; m?: number[]; n?: number[] }> | null = needSidecar ? [] : null;
   let totalReadMs = 0;
   let inFlight = 0;
   let workerErr: Error | null = null;
@@ -2917,9 +3269,8 @@ async function encodeSingleFastShotParallel(
 
   const t0 = performance.now();
   try {
-    for (let i = 0; i < poolSize; i++) {
-      const w = new Worker(workerScriptUrl, { workerData: initData });
-      w.on("message", (msg: Pass2WorkerResult | Pass2WorkerError) => {
+    if (params.persistentPool) {
+      params.persistentPool.setFrameHandler((msg) => {
         inFlight -= 1;
         if (!msg.ok) {
           workerErr = new Error(msg.error);
@@ -2932,11 +3283,41 @@ async function encodeSingleFastShotParallel(
         }
         notify();
       });
-      w.on("error", (err) => {
+      params.persistentPool.setErrorHandler((err) => {
         workerErr = err;
         notify();
       });
-      workers.push(w);
+      const cfgMsg: Pass2WorkerMessage = { type: "configure_shot", config: shotConfig };
+      for (const w of workers) {
+        w.postMessage(cfgMsg);
+      }
+      params.persistentPool.releaseUnused(poolSize);
+    } else {
+      const initData: Pass2WorkerInitData = {
+        cacheDir: params.cache.directory,
+        ...shotConfig,
+      };
+      for (let i = 0; i < poolSize; i++) {
+        const w = new Worker(workerScriptUrl, { workerData: initData });
+        w.on("message", (msg: Pass2WorkerResult | Pass2WorkerError) => {
+          inFlight -= 1;
+          if (!msg.ok) {
+            workerErr = new Error(msg.error);
+          } else {
+            totalReadMs += msg.readMs;
+            readyFrames.set(msg.localFrame, {
+              frameRgb: msg.frameRgb,
+              ...(msg.metaJson !== undefined ? { metaJson: msg.metaJson } : {}),
+            });
+          }
+          notify();
+        });
+        w.on("error", (err) => {
+          workerErr = err;
+          notify();
+        });
+        workers.push(w);
+      }
     }
 
     let nextDispatch = 0;
@@ -2988,27 +3369,30 @@ async function encodeSingleFastShotParallel(
       while (readyFrames.has(nextWrite)) {
         const ready = readyFrames.get(nextWrite)!;
         readyFrames.delete(nextWrite);
-        if (params.inlineStep3) {
-          let screenContexts: OverlayScreenContext[] | undefined;
-          if (dispatchedScreens) {
-            const rawScreen = dispatchedScreens.get(nextWrite);
-            dispatchedScreens.delete(nextWrite);
-            if (ready.metaJson !== undefined) {
-              screenContexts = [
-                extractOverlayScreenContextFromMeta(
-                  state.device.id,
-                  ready.metaJson,
-                  rawScreen,
-                  state.screenDecodeW,
-                  state.screenDecodeH,
-                ),
-              ];
-            }
+        let screenContexts: OverlayScreenContext[] | undefined;
+        if (ready.metaJson !== undefined && (dispatchedScreens || sidecarFrames)) {
+          const rawScreen = dispatchedScreens ? dispatchedScreens.get(nextWrite) : undefined;
+          if (dispatchedScreens) dispatchedScreens.delete(nextWrite);
+          const ctx = extractOverlayScreenContextFromMeta(
+            state.device.id,
+            ready.metaJson,
+            rawScreen,
+            state.screenDecodeW,
+            state.screenDecodeH,
+          );
+          if (sidecarFrames) {
+            sidecarFrames.push({
+              visible: ctx.visible,
+              h: [...ctx.homographyPxToUv],
+              ...(ctx.screenToPxClip ? { m: [...ctx.screenToPxClip] } : {}),
+              ...(ctx.normalPxClip ? { n: [...ctx.normalPxClip] } : {}),
+            });
           }
-          await params.inlineStep3.pushShotFrame(params.shot.shotIndex, nextWrite, ready.frameRgb, screenContexts);
-        } else {
-          await params.encoder.writeFrame(ready.frameRgb);
+          if (dispatchedScreens) {
+            screenContexts = [ctx];
+          }
         }
+        await emitShotFrame(params, nextWrite, ready.frameRgb, screenContexts, true);
         nextWrite += 1;
       }
       if (nextWrite < totalFrames && !readyFrames.has(nextWrite)) {
@@ -3018,19 +3402,33 @@ async function encodeSingleFastShotParallel(
         }
       }
     }
-    // Disk reads run concurrently across the Pass 2 worker pool and overlap inside `compositeMs`.
+    if (sidecarFrames && params.recordSidecarShot) {
+      params.recordSidecarShot([
+        {
+          deviceId: state.device.id,
+          screenDecodeW: state.screenDecodeW,
+          screenDecodeH: state.screenDecodeH,
+          frames: sidecarFrames,
+        },
+      ]);
+    }
     void totalReadMs;
     return { readMs: 0, compositeMs: performance.now() - t0 };
   } finally {
-    const shutdownMsg: Pass2WorkerMessage = { type: "shutdown" };
-    for (const w of workers) {
-      try {
-        w.postMessage(shutdownMsg);
-      } catch {
-        // Ignore already-closed worker ports.
+    if (usePersistent && params.persistentPool) {
+      params.persistentPool.setFrameHandler(() => {});
+      params.persistentPool.setErrorHandler(() => {});
+    } else {
+      const shutdownMsg: Pass2WorkerMessage = { type: "shutdown" };
+      for (const w of workers) {
+        try {
+          w.postMessage(shutdownMsg);
+        } catch {
+          // Ignore already-closed worker ports.
+        }
       }
+      await Promise.all(workers.map((w) => w.terminate()));
     }
-    await Promise.all(workers.map((w) => w.terminate()));
   }
 }
 
@@ -3042,10 +3440,14 @@ async function encodeLayeredShotParallel(
 ): Promise<{ readMs: number; compositeMs: number }> {
   const { width, height } = params.timeline.resolution;
   const totalFrames = params.shot.frameCount;
-  const poolSize = Math.max(2, Math.min(params.runtime.workerCount, 6, Math.floor(totalFrames / 2)));
+  const usePersistent = Boolean(params.persistentPool);
+  const poolSize = params.persistentPool
+    ? Math.min(params.persistentPool.size, Math.max(2, Math.floor(totalFrames / 2)))
+    : Math.max(2, Math.min(params.runtime.workerCount, 6, Math.floor(totalFrames / 2)));
   const maxInFlight = poolSize * 2;
   const workerScriptUrl = new URL("./pass2-worker.js", import.meta.url);
-  const captureContexts = Boolean(params.captureScreenContexts && params.inlineStep3);
+  const needSidecar = Boolean(params.recordSidecarShot);
+  const captureContexts = Boolean((params.captureScreenContexts && params.inlineStep3) || needSidecar);
   const fastSingleParamsJson = states.length === 1 && staticBg
     ? JSON.stringify({
         anisoMaxTaps: params.runtime.anisoMaxTaps,
@@ -3054,8 +3456,7 @@ async function encodeLayeredShotParallel(
         rgbaOutput: false,
       })
     : undefined;
-  const initData: Pass2WorkerInitData = {
-    cacheDir: params.cache.directory,
+  const shotConfig: Pass2ShotConfig = {
     width,
     height,
     fps: params.timeline.fps,
@@ -3083,12 +3484,22 @@ async function encodeLayeredShotParallel(
       })),
     },
   };
-  const workers: Worker[] = [];
+  const workers: Worker[] = params.persistentPool ? params.persistentPool.workers.slice(0, poolSize) : [];
   const workerLastScreenIds = Array.from({ length: poolSize }, () => new Array<number>(states.length).fill(-2));
   const currentScreenIds = new Array<number>(states.length).fill(-1);
   const lastScreenRefs: Array<Buffer | undefined> = new Array<Buffer | undefined>(states.length).fill(undefined);
   const readyFrames = new Map<number, { frameRgb: Uint8Array; layerMetaJsons?: string[] }>();
-  const dispatchedScreens = captureContexts ? new Map<number, Array<Buffer | undefined>>() : null;
+  const dispatchedScreens = params.captureScreenContexts && params.inlineStep3
+    ? new Map<number, Array<Buffer | undefined>>()
+    : null;
+  const sidecarTracks: CachedDeviceScreenTrack[] | null = needSidecar
+    ? states.map((st) => ({
+        deviceId: st.device.id,
+        screenDecodeW: st.screenDecodeW,
+        screenDecodeH: st.screenDecodeH,
+        frames: [],
+      }))
+    : null;
   let inFlight = 0;
   let workerErr: Error | null = null;
   let wakeResolve: (() => void) | null = null;
@@ -3104,9 +3515,8 @@ async function encodeLayeredShotParallel(
 
   const t0 = performance.now();
   try {
-    for (let i = 0; i < poolSize; i++) {
-      const w = new Worker(workerScriptUrl, { workerData: initData });
-      w.on("message", (msg: Pass2WorkerResult | Pass2WorkerError) => {
+    if (params.persistentPool) {
+      params.persistentPool.setFrameHandler((msg) => {
         inFlight -= 1;
         if (!msg.ok) {
           workerErr = new Error(msg.error);
@@ -3118,11 +3528,40 @@ async function encodeLayeredShotParallel(
         }
         notify();
       });
-      w.on("error", (err) => {
+      params.persistentPool.setErrorHandler((err) => {
         workerErr = err;
         notify();
       });
-      workers.push(w);
+      const cfgMsg: Pass2WorkerMessage = { type: "configure_shot", config: shotConfig };
+      for (const w of workers) {
+        w.postMessage(cfgMsg);
+      }
+      params.persistentPool.releaseUnused(poolSize);
+    } else {
+      const initData: Pass2WorkerInitData = {
+        cacheDir: params.cache.directory,
+        ...shotConfig,
+      };
+      for (let i = 0; i < poolSize; i++) {
+        const w = new Worker(workerScriptUrl, { workerData: initData });
+        w.on("message", (msg: Pass2WorkerResult | Pass2WorkerError) => {
+          inFlight -= 1;
+          if (!msg.ok) {
+            workerErr = new Error(msg.error);
+          } else {
+            readyFrames.set(msg.localFrame, {
+              frameRgb: msg.frameRgb,
+              ...(msg.layerMetaJsons !== undefined ? { layerMetaJsons: msg.layerMetaJsons } : {}),
+            });
+          }
+          notify();
+        });
+        w.on("error", (err) => {
+          workerErr = err;
+          notify();
+        });
+        workers.push(w);
+      }
     }
 
     let nextDispatch = 0;
@@ -3174,27 +3613,35 @@ async function encodeLayeredShotParallel(
       while (readyFrames.has(nextWrite)) {
         const ready = readyFrames.get(nextWrite)!;
         readyFrames.delete(nextWrite);
-        if (params.inlineStep3) {
-          let screenContexts: OverlayScreenContext[] | undefined;
-          if (dispatchedScreens) {
-            const rawScreens = dispatchedScreens.get(nextWrite);
-            dispatchedScreens.delete(nextWrite);
-            if (ready.layerMetaJsons) {
-              screenContexts = states.map((st, dIdx) =>
-                extractOverlayScreenContextFromMeta(
-                  st.device.id,
-                  ready.layerMetaJsons![dIdx] ?? "",
-                  rawScreens?.[dIdx],
-                  st.screenDecodeW,
-                  st.screenDecodeH,
-                ),
-              );
+        let screenContexts: OverlayScreenContext[] | undefined;
+        if (ready.layerMetaJsons && (dispatchedScreens || sidecarTracks)) {
+          const rawScreens = dispatchedScreens ? dispatchedScreens.get(nextWrite) : undefined;
+          if (dispatchedScreens) dispatchedScreens.delete(nextWrite);
+          const ctxs = states.map((st, dIdx) =>
+            extractOverlayScreenContextFromMeta(
+              st.device.id,
+              ready.layerMetaJsons![dIdx] ?? "",
+              rawScreens?.[dIdx],
+              st.screenDecodeW,
+              st.screenDecodeH,
+            ),
+          );
+          if (sidecarTracks) {
+            for (let dIdx = 0; dIdx < ctxs.length; dIdx++) {
+              const ctx = ctxs[dIdx]!;
+              sidecarTracks[dIdx]!.frames.push({
+                visible: ctx.visible,
+                h: [...ctx.homographyPxToUv],
+                ...(ctx.screenToPxClip ? { m: [...ctx.screenToPxClip] } : {}),
+                ...(ctx.normalPxClip ? { n: [...ctx.normalPxClip] } : {}),
+              });
             }
           }
-          await params.inlineStep3.pushShotFrame(params.shot.shotIndex, nextWrite, ready.frameRgb, screenContexts);
-        } else {
-          await params.encoder.writeFrame(ready.frameRgb);
+          if (dispatchedScreens) {
+            screenContexts = ctxs;
+          }
         }
+        await emitShotFrame(params, nextWrite, ready.frameRgb, screenContexts, true);
         nextWrite += 1;
       }
       if (nextWrite < totalFrames && !readyFrames.has(nextWrite)) {
@@ -3204,17 +3651,25 @@ async function encodeLayeredShotParallel(
         }
       }
     }
+    if (sidecarTracks && params.recordSidecarShot) {
+      params.recordSidecarShot(sidecarTracks);
+    }
     return { readMs: 0, compositeMs: performance.now() - t0 };
   } finally {
-    const shutdownMsg: Pass2WorkerMessage = { type: "shutdown" };
-    for (const w of workers) {
-      try {
-        w.postMessage(shutdownMsg);
-      } catch {
-        // Ignore already-closed worker ports.
+    if (usePersistent && params.persistentPool) {
+      params.persistentPool.setFrameHandler(() => {});
+      params.persistentPool.setErrorHandler(() => {});
+    } else {
+      const shutdownMsg: Pass2WorkerMessage = { type: "shutdown" };
+      for (const w of workers) {
+        try {
+          w.postMessage(shutdownMsg);
+        } catch {
+          // Ignore already-closed worker ports.
+        }
       }
+      await Promise.all(workers.map((w) => w.terminate()));
     }
-    await Promise.all(workers.map((w) => w.terminate()));
   }
 }
 
@@ -3288,8 +3743,8 @@ async function encodeShotStep2Frames(params: EncodeShotStep2Params): Promise<{ r
       if (!loaded) throw new Error(`Missing Step 1 cache entry for ${state.step1Key}`);
       readMs = performance.now() - start;
       let rgb: Uint8Array | undefined;
+      const sidecarFrames: Array<{ visible: boolean; h: number[]; m?: number[]; n?: number[] }> | null = params.recordSidecarShot ? [] : null;
       for (let lf = 0; lf < params.shot.frameCount; lf++) {
-        // Animated images can change even when the camera is locked.
         const prev = state.lastScreenFrame;
         const next = await advanceScreenFrame(
           state.decoder,
@@ -3303,22 +3758,38 @@ async function encodeShotStep2Frames(params: EncodeShotStep2Params): Promise<{ r
         if (!rgb || (prev !== next && !(prev && next && prev.equals(next)))) {
           rgb = compositeDeviceViaState(wasm, state, loaded.frame, lf, params.timeline.fps, effectiveBgRgb);
         }
-        if (params.inlineStep3) {
-          const screenContexts = params.captureScreenContexts
-            ? [
-                extractOverlayScreenContextFromMeta(
-                  state.device.id,
-                  loaded.frame.metaJson,
-                  state.lastScreenFrame,
-                  state.screenDecodeW,
-                  state.screenDecodeH,
-                ),
-              ]
-            : undefined;
-          await params.inlineStep3.pushShotFrame(params.shot.shotIndex, lf, rgb, screenContexts);
-        } else {
-          await params.encoder.writeFrame(rgb);
+        let screenContexts: OverlayScreenContext[] | undefined;
+        if (params.captureScreenContexts || sidecarFrames) {
+          const ctx = extractOverlayScreenContextFromMeta(
+            state.device.id,
+            loaded.frame.metaJson,
+            state.lastScreenFrame,
+            state.screenDecodeW,
+            state.screenDecodeH,
+          );
+          if (sidecarFrames) {
+            sidecarFrames.push({
+              visible: ctx.visible,
+              h: [...ctx.homographyPxToUv],
+              ...(ctx.screenToPxClip ? { m: [...ctx.screenToPxClip] } : {}),
+              ...(ctx.normalPxClip ? { n: [...ctx.normalPxClip] } : {}),
+            });
+          }
+          if (params.captureScreenContexts) {
+            screenContexts = [ctx];
+          }
         }
+        await emitShotFrame(params, lf, rgb, screenContexts);
+      }
+      if (sidecarFrames && params.recordSidecarShot) {
+        params.recordSidecarShot([
+          {
+            deviceId: state.device.id,
+            screenDecodeW: state.screenDecodeW,
+            screenDecodeH: state.screenDecodeH,
+            frames: sidecarFrames,
+          },
+        ]);
       }
       return { readMs, compositeMs: performance.now() - start - readMs };
     }
@@ -3328,6 +3799,15 @@ async function encodeShotStep2Frames(params: EncodeShotStep2Params): Promise<{ r
     if (useParallelLayered) {
       return await encodeLayeredShotParallel(params, states, staticBg, baseBg);
     }
+    const wantCtx = Boolean(params.captureScreenContexts || params.recordSidecarShot);
+    const sidecarTracks: CachedDeviceScreenTrack[] | null = params.recordSidecarShot
+      ? states.map((st) => ({
+          deviceId: st.device.id,
+          screenDecodeW: st.screenDecodeW,
+          screenDecodeH: st.screenDecodeH,
+          frames: [],
+        }))
+      : null;
     for (let lf = 0; lf < params.shot.frameCount; lf++) {
       const tP2 = performance.now();
       const frameOut = layered
@@ -3343,7 +3823,7 @@ async function encodeShotStep2Frames(params: EncodeShotStep2Params): Promise<{ r
             staticBg: staticBg ?? null,
             baseBg: baseBg ?? null,
             ...(bgRgb ? { bgRgb } : {}),
-            ...(params.captureScreenContexts ? { captureScreenContexts: true } : {}),
+            ...(wantCtx ? { captureScreenContexts: true } : {}),
           })
         : await compositeSingleFastShotFrame(
             wasm,
@@ -3352,15 +3832,25 @@ async function encodeShotStep2Frames(params: EncodeShotStep2Params): Promise<{ r
             lf,
             params.timeline.fps,
             effectiveBgRgb,
-            params.captureScreenContexts,
+            wantCtx,
           );
       readMs += frameOut.readMs;
-      if (params.inlineStep3) {
-        await params.inlineStep3.pushShotFrame(params.shot.shotIndex, lf, frameOut.frameRgb, frameOut.screenContexts);
-      } else {
-        await params.encoder.writeFrame(frameOut.frameRgb);
+      if (sidecarTracks && frameOut.screenContexts) {
+        for (let dIdx = 0; dIdx < frameOut.screenContexts.length; dIdx++) {
+          const ctx = frameOut.screenContexts[dIdx]!;
+          sidecarTracks[dIdx]!.frames.push({
+            visible: ctx.visible,
+            h: [...ctx.homographyPxToUv],
+            ...(ctx.screenToPxClip ? { m: [...ctx.screenToPxClip] } : {}),
+            ...(ctx.normalPxClip ? { n: [...ctx.normalPxClip] } : {}),
+          });
+        }
       }
+      await emitShotFrame(params, lf, frameOut.frameRgb, params.captureScreenContexts ? frameOut.screenContexts : undefined, true);
       compositeMs += performance.now() - tP2;
+    }
+    if (sidecarTracks && params.recordSidecarShot) {
+      params.recordSidecarShot(sidecarTracks);
     }
   } finally {
     for (const st of states) {
@@ -3384,9 +3874,12 @@ interface Step2PipelineParams {
   audioSeg?: ScreenSegmentConfig;
   footageAudioSources: FootageAudioSource[];
   overlaySession?: OverlaySession;
+  shotDeviceBounds?: readonly ShotDeviceBoundsWindow[];
+  shotDeviceBoundsByShot?: ReadonlyMap<number, { deviceBbox: BboxRect; screenBbox?: BboxRect }>;
   captureScreenContexts?: boolean;
   outputPath: string;
   runtime: RuntimeConfig;
+  warnings: string[];
 }
 
 async function finalizeStep2Output(params: {
@@ -3398,6 +3891,8 @@ async function finalizeStep2Output(params: {
   runtime: RuntimeConfig;
   audioSeg?: ScreenSegmentConfig;
   footageAudioSources: FootageAudioSource[];
+  screenContextSidecar?: Step2ContextSidecar;
+  warnings: string[];
 }): Promise<{ remuxMs: number; step3Ms: number; step3Applied: boolean }> {
   const committedPath = await params.step2Cache.commitTemp(params.tempStep2Path, params.step2CacheKey);
   if (hasStep3Work(params.timeline) || params.footageAudioSources.length > 0) {
@@ -3407,6 +3902,8 @@ async function finalizeStep2Output(params: {
       timeline: params.timeline,
       ...(params.audioSeg ? { clipAudioSource: { path: params.audioSeg.path, startSec: params.audioSeg.startSec } } : {}),
       ...(params.footageAudioSources.length > 0 ? { footageAudioSources: params.footageAudioSources } : {}),
+      ...(params.screenContextSidecar ? { screenContextSidecar: params.screenContextSidecar } : {}),
+      onWarning: (msg) => params.warnings.push(msg),
       runtime: params.runtime,
     });
     return { remuxMs: 0, step3Ms: step3Res.step3Ms, step3Applied: step3Res.step3Applied };
@@ -3420,34 +3917,59 @@ async function finalizeStep2Output(params: {
   return { remuxMs: performance.now() - tRemux, step3Ms: 0, step3Applied: false };
 }
 
-function openStep2OrInlineEncoder(params: Step2PipelineParams, tempStep2Path?: string): { encoder: VideoEncoderPipe; useInlineStep3: boolean } {
-  const cachingStep2 = Boolean(tempStep2Path);
-  const useInlineStep3 =
-    !cachingStep2 &&
-    (hasStep3Work(params.timeline) || params.footageAudioSources.length > 0 || Boolean(params.overlaySession));
+async function openStep2OrInlineEncoder(
+  params: Step2PipelineParams,
+  tempStep2Path?: string,
+): Promise<{ encoder: VideoEncoderPipe; cacheTeeEncoder?: VideoEncoderPipe; useInlineStep3: boolean }> {
+  const needsStep3 =
+    hasStep3Work(params.timeline) || params.footageAudioSources.length > 0 || Boolean(params.overlaySession);
+  const teeToStep2Cache = Boolean(tempStep2Path) && needsStep3;
+  const cachingOnlyStep2 = Boolean(tempStep2Path) && !needsStep3;
+  const useInlineStep3 = teeToStep2Cache || (!tempStep2Path && needsStep3);
+  const loudnormMeasured =
+    useInlineStep3 && params.timeline.audio?.normalizeLoudness
+      ? await measureAudioLoudnormPass1({
+          outputDurationSec: params.timeline.outputDurationSec,
+          ...(params.audioSeg ? { clipAudioSource: { path: params.audioSeg.path, startSec: params.audioSeg.startSec } } : {}),
+          ...(params.timeline.audio ? { audioConfig: params.timeline.audio } : {}),
+          ...(params.footageAudioSources.length > 0 ? { footageAudioSources: params.footageAudioSources } : {}),
+          onWarning: (msg) => params.warnings.push(msg),
+        })
+      : null;
   const inlineAudio = useInlineStep3
     ? buildAudioFilterGraph({
         outputDurationSec: params.timeline.outputDurationSec,
         ...(params.audioSeg ? { clipAudioSource: { path: params.audioSeg.path, startSec: params.audioSeg.startSec } } : {}),
         ...(params.timeline.audio ? { audioConfig: params.timeline.audio } : {}),
         ...(params.footageAudioSources.length > 0 ? { footageAudioSources: params.footageAudioSources } : {}),
+        ...(loudnormMeasured ? { loudnormMeasured } : {}),
         baseInputIndex: 1,
       })
     : null;
   const encoder = openVideoEncodePipe({
-    outputPath: tempStep2Path ?? params.outputPath,
+    outputPath: cachingOnlyStep2 ? tempStep2Path! : params.outputPath,
     width: params.timeline.resolution.width,
     height: params.timeline.resolution.height,
     fps: params.timeline.fps,
-    crf: cachingStep2 ? params.runtime.step2CacheCrf : params.runtime.videoCrf,
+    crf: cachingOnlyStep2 ? params.runtime.step2CacheCrf : params.runtime.videoCrf,
     preset: params.runtime.videoPreset,
     ...(inlineAudio?.mapAudioLabel
       ? { extraAudioInputArgs: inlineAudio.inputArgs, audioFilterParts: inlineAudio.filterParts, audioMapLabel: inlineAudio.mapAudioLabel }
-      : !cachingStep2 && !useInlineStep3 && params.audioSeg
+      : !cachingOnlyStep2 && !useInlineStep3 && params.audioSeg
         ? { audioSourcePath: params.audioSeg.path, audioStartSec: params.audioSeg.startSec }
         : {}),
   });
-  return { encoder, useInlineStep3 };
+  const cacheTeeEncoder = teeToStep2Cache
+    ? openVideoEncodePipe({
+        outputPath: tempStep2Path!,
+        width: params.timeline.resolution.width,
+        height: params.timeline.resolution.height,
+        fps: params.timeline.fps,
+        crf: params.runtime.step2CacheCrf,
+        preset: params.runtime.videoPreset,
+      })
+    : undefined;
+  return { encoder, ...(cacheTeeEncoder ? { cacheTeeEncoder } : {}), useInlineStep3 };
 }
 
 async function runStep2EncodePipeline(
@@ -3459,24 +3981,48 @@ async function runStep2EncodePipeline(
     await params.step2Cache.ensureDir();
     tempStep2Path = params.step2Cache.tempPathFor(params.step2CacheKey);
   }
-  const { encoder, useInlineStep3 } = openStep2OrInlineEncoder(params, tempStep2Path);
-  const inlineStep3 = useInlineStep3
-    ? await createInlineStep3Compositor({
-        timeline: params.timeline,
-        encoder,
-        ...(params.overlaySession ? { overlaySession: params.overlaySession } : {}),
-      })
-    : undefined;
+  let encoder: VideoEncoderPipe | undefined;
+  let cacheTeeEncoder: VideoEncoderPipe | undefined;
+  let persistentPool: PersistentPass2WorkerPool | undefined;
+  let sidecarWritten = false;
+  let step2Committed = false;
+  const sidecarShots: Step2ContextSidecar["shots"] = [];
   let extraPass1ReadMs = 0;
   let pass2AndEncodeMs = 0;
   let step3Ms = 0;
-  let step3Applied = useInlineStep3;
+  let step3Applied = false;
   try {
+    const opened = await openStep2OrInlineEncoder(params, tempStep2Path);
+    encoder = opened.encoder;
+    cacheTeeEncoder = opened.cacheTeeEncoder;
+    step3Applied = opened.useInlineStep3;
+    const inlineStep3 = opened.useInlineStep3
+      ? await createInlineStep3Compositor({
+          timeline: params.timeline,
+          encoder,
+          ...(params.overlaySession ? { overlaySession: params.overlaySession } : {}),
+          ...(params.shotDeviceBounds && params.shotDeviceBounds.length > 0
+            ? { shotDeviceBounds: params.shotDeviceBounds }
+            : {}),
+        })
+      : undefined;
+    const shouldCreatePersistentPool =
+      Boolean(params.wasm?.VideoCompositor) &&
+      params.runtime.workerCount > 1 &&
+      params.runtime.maxCacheDiskBytes > 0 &&
+      params.timeline.shots.some((s) => s.kind === "device" && s.devices.length > 0 && s.frameCount >= 4);
+    const poolSize = shouldCreatePersistentPool
+      ? Math.max(2, Math.min(params.runtime.workerCount, 8))
+      : 0;
+    persistentPool = shouldCreatePersistentPool
+      ? createPersistentPass2WorkerPool(params.cache.directory, poolSize, params.runtime.maxCacheRamBytes)
+      : undefined;
     for (let sIdx = 0; sIdx < params.timeline.shots.length; sIdx++) {
+      const shot = params.timeline.shots[sIdx]!;
       const shotTiming = await encodeShotStep2Frames({
         wasm: params.wasm,
         timeline: params.timeline,
-        shot: params.timeline.shots[sIdx]!,
+        shot,
         deviceStep1Keys: params.shotDeviceStep1Keys[sIdx]!,
         cache: params.cache,
         ...(params.useMainThreadRamCache ? { useMainThreadRamCache: true } : {}),
@@ -3484,8 +4030,17 @@ async function runStep2EncodePipeline(
         modelAssetsById: params.modelAssetsById,
         runtime: params.runtime,
         encoder,
+        ...(cacheTeeEncoder ? { cacheTeeEncoder } : {}),
         ...(inlineStep3 ? { inlineStep3 } : {}),
         ...(params.captureScreenContexts ? { captureScreenContexts: true } : {}),
+        ...(params.step2CacheKey && shot.kind === "device"
+          ? {
+              recordSidecarShot: (devices: CachedDeviceScreenTrack[]) => {
+                sidecarShots.push({ shotIndex: shot.shotIndex, devices });
+              },
+            }
+          : {}),
+        ...(persistentPool ? { persistentPool } : {}),
       });
       extraPass1ReadMs += shotTiming.readMs;
       pass2AndEncodeMs += shotTiming.compositeMs;
@@ -3495,26 +4050,69 @@ async function runStep2EncodePipeline(
         `Inline Step 3 output frame count mismatch: wrote ${inlineStep3.outputFramesWritten}, expected ${params.timeline.outputTotalFrames}`,
       );
     }
-    await encoder.finish();
-    if (tempStep2Path && params.step2CacheKey) {
-      const fin = await finalizeStep2Output({
-        step2Cache: params.step2Cache,
-        tempStep2Path,
-        step2CacheKey: params.step2CacheKey,
-        outputPath: params.outputPath,
-        timeline: params.timeline,
-        runtime: params.runtime,
-        ...(params.audioSeg ? { audioSeg: params.audioSeg } : {}),
-        footageAudioSources: params.footageAudioSources,
-      });
-      pass2AndEncodeMs += fin.remuxMs;
-      step3Ms = fin.step3Ms;
-      step3Applied = fin.step3Applied;
+    const mergedSidecarShots: Step2ContextSidecar["shots"] = sidecarShots.map((s) => {
+      const b = params.shotDeviceBoundsByShot?.get(s.shotIndex);
+      return b
+        ? {
+            ...s,
+            deviceBbox: b.deviceBbox,
+            ...(b.screenBbox ? { screenBbox: b.screenBbox } : {}),
+          }
+        : s;
+    });
+    const sidecarPayload: Step2ContextSidecar | undefined =
+      mergedSidecarShots.length > 0 ? { v: 2, shots: mergedSidecarShots } : undefined;
+    if (cacheTeeEncoder) {
+      await Promise.all([encoder.finish(), cacheTeeEncoder.finish()]);
+      if (tempStep2Path && params.step2CacheKey) {
+        if (sidecarPayload) {
+          await params.step2Cache.writeCtxSidecar(params.step2CacheKey, sidecarPayload);
+          sidecarWritten = true;
+        }
+        await params.step2Cache.commitTemp(tempStep2Path, params.step2CacheKey);
+        step2Committed = true;
+      }
+    } else {
+      await encoder.finish();
+      if (tempStep2Path && params.step2CacheKey) {
+        if (sidecarPayload) {
+          await params.step2Cache.writeCtxSidecar(params.step2CacheKey, sidecarPayload);
+          sidecarWritten = true;
+        }
+        const fin = await finalizeStep2Output({
+          step2Cache: params.step2Cache,
+          tempStep2Path,
+          step2CacheKey: params.step2CacheKey,
+          outputPath: params.outputPath,
+          timeline: params.timeline,
+          runtime: params.runtime,
+          ...(params.audioSeg ? { audioSeg: params.audioSeg } : {}),
+          footageAudioSources: params.footageAudioSources,
+          ...(sidecarPayload ? { screenContextSidecar: sidecarPayload } : {}),
+          warnings: params.warnings,
+        });
+        step2Committed = true;
+        pass2AndEncodeMs += fin.remuxMs;
+        step3Ms = fin.step3Ms;
+        step3Applied = fin.step3Applied;
+      }
     }
   } catch (err) {
-    await encoder.abort();
-    if (tempStep2Path) await rm(tempStep2Path, { force: true });
+    await Promise.allSettled([
+      ...(encoder ? [encoder.abort()] : []),
+      ...(cacheTeeEncoder ? [cacheTeeEncoder.abort()] : []),
+    ]);
+    if (tempStep2Path && !step2Committed) {
+      await rm(tempStep2Path, { force: true });
+    }
+    if (sidecarWritten && !step2Committed && params.step2CacheKey) {
+      await rm(params.step2Cache.ctxPathFor(params.step2CacheKey), { force: true });
+    }
     throw err;
+  } finally {
+    if (persistentPool) {
+      await persistentPool.terminate();
+    }
   }
   return { extraPass1ReadMs, pass2AndEncodeMs, step3Ms, step3Applied };
 }
@@ -3537,6 +4135,10 @@ async function tryServeStep2CacheHit(params: Step2HitParams): Promise<RenderVide
   if (!params.step2CacheKey) return null;
   const cachedStep2Path = await params.step2Cache.get(params.step2CacheKey);
   if (!cachedStep2Path) return null;
+  const needsScreenCtx = hasScreenAwareOverlays(params.timeline);
+  const loadedSidecar = await params.step2Cache.getCtxSidecar(params.step2CacheKey);
+  if (needsScreenCtx && !loadedSidecar) return null;
+  const screenContextSidecar: Step2ContextSidecar | undefined = loadedSidecar ?? undefined;
   await mkdir(path.dirname(path.resolve(params.outputPath)), { recursive: true });
   let pass2AndEncodeMs = 0;
   let step3Ms = 0;
@@ -3548,6 +4150,10 @@ async function tryServeStep2CacheHit(params: Step2HitParams): Promise<RenderVide
       timeline: params.timeline,
       ...(params.screenProbe.audioSeg ? { clipAudioSource: { path: params.screenProbe.audioSeg.path, startSec: params.screenProbe.audioSeg.startSec } } : {}),
       ...(params.screenProbe.footageAudioSources.length > 0 ? { footageAudioSources: params.screenProbe.footageAudioSources } : {}),
+      ...(screenContextSidecar ? { screenContextSidecar } : {}),
+      mediaInfoByPath: params.screenProbe.mediaInfoByPath,
+      applyScreenPatchRects: applyScreenPatchRectsRgb24,
+      onWarning: (msg) => params.warnings.push(msg),
       runtime: params.runtime,
     });
     step3Ms = step3Res.step3Ms;
@@ -3619,7 +4225,7 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
   const screenAwareOverlays = hasScreenAwareOverlays(timeline);
   const captureScreenContexts = screenAwareOverlays || Boolean(options.overlaySession);
   const useStep2Cache =
-    !captureScreenContexts &&
+    !options.overlaySession &&
     resolveStep2CacheEnabled(timeline, runtime, options.runtime?.enableStep2Cache);
   const step2CacheKey = useStep2Cache
     ? computeStep2CacheKey({
@@ -3640,6 +4246,10 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
   await validateAllBackgroundImages(timeline);
   const wasm = hasDeviceShot ? loadWasmBindings() : null;
   const step1Stats = await runStep1Phase({ wasm, timeline, shotDeviceStep1Keys, modelAssetsById, hdrMap, cache, effectiveCacheDir, runtime });
+  const shotDeviceBoundsInfo =
+    hasDeviceShot && (timeline.overlays.length > 0 || Boolean(step2CacheKey))
+      ? await readShotDeviceBoundsFromPass1Cache({ timeline, shotDeviceStep1Keys, cache })
+      : { windows: [], byShotIndex: new Map<number, { deviceBbox: BboxRect; screenBbox?: BboxRect }>() };
   const step2Timing = await runStep2EncodePipeline({
     wasm,
     timeline,
@@ -3653,9 +4263,16 @@ export async function renderVideo(options: RenderVideoOptions): Promise<RenderVi
     ...(screenProbe.audioSeg ? { audioSeg: screenProbe.audioSeg } : {}),
     footageAudioSources: screenProbe.footageAudioSources,
     ...(options.overlaySession ? { overlaySession: options.overlaySession } : {}),
+    ...(shotDeviceBoundsInfo.windows.length > 0
+      ? {
+          shotDeviceBounds: shotDeviceBoundsInfo.windows,
+          shotDeviceBoundsByShot: shotDeviceBoundsInfo.byShotIndex,
+        }
+      : {}),
     ...(captureScreenContexts ? { captureScreenContexts: true } : {}),
     outputPath: options.outputPath,
     runtime,
+    warnings,
   });
   await step2Cache.touchAndEnforceBudget(step2CacheKey, new Set(flatStep1Keys));
   return buildRenderVideoResult({

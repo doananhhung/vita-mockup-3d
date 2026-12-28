@@ -1,16 +1,31 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
+import path from "node:path";
 import { promisify } from "node:util";
-import { buildAudioFilterGraph, type AudioFilterGraphResult, type FootageAudioSource } from "./audio.js";
+import {
+  buildAudioFilterGraph,
+  measureAudioLoudnormPass1,
+  type AudioFilterGraphResult,
+  type FootageAudioSource,
+} from "./audio.js";
+import type { Step2ContextSidecar } from "./cache.js";
 import type { RuntimeConfig } from "./config.js";
-import { openRawVideoReadPipe, openVideoEncodePipe, type VideoEncoderPipe } from "./media.js";
+import {
+  openRawVideoReadPipe,
+  openScreenDecodePipe,
+  openVideoEncodePipe,
+  type DecodedFrameStream,
+  type MediaInfo,
+  type VideoEncoderPipe,
+} from "./media.js";
 import {
   blendRgbaOverRgb24,
   createOverlaySession,
   type OverlaySession,
+  type ShotDeviceBoundsWindow,
   type ShotEdgeScrimWindow,
 } from "./overlay.js";
 import type { OverlayScreenContext } from "./popout.js";
-import type { NormalizedTimeline, ResolvedTransition, ShotTransitionType } from "./schema.js";
+import type { NormalizedTimeline, ResolvedTransition, ScreenPatchRectConfig, ShotTransitionType } from "./schema.js";
 import {
   blendExtraTransitionRgb24,
   isCustomTransitionType,
@@ -102,6 +117,15 @@ export interface Step3FromFileParams {
   clipAudioSource?: { path: string; startSec: number };
   footageAudioSources?: FootageAudioSource[];
   runtime: Pick<RuntimeConfig, "videoCrf" | "videoPreset">;
+  screenContextSidecar?: Step2ContextSidecar;
+  mediaInfoByPath?: Map<string, MediaInfo>;
+  applyScreenPatchRects?: (
+    rgb24: Buffer,
+    width: number,
+    height: number,
+    rects: readonly ScreenPatchRectConfig[],
+  ) => Buffer;
+  onWarning?: (message: string) => void;
 }
 
 export interface Step3RunResult {
@@ -115,8 +139,28 @@ export interface InlineStep3Compositor {
     localFrameIndex: number,
     rgb24: Uint8Array,
     screenContexts?: readonly OverlayScreenContext[],
+    mutableRgb24?: boolean,
   ): Promise<void>;
   readonly outputFramesWritten: number;
+}
+
+function step3HasScreenAwareOverlays(timeline: NormalizedTimeline): boolean {
+  return timeline.overlays.some(
+    (overlay) =>
+      overlay.kind === "ui_popout" ||
+      overlay.kind === "lens_magnifier" ||
+      overlay.kind === "route_trace" ||
+      (overlay.kind === "callout_pointer" && overlay.calloutPointer?.targetUv !== undefined) ||
+      overlay.screenUv !== undefined,
+  );
+}
+
+function shotNeedsLiveScreenRgb(timeline: NormalizedTimeline, shotId: string): boolean {
+  return timeline.overlays.some(
+    (overlay) =>
+      (overlay.shotId === undefined || overlay.shotId === shotId) &&
+      (overlay.kind === "ui_popout" || overlay.kind === "lens_magnifier"),
+  );
 }
 
 function timelineHasEdgeScrims(timeline: NormalizedTimeline): boolean {
@@ -326,15 +370,48 @@ async function streamOverlaysToStep3Process(
   }
 }
 
+function buildShotDeviceBoundsFromSidecar(
+  timeline: NormalizedTimeline,
+  sidecar: Step2ContextSidecar | undefined,
+): ShotDeviceBoundsWindow[] | undefined {
+  if (!sidecar || sidecar.shots.length === 0) return undefined;
+  const safeFps = Math.max(1, timeline.fps);
+  const windows: ShotDeviceBoundsWindow[] = [];
+  for (const s of sidecar.shots) {
+    if (!s.deviceBbox) continue;
+    const shot = timeline.shots[s.shotIndex];
+    if (!shot) continue;
+    const nextShot = timeline.shots[s.shotIndex + 1];
+    windows.push({
+      startSec: shot.outputStartFrame / safeFps,
+      endSec: nextShot ? nextShot.outputStartFrame / safeFps : timeline.outputDurationSec,
+      deviceBbox: s.deviceBbox,
+      ...(s.screenBbox ? { screenBbox: s.screenBbox } : {}),
+    });
+  }
+  return windows.length > 0 ? windows : undefined;
+}
+
 async function runStep3StreamingCustomTransitions(params: {
   step2VideoPath: string;
   outputPath: string;
   timeline: NormalizedTimeline;
   runtime: Pick<RuntimeConfig, "videoCrf" | "videoPreset">;
   audioGraph: AudioFilterGraphResult;
+  screenContextSidecar?: Step2ContextSidecar;
+  shotDeviceBounds?: readonly ShotDeviceBoundsWindow[];
+  mediaInfoByPath?: Map<string, MediaInfo>;
+  applyScreenPatchRects?: (
+    rgb24: Buffer,
+    width: number,
+    height: number,
+    rects: readonly ScreenPatchRectConfig[],
+  ) => Buffer;
 }): Promise<void> {
   const { width, height } = params.timeline.resolution;
-  const decoder = openRawVideoReadPipe(params.step2VideoPath, width, height, params.timeline.fps);
+  const decoder = openRawVideoReadPipe(params.step2VideoPath, width, height, params.timeline.fps, {
+    skipScale: true,
+  });
   const encoder = openVideoEncodePipe({
     outputPath: params.outputPath,
     width,
@@ -350,17 +427,142 @@ async function runStep3StreamingCustomTransitions(params: {
         }
       : {}),
   });
+  const sidecarByShot = new Map(
+    (params.screenContextSidecar?.shots ?? []).map((s) => [s.shotIndex, s.devices]),
+  );
   try {
-    const compositor = await createInlineStep3Compositor({ timeline: params.timeline, encoder });
+    const resolvedBounds =
+      params.shotDeviceBounds ?? buildShotDeviceBoundsFromSidecar(params.timeline, params.screenContextSidecar);
+    const compositor = await createInlineStep3Compositor({
+      timeline: params.timeline,
+      encoder,
+      ...(resolvedBounds ? { shotDeviceBounds: resolvedBounds } : {}),
+    });
     for (const shot of params.timeline.shots) {
-      for (let lf = 0; lf < shot.frameCount; lf++) {
-        const frameRgb = await decoder.nextFrame();
-        if (!frameRgb) {
-          throw new Error(
-            `Step 2 video "${params.step2VideoPath}" ended early at shot "${shot.id}" frame ${lf}/${shot.frameCount}`,
-          );
+      const sidecarDevices = sidecarByShot.get(shot.shotIndex);
+      const needsLiveRgb = Boolean(sidecarDevices) && shotNeedsLiveScreenRgb(params.timeline, shot.id);
+      const liveDecoders: Array<{
+        decoder: DecodedFrameStream | null;
+        lastFrame?: Buffer | undefined;
+        holdEndFrame: boolean;
+        isStaticImage: boolean;
+        patchRects: readonly ScreenPatchRectConfig[];
+        w: number;
+        h: number;
+      }> = [];
+      if (sidecarDevices && needsLiveRgb) {
+        for (let dIdx = 0; dIdx < shot.devices.length; dIdx++) {
+          const dev = shot.devices[dIdx]!;
+          const scDev = sidecarDevices[dIdx];
+          if (dev.screenSegment && scDev && scDev.screenDecodeW > 0 && scDev.screenDecodeH > 0) {
+            const mediaInfo = params.mediaInfoByPath?.get(path.resolve(dev.screenSegment.path));
+            const isStaticImage = Boolean(mediaInfo?.isImage);
+            const dec = openScreenDecodePipe(
+              dev.screenSegment.path,
+              params.timeline.fps,
+              scDev.screenDecodeW,
+              scDev.screenDecodeH,
+              isStaticImage
+                ? { startSec: 0, playbackRate: 1 }
+                : {
+                    startSec: dev.screenSegment.startSec,
+                    ...(dev.screenSegment.endSec !== undefined ? { endSec: dev.screenSegment.endSec } : {}),
+                    playbackRate: dev.screenSegment.playbackRate,
+                  },
+            );
+            if (isStaticImage) {
+              try {
+                const rawImg = await dec.nextFrame();
+                const patchedImg =
+                  rawImg && dev.screenPatchRects.length > 0 && params.applyScreenPatchRects
+                    ? params.applyScreenPatchRects(rawImg, scDev.screenDecodeW, scDev.screenDecodeH, dev.screenPatchRects)
+                    : rawImg ?? undefined;
+                liveDecoders.push({
+                  decoder: null,
+                  lastFrame: patchedImg,
+                  holdEndFrame: true,
+                  isStaticImage: true,
+                  patchRects: dev.screenPatchRects,
+                  w: scDev.screenDecodeW,
+                  h: scDev.screenDecodeH,
+                });
+              } finally {
+                await dec.close();
+              }
+            } else {
+              liveDecoders.push({
+                decoder: dec,
+                holdEndFrame: dev.screenSegment.holdEndFrame !== false,
+                isStaticImage: false,
+                patchRects: dev.screenPatchRects,
+                w: scDev.screenDecodeW,
+                h: scDev.screenDecodeH,
+              });
+            }
+          } else {
+            liveDecoders.push({
+              decoder: null,
+              holdEndFrame: true,
+              isStaticImage: false,
+              patchRects: [],
+              w: 0,
+              h: 0,
+            });
+          }
         }
-        await compositor.pushShotFrame(shot.shotIndex, lf, frameRgb);
+      }
+      try {
+        for (let lf = 0; lf < shot.frameCount; lf++) {
+          const frameRgb = await decoder.nextFrame();
+          if (!frameRgb) {
+            throw new Error(
+              `Step 2 video "${params.step2VideoPath}" ended early at shot "${shot.id}" frame ${lf}/${shot.frameCount}`,
+            );
+          }
+          let screenContexts: OverlayScreenContext[] | undefined;
+          if (sidecarDevices && sidecarDevices.length > 0) {
+            screenContexts = [];
+            for (let dIdx = 0; dIdx < sidecarDevices.length; dIdx++) {
+              const scDev = sidecarDevices[dIdx]!;
+              const meta = scDev.frames[lf];
+              let screenRgb: Uint8Array | undefined;
+              let screenW = 0;
+              let screenH = 0;
+              const live = liveDecoders[dIdx];
+              if (live?.decoder) {
+                const nextRaw = await live.decoder.nextFrame();
+                if (nextRaw) {
+                  live.lastFrame =
+                    live.patchRects.length > 0 && params.applyScreenPatchRects
+                      ? params.applyScreenPatchRects(nextRaw, live.w, live.h, live.patchRects)
+                      : nextRaw;
+                } else if (!live.holdEndFrame) {
+                  live.lastFrame = undefined;
+                }
+              }
+              if (live?.lastFrame) {
+                screenRgb = live.lastFrame;
+                screenW = live.w;
+                screenH = live.h;
+              }
+              screenContexts.push({
+                deviceId: scDev.deviceId,
+                homographyPxToUv: meta?.h ?? [],
+                visible: Boolean(meta?.visible),
+                ...(Array.isArray(meta?.m) && meta.m.length === 9 ? { screenToPxClip: meta.m } : {}),
+                ...(Array.isArray(meta?.n) && meta.n.length === 3 ? { normalPxClip: meta.n } : {}),
+                ...(screenRgb ? { screenRgb } : {}),
+                screenWidth: screenW,
+                screenHeight: screenH,
+              });
+            }
+          }
+          await compositor.pushShotFrame(shot.shotIndex, lf, frameRgb, screenContexts, true);
+        }
+      } finally {
+        for (const live of liveDecoders) {
+          if (live.decoder) await live.decoder.close();
+        }
       }
     }
     if (compositor.outputFramesWritten !== params.timeline.outputTotalFrames) {
@@ -399,10 +601,22 @@ export async function runStep3FromStep2File(params: Step3FromFileParams): Promis
   const hasPreTransitionOverlays = params.timeline.overlays.some(
     (overlay) => overlay.clipToShotTransition === true && overlay.shotId !== undefined,
   );
+  const hasScreenAware = step3HasScreenAwareOverlays(params.timeline);
   const footageAudioOpt =
     params.footageAudioSources && params.footageAudioSources.length > 0
       ? { footageAudioSources: params.footageAudioSources }
       : {};
+  const loudnormMeasured = params.timeline.audio?.normalizeLoudness
+    ? await measureAudioLoudnormPass1({
+        outputDurationSec: params.timeline.outputDurationSec,
+        ...(params.clipAudioSource ? { clipAudioSource: params.clipAudioSource } : {}),
+        ...(params.timeline.audio ? { audioConfig: params.timeline.audio } : {}),
+        ...footageAudioOpt,
+        ...(params.onWarning ? { onWarning: params.onWarning } : {}),
+      })
+    : null;
+  const loudnormOpt = loudnormMeasured ? { loudnormMeasured } : {};
+  const shotDeviceBounds = buildShotDeviceBoundsFromSidecar(params.timeline, params.screenContextSidecar);
 
   if (!hasOverlays && !hasTransitions) {
     const audioGraph = buildAudioFilterGraph({
@@ -410,6 +624,7 @@ export async function runStep3FromStep2File(params: Step3FromFileParams): Promis
       ...(params.clipAudioSource ? { clipAudioSource: params.clipAudioSource } : {}),
       ...(params.timeline.audio ? { audioConfig: params.timeline.audio } : {}),
       ...footageAudioOpt,
+      ...loudnormOpt,
       baseInputIndex: 1,
     });
     await runAudioOnlyCopyStep3(params.step2VideoPath, params.outputPath, audioGraph);
@@ -419,12 +634,13 @@ export async function runStep3FromStep2File(params: Step3FromFileParams): Promis
     };
   }
 
-  if (hasCustomTransitions || (hasTransitions && hasPreTransitionOverlays)) {
+  if (hasCustomTransitions || (hasTransitions && hasPreTransitionOverlays) || hasScreenAware) {
     const audioGraph = buildAudioFilterGraph({
       outputDurationSec: params.timeline.outputDurationSec,
       ...(params.clipAudioSource ? { clipAudioSource: params.clipAudioSource } : {}),
       ...(params.timeline.audio ? { audioConfig: params.timeline.audio } : {}),
       ...footageAudioOpt,
+      ...loudnormOpt,
       baseInputIndex: 1,
     });
     await runStep3StreamingCustomTransitions({
@@ -433,6 +649,10 @@ export async function runStep3FromStep2File(params: Step3FromFileParams): Promis
       timeline: params.timeline,
       runtime: params.runtime,
       audioGraph,
+      ...(params.screenContextSidecar ? { screenContextSidecar: params.screenContextSidecar } : {}),
+      ...(shotDeviceBounds ? { shotDeviceBounds } : {}),
+      ...(params.mediaInfoByPath ? { mediaInfoByPath: params.mediaInfoByPath } : {}),
+      ...(params.applyScreenPatchRects ? { applyScreenPatchRects: params.applyScreenPatchRects } : {}),
     });
     return { step3Applied: true, step3Ms: performance.now() - t0 };
   }
@@ -443,6 +663,7 @@ export async function runStep3FromStep2File(params: Step3FromFileParams): Promis
     ...(params.clipAudioSource ? { clipAudioSource: params.clipAudioSource } : {}),
     ...(params.timeline.audio ? { audioConfig: params.timeline.audio } : {}),
     ...footageAudioOpt,
+    ...loudnormOpt,
     baseInputIndex: baseAudioIdx,
   });
   const overlaySession = hasOverlays
@@ -452,6 +673,7 @@ export async function runStep3FromStep2File(params: Step3FromFileParams): Promis
         overlays: params.timeline.overlays,
         edgeScrims: params.timeline.edgeScrims,
         shotEdgeScrims: buildShotEdgeScrimWindows(params.timeline),
+        ...(shotDeviceBounds ? { shotDeviceBounds } : {}),
         layoutSafeZone: params.timeline.safeZone,
       })
     : null;
@@ -617,6 +839,7 @@ function applyInlineTransitionAndOverlay(params: {
   renderOverlay: ScreenAwareOverlayRenderFn | null;
   timeSec: number;
   screenContexts?: readonly OverlayScreenContext[];
+  mutableRgb24?: boolean;
 }): Uint8Array {
   let frameRgb = params.rgb24;
   let effectiveContexts = params.screenContexts;
@@ -646,7 +869,9 @@ function applyInlineTransitionAndOverlay(params: {
         ? params.renderOverlay(params.timeSec, effectiveContexts)
         : params.renderOverlay(params.timeSec);
     if (overlayRgba) {
-      if (frameRgb === params.rgb24) frameRgb = Uint8Array.from(params.rgb24);
+      if (frameRgb === params.rgb24 && !params.mutableRgb24) {
+        frameRgb = Uint8Array.from(params.rgb24);
+      }
       blendRgbaOverRgb24(frameRgb, overlayRgba);
     }
   }
@@ -664,6 +889,7 @@ export async function createInlineStep3Compositor(params: {
   timeline: NormalizedTimeline;
   encoder: VideoEncoderPipe;
   overlaySession?: OverlaySession;
+  shotDeviceBounds?: readonly ShotDeviceBoundsWindow[];
 }): Promise<InlineStep3Compositor> {
   const { width, height } = params.timeline.resolution;
   const preTransitionShotIds = new Set<string>();
@@ -681,6 +907,7 @@ export async function createInlineStep3Compositor(params: {
         height,
         overlays: params.timeline.overlays,
         edgeScrims: [],
+        ...(params.shotDeviceBounds ? { shotDeviceBounds: params.shotDeviceBounds } : {}),
         layoutSafeZone: params.timeline.safeZone,
         filter: (o) => o.clipToShotTransition === true && o.shotId === targetShotId,
       });
@@ -702,6 +929,7 @@ export async function createInlineStep3Compositor(params: {
           overlays: params.timeline.overlays,
           edgeScrims: params.timeline.edgeScrims,
           shotEdgeScrims: buildShotEdgeScrimWindows(params.timeline),
+          ...(params.shotDeviceBounds ? { shotDeviceBounds: params.shotDeviceBounds } : {}),
           layoutSafeZone: params.timeline.safeZone,
           ...(hasPreTransitionOverlays
             ? { filter: (o) => !(o.clipToShotTransition === true && o.shotId !== undefined) }
@@ -720,6 +948,7 @@ export async function createInlineStep3Compositor(params: {
       localFrameIndex: number,
       rgb24: Uint8Array,
       screenContexts?: readonly OverlayScreenContext[],
+      mutableRgb24?: boolean,
     ): Promise<void> {
       const shot = params.timeline.shots[shotIndex]!;
       let shotRgb = rgb24;
@@ -731,7 +960,9 @@ export async function createInlineStep3Compositor(params: {
             ? preRender(shotOutputTimeSec, screenContexts)
             : preRender(shotOutputTimeSec);
         if (preRgba) {
-          shotRgb = Uint8Array.from(rgb24);
+          if (!mutableRgb24) {
+            shotRgb = Uint8Array.from(rgb24);
+          }
           blendRgbaOverRgb24(shotRgb, preRgba);
         }
       }
@@ -765,6 +996,7 @@ export async function createInlineStep3Compositor(params: {
         renderOverlay,
         timeSec: outputFramesWritten / params.timeline.fps,
         ...(screenContexts && screenContexts.length > 0 ? { screenContexts } : {}),
+        ...(mutableRgb24 ? { mutableRgb24: true } : {}),
       });
       await params.encoder.writeFrame(frameRgb);
       outputFramesWritten += 1;

@@ -94,7 +94,7 @@ const BLUEPRINT_CATALOG: readonly PacingBlueprintSummary[] = [
 ] as const;
 
 function buildBlueprintShots(blueprint: PacingBlueprintId, isVertical: boolean): BlueprintShotInput[] {
-  const heroVp = isVertical ? { centerX: 0.5, centerY: 0.585, heightRatio: 0.61 } : { centerX: 0.68, centerY: 0.50, heightRatio: 0.84 };
+  const heroVp = isVertical ? { centerX: 0.5, centerY: 0.61, heightRatio: 0.72 } : { centerX: 0.68, centerY: 0.50, heightRatio: 0.84 };
   const duoLeft = isVertical ? { centerX: 0.30, centerY: 0.60, heightRatio: 0.56 } : { centerX: 0.58, centerY: 0.52, heightRatio: 0.78 };
   const duoRight = isVertical ? { centerX: 0.70, centerY: 0.58, heightRatio: 0.60 } : { centerX: 0.80, centerY: 0.50, heightRatio: 0.82 };
   const dofVp = isVertical ? { centerX: 0.5, centerY: 0.56, heightRatio: 0.64 } : { centerX: 0.5, centerY: 0.52, heightRatio: 0.86 };
@@ -152,23 +152,23 @@ function buildBlueprintOverlays(theme: ThemePresetDefinition, shots: BlueprintSh
   const textSlot = isVertical ? "top_safe" : "left_col";
   const hasShot = (id: string) => shots.some((s) => s.id === id);
   if (hasShot("hook")) {
-    overlays.push({ id: "bp-hook", kind: "headline", slot: "center", shotId: "hook", text: "Mọi thao tác\n*nhanh gấp đôi.*", fontSizePx: 132, fontWeight: 800, colorRgb: [...theme.inkRgb], accentRgb: [...theme.accentRgb], enterAnimation: "word_stagger", exitAnimation: "none" });
+    overlays.push({ id: "bp-hook", kind: "headline", slot: "center", shotId: "hook", text: "Tiêu đề *mở đầu*", fontSizePx: 132, fontWeight: 800, colorRgb: [...theme.inkRgb], accentRgb: [...theme.accentRgb], enterAnimation: "word_stagger", exitAnimation: "none" });
   }
   if (hasShot("hero")) {
-    overlays.push({ id: "bp-hero", kind: "headline", slot: textSlot, shotId: "hero", text: "Thiết kế cho\n*trải nghiệm mượt.*", fontSizePx: 104, fontWeight: 800, colorRgb: [...theme.inkRgb], accentRgb: [...theme.accentRgb], enterAnimation: "blur_in", exitAnimation: "none" });
+    overlays.push({ id: "bp-hero", kind: "headline", slot: textSlot, shotId: "hero", text: "Màn hình *chính*", fontSizePx: 104, fontWeight: 800, colorRgb: [...theme.inkRgb], accentRgb: [...theme.accentRgb], enterAnimation: "blur_in", exitAnimation: "none" });
   }
   if (hasShot("dof")) {
-    overlays.push({ id: "bp-dof", kind: "counter", slot: "center", shotId: "dof", fontSizePx: 260, fontWeight: 800, colorRgb: [...theme.inkRgb], counter: { from: 0, to: 98, decimals: 0, suffix: "%", unit: "hài lòng", caption: "đo thực tế", locale: "vi-VN", staggerSec: 0.14 }, enterAnimation: "spring_pop", exitAnimation: "none" });
+    overlays.push({ id: "bp-dof", kind: "counter", slot: "center", shotId: "dof", fontSizePx: 260, fontWeight: 800, colorRgb: [...theme.inkRgb], counter: { from: 0, to: 100, decimals: 0, suffix: "%", unit: "chỉ số", caption: "từ ứng dụng", locale: "vi-VN", staggerSec: 0.14 }, enterAnimation: "spring_pop", exitAnimation: "none" });
   }
   if (hasShot("duo")) {
-    overlays.push({ id: "bp-duo", kind: "headline", slot: textSlot, shotId: "duo", text: "Trước và *sau.*", fontSizePx: 112, fontWeight: 800, colorRgb: [...theme.inkRgb], accentRgb: [...theme.accentRgb], enterAnimation: "blur_in", exitAnimation: "none" });
+    overlays.push({ id: "bp-duo", kind: "headline", slot: textSlot, shotId: "duo", text: "So sánh *hai màn hình*", fontSizePx: 112, fontWeight: 800, colorRgb: [...theme.inkRgb], accentRgb: [...theme.accentRgb], enterAnimation: "blur_in", exitAnimation: "none" });
   }
   if (hasShot("trio")) {
-    overlays.push({ id: "bp-trio", kind: "headline", slot: textSlot, shotId: "trio", text: "Mọi màn hình.\n*Một trải nghiệm.*", fontSizePx: 104, fontWeight: 800, colorRgb: [...theme.inkRgb], accentRgb: [...theme.accentRgb], enterAnimation: "fade_up", exitAnimation: "none" });
+    overlays.push({ id: "bp-trio", kind: "headline", slot: textSlot, shotId: "trio", text: "Toàn cảnh *ứng dụng*", fontSizePx: 104, fontWeight: 800, colorRgb: [...theme.inkRgb], accentRgb: [...theme.accentRgb], enterAnimation: "fade_up", exitAnimation: "none" });
   }
   if (hasShot("endcard")) {
-    overlays.push({ id: "bp-end-title", kind: "headline", slot: "center", shotId: "endcard", text: "Bắt đầu ngay", fontSizePx: 120, fontWeight: 800, colorRgb: [...theme.inkRgb], enterAnimation: "char_blur_in", exitAnimation: "none" });
-    overlays.push({ id: "bp-end-cta", kind: "cta_pill", slot: "center", shotId: "endcard", text: "Tải miễn phí", fontSizePx: 42, fontWeight: 700, buttonShape: "pill", accentRgb: [...theme.ctaFillRgb], colorRgb: [...theme.ctaTextRgb], elevationShadow: true, enterAnimation: "spring_pop", exitAnimation: "none" });
+    overlays.push({ id: "bp-end-title", kind: "headline", slot: "center", shotId: "endcard", text: "Tên thương hiệu", fontSizePx: 120, fontWeight: 800, colorRgb: [...theme.inkRgb], enterAnimation: "char_blur_in", exitAnimation: "none" });
+    overlays.push({ id: "bp-end-cta", kind: "cta_pill", slot: "center", shotId: "endcard", text: "Khám phá ngay", fontSizePx: 42, fontWeight: 700, buttonShape: "pill", accentRgb: [...theme.ctaFillRgb], colorRgb: [...theme.ctaTextRgb], elevationShadow: true, enterAnimation: "spring_pop", exitAnimation: "none" });
   }
   return overlays;
 }
@@ -365,8 +365,8 @@ const RECIPE_CATALOG: Readonly<Record<RecipeId, RecipeEntry>> = {
       bgCta: { type: "radial_gradient", innerRgb: [244, 248, 255], outerRgb: [204, 217, 236], centerX: 0.5, centerY: 0.38, radius: 0.82 },
       inkRgb: [12, 20, 36], mutedRgb: [58, 72, 94],
       ctaFillRgb: [12, 24, 48], ctaTextRgb: [248, 250, 252], bpm: 112,
-      hookHeadline: "Chuyển tiền quốc tế\ntrong ba giây", hookSub: "Phí minh bạch, tỷ giá thực từng phút.",
-      demoHeadline: "Một chạm cho\nmọi hóa đơn", ctaLabel: "Mở tài khoản miễn phí",
+      hookHeadline: "Thông điệp *cốt lõi*", hookSub: "Mô tả ngắn giá trị chính từ ứng dụng.",
+      demoHeadline: "Điểm nhấn *thao tác*", ctaLabel: "Khám phá ngay",
     }),
   },
 };
@@ -423,7 +423,7 @@ const SCHEMA_SECTIONS: Readonly<Record<Exclude<SchemaSectionId, "all">, string>>
     "- id: string, kind: \"device\" | \"graphic\" | \"footage\" (default \"device\"; graphic & footage skip Step 1 in 0ms; footage cannot declare devices[])",
     "- footage?: { path, startSec?: 0, endSec?, playbackRate?: 0.25..4, fit?: \"cover\"|\"contain\", keepAudio?: true, holdEndFrame?: true, dim?: 0..1, vignette?: 0..1 }",
     "- durationSec: 0.1..60, transitionIn?: { type: \"cut\"|\"crossfade\"|\"slide_up\"|\"slide_down\"|\"smooth_left\"|\"smooth_right\"|\"zoom_in\"|\"shape_portal\"|\"circle_iris_out\"|\"circle_iris_in\"|\"whip_zoom\"|\"whip_pan\"|\"diagonal_wipe\"|\"split_curtain_h\"|\"split_curtain_v\"|\"light_sweep\"|\"parallax_push\", durationSec?: 0..2, shape?: \"shield\"|\"circle\"|\"squircle\"|\"pill\", svgPath?, colorRgb?, accentRgb?, centerX?: 0..1, centerY?: 0..1, direction?: \"left\"|\"right\"|\"up\"|\"down\", iconStyle?: \"none\"|\"check\"|\"sparkle_check\", angleDeg?, bandWidthPx?, seamWidthPx?, seamRgb?, lightColorRgb?, intensity?, recedeDim?, recedeScaleDelta? }",
-    "- viewport?: { centerX: -0.5..1.5, centerY: -0.5..1.5, heightRatio: 0.15..1.5 } (vertical 9:16 bold presets: hero_large centerY 0.615, heightRatio 0.74 with top_safe; top_bleed_macro centerY 0.14, heightRatio 0.94 with bottom_safe; bottom_bleed_hero centerY 0.72, heightRatio 0.88)",
+    "- viewport?: { centerX: -0.5..1.5, centerY: -0.5..1.5, heightRatio: 0.15..1.5 } (vertical presets include hero_large, top_bleed_macro, bottom_bleed_hero, bottom_peek, top_heavy; horizontal/square include left_third, right_third, center)",
     "- framing?: \"center\" | \"left_third\" | \"right_third\" | \"bottom_peek\" | \"top_heavy\" | \"hero_large\" | \"top_bleed_macro\" | \"bottom_bleed_hero\"",
     "- motion: { preset: \"rise_in\"|\"orbit_showcase\"|\"focus_zoom\"|\"tilt_settle\"|\"side_dock\"|\"hero_outro\"|\"hero_three_quarter\"|\"low_angle_pitch_reveal\"|\"diagonal_macro_glide\"|\"whip_orbit_reveal\"|\"dolly_hotspot_zoom\"|\"flat_lay_glide\"|\"parallax_duo_stack\"|\"keyframes\"|..., easing: \"linear\"|\"ease_in_out_cubic\"|\"ease_out_cubic\"|\"ease_out_quint\"|\"ease_in_out_sine\"|\"ease_out_back\"|\"smooth_spline\", yawStartDeg?, yawEndDeg?, pitchDeg?, rollDeg?, floatAmplitude?, cameraDistance?, cameraFovDeg?, keyframes?: [{ timeSec, easing?, devicePosition:[x,y,z], deviceRotationDeg:[rx,ry,rz], deviceScale?, cameraPosition?, cameraTarget?, cameraFovDeg? }] }",
     "- glassReflectionIntensity?: 0..3 (Pass-2 screen glass sheen independent of Pass-1 body lights; use 1.2-1.6 on diagonal_macro_glide)",

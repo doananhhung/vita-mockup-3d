@@ -1782,13 +1782,21 @@ function buildRecommendedPalette(
     accentPalette.push([...source[0]!.accentRgb]);
   }
 
-  let recommendedTheme: "midnight_dark" | "apple_light" | "fintech_ice" = "apple_light";
+  let recommendedTheme: "midnight_dark" | "apple_light" | "fintech_ice" | "warm_editorial" = "apple_light";
   if (mode === "dark") {
     recommendedTheme = "midnight_dark";
   } else {
     const primaryAccent = accentPalette[0];
     const isCoolBlueTeal = primaryAccent ? primaryAccent[2] > primaryAccent[0] + 20 : false;
-    recommendedTheme = isCoolBlueTeal ? "fintech_ice" : "apple_light";
+    const isWarmDom = dominantRgb[0] - dominantRgb[2] >= 16;
+    const isWarmAccent = primaryAccent ? primaryAccent[0] > primaryAccent[2] + 24 && primaryAccent[0] >= 120 : false;
+    if (isCoolBlueTeal && !isWarmDom) {
+      recommendedTheme = "fintech_ice";
+    } else if (isWarmDom || isWarmAccent) {
+      recommendedTheme = "warm_editorial";
+    } else {
+      recommendedTheme = "apple_light";
+    }
   }
 
   return { mode, dominantRgb, accentPalette, recommendedTheme };

@@ -20,7 +20,7 @@ export interface CachedPass1Frame {
 }
 
 const CACHE_MAGIC = Buffer.from("VP1C", "ascii");
-const CACHE_FORMAT_VERSION = 4;
+const CACHE_FORMAT_VERSION = 5;
 const STEP2_SUBDIR = "step2";
 
 function getErrorCode(err: unknown): string | undefined {
@@ -144,15 +144,26 @@ export interface ComputeStep2CacheKeyParams {
  */
 export function computeStep2CacheKey(params: ComputeStep2CacheKeyParams): string {
   const payload = {
-    v: 3,
+    v: 4,
     step1Keys: params.step1Keys,
     resolution: params.timeline.resolution,
     fps: params.timeline.fps,
     totalFrames: params.timeline.totalFrames,
-    shots: params.timeline.shots.map((shot) => ({
+    transitionTimingMode: params.timeline.transitionTimingMode,
+    shots: params.timeline.shots.map((shot, sIdx) => {
+      const nextShot = params.timeline.shots[sIdx + 1];
+      const nextOverlapFrames =
+        params.timeline.transitionTimingMode === "preserve_total" &&
+        nextShot &&
+        nextShot.transitionIn.type !== "cut" &&
+        nextShot.transitionIn.overlapFrames > 0
+          ? nextShot.transitionIn.overlapFrames
+          : 0;
+      return {
       id: shot.id,
       kind: shot.kind,
       frameCount: shot.frameCount,
+      nextOverlapFrames,
       background: shot.background,
       backgroundOrbs: shot.backgroundOrbs,
       footage: shot.footage ?? null,
@@ -181,7 +192,8 @@ export function computeStep2CacheKey(params: ComputeStep2CacheKeyParams): string
         screenScrimRgb: dev.screenScrimRgb,
         glassReflectionIntensity: dev.glassReflectionIntensity ?? shot.glassReflectionIntensity ?? params.runtime.glassReflectionIntensity,
       })),
-    })),
+    };
+    }),
     screenClipHashes: params.screenClipHashes,
     bgImageHashes: params.bgImageHashes,
     footageHashes: params.footageHashes ?? [],
@@ -248,10 +260,42 @@ function deserializeCompressedFrame(buf: Buffer): CachedPass1Frame | null {
   return { metaJson, bodyRgba, screenAlpha, glassSpec };
 }
 
+export interface CachedDeviceScreenFrameMeta {
+  visible: boolean;
+  h: number[];
+  m?: number[];
+  n?: number[];
+}
+
+export interface CachedDeviceScreenTrack {
+  deviceId: string;
+  screenDecodeW: number;
+  screenDecodeH: number;
+  frames: CachedDeviceScreenFrameMeta[];
+}
+
+export interface CachedSidecarShotBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface Step2ContextSidecar {
+  v: 1 | 2;
+  shots: Array<{
+    shotIndex: number;
+    devices: CachedDeviceScreenTrack[];
+    deviceBbox?: CachedSidecarShotBounds;
+    screenBbox?: CachedSidecarShotBounds;
+  }>;
+}
+
 interface DiskCacheItem {
   kind: "step1" | "step2";
   key: string;
   fullPath: string;
+  extraPaths?: string[];
   bytes: number;
   mtimeMs: number;
 }
@@ -265,18 +309,53 @@ async function collectStep2Items(step2Dir: string): Promise<DiskCacheItem[]> {
     throw err;
   }
   const items: DiskCacheItem[] = [];
+  const pairedCtxNames = new Set<string>();
   for (const fileName of files) {
     if (!fileName.endsWith(".mp4") || fileName.includes(".tmp-")) continue;
     const fullPath = path.join(step2Dir, fileName);
+    const key = fileName.slice(0, -4);
+    const ctxName = `${key}.ctx.json`;
+    const ctxPath = path.join(step2Dir, ctxName);
     try {
       const fileStat = await stat(fullPath);
       if (!fileStat.isFile()) continue;
+      let bytes = fileStat.size;
+      const extraPaths: string[] = [];
+      try {
+        const ctxStat = await stat(ctxPath);
+        if (ctxStat.isFile()) {
+          bytes += ctxStat.size;
+          extraPaths.push(ctxPath);
+          pairedCtxNames.add(ctxName);
+        }
+      } catch (err) {
+        if (!isEnoentError(err)) throw err;
+      }
       items.push({
         kind: "step2",
-        key: fileName.slice(0, -4),
+        key,
         fullPath,
-        bytes: fileStat.size,
+        ...(extraPaths.length > 0 ? { extraPaths } : {}),
+        bytes,
         mtimeMs: fileStat.mtimeMs,
+      });
+    } catch (err) {
+      if (!isEnoentError(err)) throw err;
+    }
+  }
+  for (const fileName of files) {
+    if (!fileName.endsWith(".ctx.json") || fileName.includes(".tmp-") || pairedCtxNames.has(fileName)) continue;
+    const ctxPath = path.join(step2Dir, fileName);
+    const key = fileName.slice(0, -9);
+    try {
+      const ctxStat = await stat(ctxPath);
+      if (!ctxStat.isFile()) continue;
+      items.push({
+        kind: "step2",
+        key,
+        fullPath: ctxPath,
+        bytes: ctxStat.size,
+        mtimeMs: 0,
       });
     } catch (err) {
       if (!isEnoentError(err)) throw err;
@@ -347,6 +426,11 @@ export async function enforceSharedCacheDiskBudget(params: {
     if (item.kind === "step1" && params.preserveStep1Keys?.has(item.key)) continue;
     if (item.kind === "step2" && params.preserveStep2Key === item.key) continue;
     await rm(item.fullPath, { recursive: true, force: true });
+    if (item.extraPaths) {
+      for (const extra of item.extraPaths) {
+        await rm(extra, { force: true });
+      }
+    }
     totalBytes -= item.bytes;
   }
 }
@@ -365,6 +449,10 @@ export class Step2Cache {
     return path.join(this.cacheRootDir, STEP2_SUBDIR, `${step2Key}.mp4`);
   }
 
+  ctxPathFor(step2Key: string): string {
+    return path.join(this.cacheRootDir, STEP2_SUBDIR, `${step2Key}.ctx.json`);
+  }
+
   tempPathFor(step2Key: string): string {
     const nonce = randomBytes(4).toString("hex");
     return path.join(this.cacheRootDir, STEP2_SUBDIR, `${step2Key}.tmp-${process.pid}-${nonce}.mp4`);
@@ -378,6 +466,39 @@ export class Step2Cache {
     const targetPath = this.filePathFor(step2Key);
     await rename(tempPath, targetPath);
     return targetPath;
+  }
+
+  async writeCtxSidecar(step2Key: string, sidecar: Step2ContextSidecar): Promise<string> {
+    await this.ensureDir();
+    const targetPath = this.ctxPathFor(step2Key);
+    const nonce = randomBytes(4).toString("hex");
+    const tmpPath = path.join(this.cacheRootDir, STEP2_SUBDIR, `${step2Key}.tmp-${process.pid}-${nonce}.ctx.json`);
+    try {
+      await writeFile(tmpPath, JSON.stringify(sidecar), "utf8");
+      await rename(tmpPath, targetPath);
+      return targetPath;
+    } catch (err) {
+      await rm(tmpPath, { force: true });
+      throw err;
+    }
+  }
+
+  async getCtxSidecar(step2Key: string): Promise<Step2ContextSidecar | null> {
+    if (this.maxDiskBytes <= 0) return null;
+    const ctxPath = this.ctxPathFor(step2Key);
+    try {
+      const raw = await readFile(ctxPath, "utf8");
+      const parsed = JSON.parse(raw) as Partial<Step2ContextSidecar>;
+      if (parsed && (parsed.v === 1 || parsed.v === 2) && Array.isArray(parsed.shots)) {
+        return parsed as Step2ContextSidecar;
+      }
+      console.warn(`[vita-mockup-3d] Ignoring malformed Step-2 sidecar "${ctxPath}"`);
+      return null;
+    } catch (err) {
+      if (isEnoentError(err)) return null;
+      console.warn(`[vita-mockup-3d] Failed reading Step-2 sidecar "${ctxPath}": ${err instanceof Error ? err.message : String(err)}`);
+      return null;
+    }
   }
 
   async get(step2Key: string): Promise<string | null> {

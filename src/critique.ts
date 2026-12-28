@@ -5,8 +5,11 @@ import { inspectMedia, inspectFootageMotion, type MediaInfo } from "./media.js";
 import {
   createOverlayMeasurer,
   getSafeZoneRects,
+  resolveGlassPillFillRgb,
+  resolveVisualDeviceVerticalBounds,
   type MeasuredOverlayPlacement,
   type PixelRect,
+  type ShotDeviceBoundsWindow,
 } from "./overlay.js";
 import { computeReferenceScale, resolveFramingViewport } from "./presets.js";
 import { listDevices, projectSceneCheckpoints, type ProjectedCheckpoint } from "./renderer.js";
@@ -49,7 +52,10 @@ export type CritiqueIssueCode =
   | "FOOTAGE_LOW_RESOLUTION"
   | "FOOTAGE_SUSPECTED_STATIC_PAN"
   | "AUDIO_EXCEEDS_VIDEO_DURATION"
-  | "OPAQUE_LOGO_ON_COLORED_BG";
+  | "OPAQUE_LOGO_ON_COLORED_BG"
+  | "SEGMENT_SHORTER_THAN_PADDED_SHOT"
+  | "EXCESSIVE_TEXT_STACK_GAP"
+  | "TEXT_DEVICE_TOO_FAR";
 
 export interface CritiqueIssue {
   code: CritiqueIssueCode;
@@ -257,8 +263,16 @@ function effectiveBackgroundForOverlay(
   const sampled = sampleBackgroundLuminanceAndRgb(shotBg, normX, normY, shotOrbs, aspectRatio, localTimeSec);
   if (!sampled) {
     if ((isTextCallout || isCalloutPointer) && calloutOp >= 0.85) return calloutFill;
-    if (overlay.backdrop && overlay.backdrop.opacity >= 0.35) return [...overlay.backdrop.colorRgb];
     const covering = findCoveringEdgeScrim(scrims, normY);
+    if (overlay.kind === "badge" && overlay.badgeStyle === "glass_pill") {
+      const fillRgb = resolveGlassPillFillRgb(overlay);
+      const fillOp = overlay.backdrop?.opacity ?? 0.62;
+      if (covering && covering.effectiveAlpha >= 0.25) {
+        return lerpRgb(covering.colorRgb, fillRgb, fillOp);
+      }
+      return fillOp >= 0.55 ? fillRgb : null;
+    }
+    if (overlay.backdrop && overlay.backdrop.opacity >= 0.35) return [...overlay.backdrop.colorRgb];
     if (covering && covering.effectiveAlpha >= 0.25) {
       return isTextCallout || isCalloutPointer ? lerpRgb(covering.colorRgb, calloutFill, calloutOp) : covering.colorRgb;
     }
@@ -267,7 +281,13 @@ function effectiveBackgroundForOverlay(
   let bgRgb = applyEdgeScrimsToBg(sampled.rgb, scrims, normY);
   if (isTextCallout || isCalloutPointer) return lerpRgb(bgRgb, calloutFill, calloutOp);
   if (overlay.kind === "badge") {
-    bgRgb = lerpRgb(bgRgb, overlay.accentRgb, 0.14);
+    if (overlay.badgeStyle === "glass_pill") {
+      bgRgb = lerpRgb(bgRgb, resolveGlassPillFillRgb(overlay), overlay.backdrop?.opacity ?? 0.62);
+    } else if (overlay.backdrop) {
+      bgRgb = lerpRgb(bgRgb, overlay.backdrop.colorRgb, overlay.backdrop.opacity);
+    } else {
+      bgRgb = lerpRgb(bgRgb, overlay.accentRgb, 0.14);
+    }
   } else if (overlay.backdrop) {
     bgRgb = lerpRgb(bgRgb, overlay.backdrop.colorRgb, overlay.backdrop.opacity);
   }
@@ -451,7 +471,7 @@ function checkShotProjectionRules(
       measuredValue: `screenTop=${(topRatio * 100).toFixed(1)}%, screenBottom=${(bottomRatio * 100).toFixed(1)}%`,
       threshold: "hero heightRatio 0.72-0.78 (or intentional bleed framing)",
       message: `Device "${device.id}" on shot "${shot.id}" is small and sunk near the bottom edge, leaving excess empty space at top.`,
-      suggestedFix: `Enlarge viewport.heightRatio to 0.72-0.78 (centerY: 0.60) for bold hero framing, switch to framing "hero_large" / "bottom_bleed_hero" / "top_bleed_macro", or raise centerY.`,
+      suggestedFix: `Enlarge viewport.heightRatio to 0.72-0.78, pick a bold framing preset (hero_large, bottom_bleed_hero, top_bleed_macro) or angled 3D macro/multi-device layout, or raise centerY.`,
     });
   }
 }
@@ -547,7 +567,7 @@ function checkPlacementOverlapAndSafeZone(
         measuredValue: `overlay(${rect.x},${rect.y},${rect.width}x${rect.height}) vs screen(${checkpoint.screenBbox.x},${checkpoint.screenBbox.y},${checkpoint.screenBbox.width}x${checkpoint.screenBbox.height})`,
         threshold: "0 px overlap",
         message: `Overlay "${overlay.id}" overlaps the phone display on shot "${shot.id}".`,
-        suggestedFix: `Pair shot "${shot.id}" framing ("hero_large"/"bottom_bleed_hero" -> "top_safe", or "top_bleed_macro"/"top_heavy" -> "bottom_safe") or adjust offsetYPx.`,
+        suggestedFix: `Pair shot "${shot.id}" framing with a contrasting clear text slot (top_safe, bottom_safe, left_col/right_col), add DOF blurKeyframes, or adjust viewport/offsetYPx.`,
       });
     }
   }
@@ -611,6 +631,14 @@ function checkPlacementContrast(
       bgRgb = overlay.callout ? [...overlay.callout.cardFillRgb] : [255, 255, 255];
     } else if (overlay.kind === "callout_pointer" && overlay.calloutPointer) {
       bgRgb = [...overlay.calloutPointer.cardFillRgb];
+    } else if (overlay.kind === "badge" && overlay.badgeStyle === "glass_pill") {
+      const fillRgb = resolveGlassPillFillRgb(overlay);
+      const fillOp = overlay.backdrop?.opacity ?? 0.62;
+      if (hasScrimGuard && covering) {
+        bgRgb = lerpRgb(covering.colorRgb, fillRgb, fillOp);
+      } else {
+        bgRgb = fillOp >= 0.55 ? fillRgb : null;
+      }
     } else if (hasBackdropGuard && overlay.backdrop) {
       bgRgb = [...overlay.backdrop.colorRgb];
     } else {
@@ -717,7 +745,7 @@ function checkSceneChoreographyAndPacing(
         measuredValue: `${monoStreak.length} consecutive shots (${monoStreak.map((m) => m.id).join(" -> ")}) in slot "${monoStreak[0]!.slot}"`,
         threshold: "< 3 consecutive identical upright layouts",
         message: `${monoStreak.length} consecutive device shots reuse the same single-device viewport and "${monoStreak[0]!.slot}" text layout, creating a slide-deck feel.`,
-        suggestedFix: `Alternate "hero_large" (top_safe) with "top_bleed_macro" (bottom_safe), insert a text-free diagonal_macro_glide or low_angle_pitch_reveal, DOF blurKeyframes + callout/donut_chart, or a multi-device shot.`,
+        suggestedFix: `Vary visual scale and composition across shots: mix full-body framing, edge-bleed macros, angled 3D sweeps (diagonal_macro_glide / flat_lay_glide / low_angle_pitch_reveal), DOF blurKeyframes + data/callout overlays, multi-device fan-outs, and opposing text slots.`,
       });
     }
     monoStreak = [];
@@ -1034,17 +1062,291 @@ async function checkFootageForensics(
   }
 }
 
+async function checkPaddedSegmentCoverage(
+  timeline: NormalizedTimeline,
+  issues: CritiqueIssue[],
+  seen: Set<string>,
+): Promise<void> {
+  const safeFps = Math.max(1, timeline.fps);
+  const mediaDurCache = new Map<string, number | null>();
+  const getDuration = async (filePath: string): Promise<number | null> => {
+    if (mediaDurCache.has(filePath)) return mediaDurCache.get(filePath)!;
+    if (!(await isFileReadable(filePath))) {
+      mediaDurCache.set(filePath, null);
+      return null;
+    }
+    try {
+      const info = await inspectMedia(filePath);
+      const dur = info.isImage ? null : info.durationSec;
+      mediaDurCache.set(filePath, dur);
+      return dur;
+    } catch {
+      mediaDurCache.set(filePath, null);
+      return null;
+    }
+  };
+  const checkSeg = async (
+    shot: ResolvedShot,
+    label: string,
+    segPath: string,
+    startSec: number,
+    endSec: number | undefined,
+    playbackRate: number,
+    holdEndFrame: boolean,
+  ): Promise<void> => {
+    const requiredSourceSec = (shot.frameCount / safeFps) * playbackRate;
+    let availSec: number | null = null;
+    if (endSec !== undefined) {
+      availSec = endSec - startSec;
+    } else {
+      const totalDur = await getDuration(segPath);
+      if (totalDur !== null && totalDur > 0) {
+        availSec = totalDur - startSec;
+      }
+    }
+    if (availSec === null) return;
+    if (availSec < requiredSourceSec - 0.1 && !holdEndFrame) {
+      pushUniqueIssue(issues, seen, {
+        code: "SEGMENT_SHORTER_THAN_PADDED_SHOT",
+        severity: "warning",
+        shotId: shot.id,
+        measuredValue: `${label} avail=${availSec.toFixed(2)}s < required=${requiredSourceSec.toFixed(2)}s (holdEndFrame=false)`,
+        threshold: `>= ${requiredSourceSec.toFixed(2)}s or holdEndFrame: true`,
+        message: `${label} on shot "${shot.id}" ends ${(requiredSourceSec - availSec).toFixed(2)}s early with holdEndFrame=false, risking dark frames during transition.`,
+        suggestedFix: `Set holdEndFrame: true on ${label} or extend endSec to at least ${(startSec + requiredSourceSec).toFixed(2)}s.`,
+      });
+    } else if (
+      timeline.transitionTimingMode === "preserve_total" &&
+      endSec !== undefined &&
+      shot.kind === "footage" &&
+      availSec < requiredSourceSec - 0.35
+    ) {
+      pushUniqueIssue(issues, seen, {
+        code: "SEGMENT_SHORTER_THAN_PADDED_SHOT",
+        severity: "warning",
+        shotId: shot.id,
+        measuredValue: `${label} avail=${availSec.toFixed(2)}s < padded=${requiredSourceSec.toFixed(2)}s (preserve_total)`,
+        threshold: `>= ${requiredSourceSec.toFixed(2)}s`,
+        message: `preserve_total pads shot "${shot.id}" with the next transition overlap, so ${label} ends ${(requiredSourceSec - availSec).toFixed(2)}s early and holds the final frame.`,
+        suggestedFix: `Extend ${label}.endSec to at least ${(startSec + requiredSourceSec).toFixed(2)}s to keep motion continuous across the transition.`,
+      });
+    }
+  };
+  for (const shot of timeline.shots) {
+    if (shot.kind === "footage" && shot.footage) {
+      await checkSeg(
+        shot,
+        "footage",
+        shot.footage.path,
+        shot.footage.startSec,
+        shot.footage.endSec,
+        shot.footage.playbackRate,
+        shot.footage.holdEndFrame,
+      );
+    } else if (shot.kind === "device") {
+      for (const dev of shot.devices) {
+        if (!dev.screenSegment) continue;
+        await checkSeg(
+          shot,
+          `screenSegment(${dev.id})`,
+          dev.screenSegment.path,
+          dev.screenSegment.startSec,
+          dev.screenSegment.endSec,
+          dev.screenSegment.playbackRate,
+          dev.screenSegment.holdEndFrame,
+        );
+      }
+    }
+  }
+}
+
+const TEXT_STACK_KINDS: ReadonlySet<ResolvedOverlay["kind"]> = new Set([
+  "eyebrow",
+  "headline",
+  "subheadline",
+  "counter",
+  "badge",
+]);
+
+function buildShotDeviceBoundsForCritique(
+  timeline: NormalizedTimeline,
+  checkpoints: readonly ProjectedCheckpoint[],
+): {
+  windows: ShotDeviceBoundsWindow[];
+  byShotIndex: Map<number, ShotDeviceBoundsWindow>;
+} {
+  const byShot = new Map<
+    number,
+    {
+      dev: { x0: number; y0: number; x1: number; y1: number };
+      scr?: { x0: number; y0: number; x1: number; y1: number };
+    }
+  >();
+  for (const cp of checkpoints) {
+    if (cp.deviceBbox.width <= 0 || cp.deviceBbox.height <= 0) continue;
+    const prev = byShot.get(cp.shotIndex);
+    const dx0 = cp.deviceBbox.x;
+    const dy0 = cp.deviceBbox.y;
+    const dx1 = dx0 + cp.deviceBbox.width;
+    const dy1 = dy0 + cp.deviceBbox.height;
+    const dev = prev
+      ? { x0: Math.min(prev.dev.x0, dx0), y0: Math.min(prev.dev.y0, dy0), x1: Math.max(prev.dev.x1, dx1), y1: Math.max(prev.dev.y1, dy1) }
+      : { x0: dx0, y0: dy0, x1: dx1, y1: dy1 };
+    let scr = prev?.scr;
+    if (cp.screenVisible && cp.screenBbox.width > 0 && cp.screenBbox.height > 0) {
+      const sx0 = cp.screenBbox.x;
+      const sy0 = cp.screenBbox.y;
+      const sx1 = sx0 + cp.screenBbox.width;
+      const sy1 = sy0 + cp.screenBbox.height;
+      scr = scr
+        ? { x0: Math.min(scr.x0, sx0), y0: Math.min(scr.y0, sy0), x1: Math.max(scr.x1, sx1), y1: Math.max(scr.y1, sy1) }
+        : { x0: sx0, y0: sy0, x1: sx1, y1: sy1 };
+    }
+    byShot.set(cp.shotIndex, { dev, ...(scr ? { scr } : {}) });
+  }
+  const safeFps = Math.max(1, timeline.fps);
+  const windows: ShotDeviceBoundsWindow[] = [];
+  const byShotIndex = new Map<number, ShotDeviceBoundsWindow>();
+  for (const [shotIndex, entry] of byShot.entries()) {
+    const shot = timeline.shots[shotIndex];
+    if (!shot) continue;
+    const nextShot = timeline.shots[shotIndex + 1];
+    const win: ShotDeviceBoundsWindow = {
+      startSec: shot.outputStartFrame / safeFps,
+      endSec: nextShot ? nextShot.outputStartFrame / safeFps : timeline.outputDurationSec,
+      deviceBbox: {
+        x: entry.dev.x0,
+        y: entry.dev.y0,
+        width: entry.dev.x1 - entry.dev.x0,
+        height: entry.dev.y1 - entry.dev.y0,
+      },
+      ...(entry.scr
+        ? {
+            screenBbox: {
+              x: entry.scr.x0,
+              y: entry.scr.y0,
+              width: entry.scr.x1 - entry.scr.x0,
+              height: entry.scr.y1 - entry.scr.y0,
+            },
+          }
+        : {}),
+    };
+    windows.push(win);
+    byShotIndex.set(shotIndex, win);
+  }
+  return { windows, byShotIndex };
+}
+
+function checkLayoutCohesion(
+  placements: readonly MeasuredOverlayPlacement[],
+  shot: ResolvedShot,
+  checkpoint: ProjectedCheckpoint,
+  timeline: NormalizedTimeline,
+  shotBounds: ShotDeviceBoundsWindow | undefined,
+  issues: CritiqueIssue[],
+  seen: Set<string>,
+): void {
+  const refScale = computeReferenceScale(timeline.resolution.width, timeline.resolution.height);
+  const bySlot = new Map<ResolvedOverlay["slot"], MeasuredOverlayPlacement[]>();
+  for (const p of placements) {
+    if (p.overlay.anchor || NON_TEXT_FX_OVERLAY_KINDS.has(p.overlay.kind) || p.overlay.kind === "callout_pointer") continue;
+    const list = bySlot.get(p.overlay.slot) ?? [];
+    list.push(p);
+    bySlot.set(p.overlay.slot, list);
+  }
+  for (const [slot, items] of bySlot.entries()) {
+    if (items.length < 2) continue;
+    const sorted = [...items].sort((a, b) => a.rect.y - b.rect.y);
+    for (let i = 0; i < sorted.length - 1; i++) {
+      const a = sorted[i]!;
+      const b = sorted[i + 1]!;
+      const gapPx = b.rect.y - (a.rect.y + a.rect.height);
+      const isTextPair = TEXT_STACK_KINDS.has(a.overlay.kind) && TEXT_STACK_KINDS.has(b.overlay.kind);
+      const thresholdPx = (isTextPair ? 110 : 155) * refScale;
+      if (gapPx > thresholdPx) {
+        pushUniqueIssue(issues, seen, {
+          code: "EXCESSIVE_TEXT_STACK_GAP",
+          severity: "warning",
+          shotId: shot.id,
+          overlayId: b.overlay.id,
+          timeSec: Number(checkpoint.timeSec.toFixed(2)),
+          measuredValue: `gap=${Math.round(gapPx)}px between "${a.overlay.id}" and "${b.overlay.id}" (slot=${slot})`,
+          threshold: `<= ${Math.round(thresholdPx)}px`,
+          message: `Vertical gap between "${a.overlay.id}" and "${b.overlay.id}" is ${Math.round(gapPx)}px, making the stack feel disconnected.`,
+          suggestedFix: `Remove stacked offsetYPx overrides on "${a.overlay.id}" / "${b.overlay.id}" and rely on optical auto-stacking.`,
+        });
+      }
+    }
+  }
+  const isVertical = timeline.resolution.height > timeline.resolution.width * 1.1;
+  if (
+    !isVertical ||
+    !checkpoint.screenVisible ||
+    checkpoint.deviceBbox.width <= 0 ||
+    checkpoint.deviceBbox.height <= 0 ||
+    checkpoint.effectiveBlurPx > 0.4
+  ) {
+    return;
+  }
+  const refDeviceBbox = shotBounds ? shotBounds.deviceBbox : checkpoint.deviceBbox;
+  const refScreenBbox = shotBounds?.screenBbox ?? (checkpoint.screenVisible ? checkpoint.screenBbox : undefined);
+  const { topY: devTopY, bottomY: devBottomY } = resolveVisualDeviceVerticalBounds(
+    refDeviceBbox,
+    refScreenBbox,
+  );
+  const maxDeviceGapPx = 190 * refScale;
+  const topItems = bySlot.get("top_safe");
+  if (topItems && topItems.length > 0) {
+    const nearest = [...topItems].sort((a, b) => b.rect.y + b.rect.height - (a.rect.y + a.rect.height))[0]!;
+    const gapPx = devTopY - (nearest.rect.y + nearest.rect.height);
+    if (gapPx > maxDeviceGapPx) {
+      pushUniqueIssue(issues, seen, {
+        code: "TEXT_DEVICE_TOO_FAR",
+        severity: "warning",
+        shotId: shot.id,
+        overlayId: nearest.overlay.id,
+        timeSec: Number(checkpoint.timeSec.toFixed(2)),
+        measuredValue: `gap=${Math.round(gapPx)}px above device (top_safe)`,
+        threshold: `<= ${Math.round(maxDeviceGapPx)}px`,
+        message: `Top text stack ending at "${nearest.overlay.id}" sits ${Math.round(gapPx)}px above the phone, disconnecting copy from device.`,
+        suggestedFix: `Increase device framing height/scale or remove upward offsetYPx on "${nearest.overlay.id}".`,
+      });
+    }
+  }
+  const bottomItems = bySlot.get("bottom_safe");
+  if (bottomItems && bottomItems.length > 0) {
+    const nearest = [...bottomItems].sort((a, b) => a.rect.y - b.rect.y)[0]!;
+    const gapPx = nearest.rect.y - devBottomY;
+    if (gapPx > maxDeviceGapPx) {
+      pushUniqueIssue(issues, seen, {
+        code: "TEXT_DEVICE_TOO_FAR",
+        severity: "warning",
+        shotId: shot.id,
+        overlayId: nearest.overlay.id,
+        timeSec: Number(checkpoint.timeSec.toFixed(2)),
+        measuredValue: `gap=${Math.round(gapPx)}px below device (bottom_safe)`,
+        threshold: `<= ${Math.round(maxDeviceGapPx)}px`,
+        message: `Bottom text stack starting at "${nearest.overlay.id}" sits ${Math.round(gapPx)}px below the phone, disconnecting copy from device.`,
+        suggestedFix: `Increase device framing height/scale or remove downward offsetYPx on "${nearest.overlay.id}".`,
+      });
+    }
+  }
+}
+
 export async function critiqueScene(options: CritiqueSceneOptions): Promise<CritiqueReport> {
   const t0 = performance.now();
   const timeline = normalizeScene(options.scene);
   const runtime = resolveRuntimeConfig(options.runtime);
   const safeZone: SafeZonePresetId = options.safeZone ?? timeline.safeZone;
   const checkpoints = await projectSceneCheckpoints(timeline, runtime);
+  const { windows: shotDeviceBounds, byShotIndex: shotDeviceBoundsByShot } =
+    buildShotDeviceBoundsForCritique(timeline, checkpoints);
   const measurer = await createOverlayMeasurer({
     width: timeline.resolution.width,
     height: timeline.resolution.height,
     overlays: timeline.overlays,
     layoutSafeZone: timeline.safeZone,
+    ...(shotDeviceBounds.length > 0 ? { shotDeviceBounds } : {}),
   });
   const obstructedZones = getSafeZoneRects(safeZone, timeline.resolution.width, timeline.resolution.height).obstructedRects;
   const issues: CritiqueIssue[] = [];
@@ -1056,6 +1358,7 @@ export async function critiqueScene(options: CritiqueSceneOptions): Promise<Crit
   checkStaticOverlayCopy(timeline.overlays, issues, seen);
   checkOverlayShotWindows(timeline, issues, seen);
   checkSceneChoreographyAndPacing(timeline, issues, seen);
+  await checkPaddedSegmentCoverage(timeline, issues, seen);
   await checkAudioDuration(timeline, issues, seen);
   await checkFootageForensics(timeline, issues, seen);
   for (const shot of timeline.shots) checkDeviceBackgroundSeparation(shot, aspectRatio, bodyLumByDeviceId, issues, seen);
@@ -1063,6 +1366,7 @@ export async function critiqueScene(options: CritiqueSceneOptions): Promise<Crit
     const shot = timeline.shots[checkpoint.shotIndex]!;
     checkShotProjectionRules(shot, checkpoint, runtime.minScreenPx, timeline.resolution.width, timeline.resolution.height, issues, seen);
     const placements = measurer.measureAtTime(checkpoint.timeSec);
+    checkLayoutCohesion(placements, shot, checkpoint, timeline, shotDeviceBoundsByShot.get(checkpoint.shotIndex), issues, seen);
     for (const placement of placements) {
       checkPlacementOverlapAndSafeZone(placement, shot, checkpoint, timeline, obstructedZones, safeZone, issues, seen);
       checkPlacementContrast(placement, shot, timeline, checkpoint.timeSec, issues, seen);

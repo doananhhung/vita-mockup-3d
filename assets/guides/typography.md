@@ -39,3 +39,9 @@
 - **Mạng xã hội:** Dùng `"tiktok"`, `"reels"` hoặc `"shorts"` để tự né vùng mô tả và nút tương tác.
 - **Phông tiếng Việt có sẵn trong Sandbox:** `Be Vietnam Pro`, `Inter`, `Playfair Display`, `Noto Sans`, `Noto Serif`, `Roboto`. Tránh `Georgia` vì thiếu dấu tiếng Việt tổ hợp (`ầ`).
 - **Tương phản WCAG 2.1:** Tối thiểu `4.5:1` cho chữ thường, dòng phụ, thẻ `callout` và nút CTA; tối thiểu `3.0:1` cho `headline` cỡ lớn (`>= 48px`).
+
+## Xếp Chồng Quang Học, Bám Thiết Bị & Điểm Nhấn (`v5.2.0`)
+
+- **Khoảng cách cặp quang học:** `layoutSlotStack` tự tính khoảng cách theo vai trò (`eyebrow` tới `headline`: `14px`, `badge` tới `headline`/`counter`: `22px`, `headline`/`counter` tới `subheadline`: `18px`, tới `cta_pill`: `34px`, `logo` tới khối chữ: `28px`, mặc định `20px` nhân tỷ lệ khung) và cắt bỏ phần đệm thừa ở dòng cuối. Không cộng dồn `offsetYPx` lớn khi đã dùng xếp chồng tự động.
+- **Tự bám khung điện thoại trên video dọc:** Với khung dọc (`height > width * 1.1`) có dữ liệu `deviceBbox`, cụm `top_safe` tự bám sát mép trên thiết bị (khoảng cách mục tiêu `68px`, tối thiểu `36px`) và `bottom_safe` bám sát mép dưới thiết bị (mục tiêu `76px`, tối thiểu `36px`), vẫn bị kẹp trong `safeRect`.
+- **Nhãn kính mờ, chữ chuyển sắc & viền `backdrop`:** Đặt `badgeStyle: "glass_pill"` trên `badge` để vẽ nền mờ `0.62` kèm viền sáng mảnh `1.5px`. Đặt `textGradient: { topRgb, bottomRgb }` để tạo chuyển sắc dọc trên chữ tiêu đề, văn bản hoặc số đếm. Có thể thêm `borderRgb`, `borderWidthPx` (`0..12`), `borderOpacity` (`0..1`) trực tiếp trên `backdrop`.

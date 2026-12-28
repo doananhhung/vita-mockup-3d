@@ -278,8 +278,8 @@ const GRAMMAR_CATALOG: StoryGrammarCatalog = {
         id: "whip_clean",
         displayName: "Whip Clean",
         description:
-          "Fast whip-pan, whip-zoom, and hard studio cuts with minimal screen clutter and a crisp procedural trust emblem.",
-        signaturePrimitives: ["whip_pan", "whip_zoom", "cut", "motion_asset"],
+          "Fast whip-pan, whip-zoom, and hard studio cuts with zero screen clutter so the raw 3D device and UI stay pure.",
+        signaturePrimitives: ["whip_pan", "whip_zoom", "cut"],
       },
     ],
   },
@@ -361,7 +361,7 @@ export function resolveAdaptiveStoryAxes(uiMap: UiStoryboardMap): {
     style = "dark_neon_pulse";
   } else if (palette.recommendedTheme === "fintech_ice" || (coolDom && avgLum >= 0.55)) {
     style = "tactile_loupe";
-  } else if (warmDom && avgLum >= 0.45) {
+  } else if (palette.recommendedTheme === "warm_editorial" || (warmDom && avgLum >= 0.45)) {
     style = "editorial_warm";
   } else if (accentSat >= 0.45 || domSat >= 0.3) {
     style = "kinetic_mobility";
@@ -1287,24 +1287,7 @@ function buildFxOverlays(params: {
       ];
 
     case "whip_clean":
-      return [
-        {
-          id: "fx-trust-shield",
-          kind: "motion_asset",
-          shotId: proofShotId,
-          anchor: isVertical ? { xRatio: 0.5, yRatio: 0.80 } : { xRatio: 0.84, yRatio: 0.5 },
-          enterAnimation: "none",
-          exitAnimation: "none",
-          motionAsset: {
-            kind: "shield_check",
-            sizePx: 112,
-            colorRgb: [...tokens.fxPrimaryRgb],
-            accentRgb: [...tokens.fxSecondaryRgb],
-            checkRgb: [255, 255, 255],
-            sparkle: true,
-          },
-        },
-      ];
+      return [];
   }
 }
 
@@ -1744,21 +1727,21 @@ function buildTextOverlays(params: {
   } = params;
   const overlays: OverlayInput[] = [];
 
-  const hookHeadline = copy?.hookHeadline ?? "Mọi thao tác\n*mượt hơn hẳn*";
-  const hookEyebrow = copy?.hookEyebrow ?? "TRẢI NGHIỆM THÔNG MINH";
-  const hookBadge = copy?.hookBadge ?? "GIAO DIỆN MỚI";
-  const establishHeadline = copy?.establishHeadline ?? "Chạm nhẹ là\n*rõ từng bước*";
-  const establishSub = copy?.establishSubheadline ?? "Gọn gàng ngay trên màn hình chính.";
-  const hotspotTitle = copy?.hotspotLabel ?? "Thao tác trực tiếp";
-  const hotspotSub = copy?.hotspotSubtitle ?? "Phản hồi chính xác";
-  const featureHeadline = copy?.featureHeadline ?? "Thông tin nổi bật\n*ngay tầm mắt*";
-  const proofHeadline = copy?.proofHeadline ?? "Nhanh hơn *mỗi ngày*";
-  const proofSub = copy?.proofSubheadline ?? "Tối ưu cho thao tác một tay.";
-  const closingHeadline = copy?.closingHeadline ?? "Sẵn sàng cho\n*nhịp sống mới*";
-  const metricValue = copy?.proofMetricValue ?? 98;
+  const hookHeadline = copy?.hookHeadline ?? "Thông điệp *mở đầu*";
+  const hookEyebrow = copy?.hookEyebrow ?? "TỔNG QUAN ỨNG DỤNG";
+  const hookBadge = copy?.hookBadge ?? "ĐIỂM NHẤN";
+  const establishHeadline = copy?.establishHeadline ?? "Màn hình *trọng tâm*";
+  const establishSub = copy?.establishSubheadline ?? "Thay bằng mô tả đúng giao diện thật.";
+  const hotspotTitle = copy?.hotspotLabel ?? "Vùng thao tác chính";
+  const hotspotSub = copy?.hotspotSubtitle ?? "Thay bằng chi tiết trên màn hình";
+  const featureHeadline = copy?.featureHeadline ?? "Chi tiết *nổi bật*";
+  const proofHeadline = copy?.proofHeadline ?? "Số liệu *thực tế*";
+  const proofSub = copy?.proofSubheadline ?? "Nhập đúng con số đo trên app.";
+  const closingHeadline = copy?.closingHeadline ?? "Bước hoàn tất *nhanh gọn*";
+  const metricValue = copy?.proofMetricValue ?? 100;
   const metricSuffix = copy?.proofMetricSuffix ?? "%";
-  const metricUnit = copy?.proofMetricUnit ?? "mượt mà";
-  const metricCaption = copy?.proofMetricCaption ?? "tác vụ một chạm";
+  const metricUnit = copy?.proofMetricUnit ?? "chỉ số thật";
+  const metricCaption = copy?.proofMetricCaption ?? "trích từ màn hình";
 
   const hookTextColor: RgbTuple = hasDiffusionHook ? [248, 250, 252] : [...tokens.inkRgb];
   const hookHeadlineSlot = hasDiffusionHook ? "top_safe" : "center";
@@ -2222,7 +2205,7 @@ function buildTextOverlays(params: {
         exitAnimation: "none",
         callout: {
           subtitle: proofSub,
-          badgeText: "ĐO THỰC TẾ",
+          badgeText: "CHI TIẾT",
           metaRightText: `${metricValue}${metricSuffix}`,
           cardFillRgb: [...tokens.calloutCardFillRgb],
           cardOpacity: 0.98,
@@ -2239,8 +2222,8 @@ function buildTextOverlays(params: {
           exitAnimation: "none",
           enterDurationSec: 0.45,
           calloutPointer: {
-            title: "Chuyển cảnh mượt",
-            subtitle: "Không gián đoạn",
+            title: "Điểm kết thúc",
+            subtitle: "Thay bằng trạng thái thực",
             targetUv: hotspotCenterUv(beats.closingHotspot),
             cardAnchor: closingCalloutCardAnchor,
             lineStyle: "elbow",
@@ -2832,7 +2815,7 @@ export function composeFromApp(options: ComposeFromAppOptions): SceneConfigV2Inp
     isStackedVertical,
     hasSocialSafeZone,
     hasDiffusionHook: Boolean(options.diffusionHookPath),
-    brand: options.brand?.trim() || "Trải nghiệm ngay",
+    brand: options.brand?.trim() || "Tên thương hiệu",
     cta: options.cta?.trim() || "Khám phá ngay",
     ...(options.logoPath ? { logoPath: options.logoPath } : {}),
     ...(options.copy ? { copy: options.copy } : {}),

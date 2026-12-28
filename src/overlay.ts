@@ -169,6 +169,13 @@ export interface ShotEdgeScrimWindow {
   edgeScrims: EdgeScrimConfig[];
 }
 
+export interface ShotDeviceBoundsWindow {
+  startSec: number;
+  endSec: number;
+  deviceBbox: { x: number; y: number; width: number; height: number };
+  screenBbox?: { x: number; y: number; width: number; height: number };
+}
+
 export interface OverlaySession {
   readonly width: number;
   readonly height: number;
@@ -1278,6 +1285,13 @@ function buildUiPopoutMeasureParams(
     popScale: cfg.popScale,
     liftXPx: cfg.liftXPx * scale + dx,
     liftYPx: cfg.liftYPx * scale + dy,
+    ...(cfg.zLiftMeters !== undefined ? { zLiftMeters: cfg.zLiftMeters } : {}),
+    ...(cfg.thicknessMeters !== undefined ? { thicknessMeters: cfg.thicknessMeters } : {}),
+    ...(cfg.sideEdgeRgb !== undefined ? { sideEdgeRgb: cfg.sideEdgeRgb } : {}),
+    ...(cfg.autoScreenDim !== undefined ? { autoScreenDim: cfg.autoScreenDim } : {}),
+    ...(cfg.sheenOpacity !== undefined ? { sheenOpacity: cfg.sheenOpacity } : {}),
+    shadowOffsetXPx: cfg.shadowOffsetXPx * scale,
+    shadowOffsetYPx: cfg.shadowOffsetYPx * scale,
     ...(cfg.widthRatio !== undefined ? { widthRatio: cfg.widthRatio } : {}),
     radiusPx: cfg.radiusPx * scale,
     progress: anim.enterProgress,
@@ -1319,6 +1333,10 @@ function measureSpatialFxBlock(
           popScale: cfg.popScale,
           liftXPx,
           liftYPx,
+          ...(cfg.zLiftMeters !== undefined ? { zLiftMeters: cfg.zLiftMeters } : {}),
+          ...(cfg.thicknessMeters !== undefined ? { thicknessMeters: cfg.thicknessMeters } : {}),
+          shadowOffsetXPx: cfg.shadowOffsetXPx * scale,
+          shadowOffsetYPx: cfg.shadowOffsetYPx * scale,
           ...(cfg.widthRatio !== undefined ? { widthRatio: cfg.widthRatio } : {}),
           radiusPx: cfg.radiusPx * scale,
           progress: anim.enterProgress,
@@ -1581,7 +1599,22 @@ function measureOverlayBlock(
   const opticalDescent = sampleMetrics.actualBoundingBoxDescent ?? fontSizePx * 0.22;
   const lineHeightPx = Math.round(fontSizePx * overlay.lineHeight);
   const contentW = Math.min(maxBoxW - padX * 2, Math.ceil(maxLineW));
-  const contentH = lines.length === 1 && isPill ? Math.ceil(opticalAscent + opticalDescent) : Math.max(lineHeightPx, lines.length * lineHeightPx);
+  let contentH: number;
+  if (lines.length === 1 && isPill) {
+    contentH = Math.ceil(opticalAscent + opticalDescent);
+  } else {
+    const prevBaseline = ctx.textBaseline;
+    ctx.textBaseline = "alphabetic";
+    const lastMetrics = ctx.measureText(lines[lines.length - 1] ?? "Ag");
+    ctx.textBaseline = prevBaseline;
+    const lastDesc = lastMetrics.actualBoundingBoxDescent ?? opticalDescent;
+    const opticalFullLineH = Math.ceil(opticalAscent + Math.max(opticalDescent, lastDesc));
+    const lastLineOpticalH = Math.min(
+      lineHeightPx,
+      Math.max(Math.ceil(0.88 * fontSizePx), opticalFullLineH),
+    );
+    contentH = Math.max(lastLineOpticalH, (lines.length - 1) * lineHeightPx + lastLineOpticalH);
+  }
   return {
     overlay, anim, lines, ...(richLines ? { richLines } : {}), fontCss, letterSpacingCss, fontSizePx, lineHeightPx,
     opticalAscent, opticalDescent, contentW, contentH, padX, padY,
@@ -1618,6 +1651,77 @@ function fillRoundedBox(
   ctx.fill();
 }
 
+function strokeRoundedBox(
+  ctx: CanvasContext2DLike,
+  boxX: number,
+  boxY: number,
+  boxW: number,
+  boxH: number,
+  radius: number,
+  rgb: [number, number, number],
+  opacity: number,
+  lineWidthPx: number,
+): void {
+  if (lineWidthPx <= 0 || opacity <= 0) return;
+  drawRoundedRectPath(ctx, boxX, boxY, boxW, boxH, radius);
+  ctx.strokeStyle = rgbaCss(rgb, opacity);
+  ctx.lineWidth = lineWidthPx;
+  ctx.stroke();
+}
+
+function resolveTextFillStyle(
+  ctx: CanvasContext2DLike,
+  overlay: ResolvedOverlay,
+  topY: number,
+  heightPx: number,
+): string | CanvasGradientLike {
+  const g = overlay.textGradient;
+  if (!g || heightPx < 2) return rgbaCss(overlay.colorRgb, 1);
+  const grad = ctx.createLinearGradient(0, topY, 0, topY + heightPx);
+  grad.addColorStop(0, rgbaCss(g.topRgb, 1));
+  grad.addColorStop(1, rgbaCss(g.bottomRgb, 1));
+  return grad;
+}
+
+const GLASS_PILL_DEFAULT_DARK_RGB: readonly [number, number, number] = [18, 24, 38];
+const GLASS_PILL_DEFAULT_LIGHT_RGB: readonly [number, number, number] = [244, 246, 250];
+const GLASS_PILL_DEFAULT_FILL_OPACITY = 0.62;
+const GLASS_PILL_DARK_FALLBACK_INK_REL_LUM = 0.22;
+const GLASS_PILL_LIGHT_BORDER_REL_LUM = 0.40;
+
+function srgbChannelToLinear(channel8: number): number {
+  const norm = Math.max(0, Math.min(255, channel8)) / 255;
+  return norm <= 0.03928 ? norm / 12.92 : Math.pow((norm + 0.055) / 1.055, 2.4);
+}
+
+function rgbRelativeLuminance(rgb: readonly [number, number, number]): number {
+  return (
+    0.2126 * srgbChannelToLinear(rgb[0]) +
+    0.7152 * srgbChannelToLinear(rgb[1]) +
+    0.0722 * srgbChannelToLinear(rgb[2])
+  );
+}
+
+export function resolveGlassPillFillRgb(
+  overlay: Pick<ResolvedOverlay, "backdrop" | "accentRgb" | "colorRgb" | "hasExplicitAccentRgb">,
+): [number, number, number] {
+  if (overlay.backdrop) {
+    return [overlay.backdrop.colorRgb[0], overlay.backdrop.colorRgb[1], overlay.backdrop.colorRgb[2]];
+  }
+  const hasAccent =
+    overlay.hasExplicitAccentRgb === true ||
+    (overlay.hasExplicitAccentRgb === undefined &&
+      (overlay.accentRgb[0] !== overlay.colorRgb[0] ||
+        overlay.accentRgb[1] !== overlay.colorRgb[1] ||
+        overlay.accentRgb[2] !== overlay.colorRgb[2]));
+  if (hasAccent) {
+    return [overlay.accentRgb[0], overlay.accentRgb[1], overlay.accentRgb[2]];
+  }
+  return rgbRelativeLuminance(overlay.colorRgb) >= GLASS_PILL_DARK_FALLBACK_INK_REL_LUM
+    ? [GLASS_PILL_DEFAULT_DARK_RGB[0], GLASS_PILL_DEFAULT_DARK_RGB[1], GLASS_PILL_DEFAULT_DARK_RGB[2]]
+    : [GLASS_PILL_DEFAULT_LIGHT_RGB[0], GLASS_PILL_DEFAULT_LIGHT_RGB[1], GLASS_PILL_DEFAULT_LIGHT_RGB[2]];
+}
+
 function drawBlockBackground(
   ctx: CanvasContext2DLike,
   block: MeasuredOverlayBlock,
@@ -1635,7 +1739,52 @@ function drawBlockBackground(
     return;
   }
   if (overlay.kind === "badge") {
-    fillRoundedBox(ctx, boxX, boxY, boxW, boxH, overlay.buttonShape === "square" ? Math.round(4 * scale) : boxH / 2, overlay.accentRgb, 0.14);
+    if (overlay.badgeStyle === "glass_pill") {
+      const r = overlay.buttonShape === "square" ? Math.round(4 * scale) : boxH / 2;
+      const fillRgb = resolveGlassPillFillRgb(overlay);
+      const fillOpacity = overlay.backdrop?.opacity ?? GLASS_PILL_DEFAULT_FILL_OPACITY;
+      fillRoundedBox(ctx, boxX, boxY, boxW, boxH, r, fillRgb, fillOpacity);
+      applyElevationShadow(ctx, scale, false);
+      const isLightFill = rgbRelativeLuminance(fillRgb) > GLASS_PILL_LIGHT_BORDER_REL_LUM;
+      const borderRgb: [number, number, number] = overlay.backdrop?.borderRgb
+        ? [overlay.backdrop.borderRgb[0], overlay.backdrop.borderRgb[1], overlay.backdrop.borderRgb[2]]
+        : isLightFill
+          ? [15, 23, 42]
+          : [255, 255, 255];
+      const borderOp = overlay.backdrop?.borderOpacity ?? (isLightFill ? 0.22 : 0.34);
+      const borderW = overlay.backdrop && overlay.backdrop.borderWidthPx > 0
+        ? overlay.backdrop.borderWidthPx * scale
+        : Math.max(1, 1.5 * scale);
+      strokeRoundedBox(ctx, boxX, boxY, boxW, boxH, r, borderRgb, borderOp, borderW);
+    } else if (overlay.backdrop) {
+      const r = Math.round(overlay.backdrop.radiusPx * scale);
+      fillRoundedBox(ctx, boxX, boxY, boxW, boxH, r, overlay.backdrop.colorRgb, overlay.backdrop.opacity);
+      if (overlay.backdrop.borderWidthPx > 0) {
+        applyElevationShadow(ctx, scale, false);
+        strokeRoundedBox(
+          ctx,
+          boxX,
+          boxY,
+          boxW,
+          boxH,
+          r,
+          overlay.backdrop.borderRgb ?? [255, 255, 255],
+          overlay.backdrop.borderOpacity,
+          overlay.backdrop.borderWidthPx * scale,
+        );
+      }
+    } else {
+      fillRoundedBox(
+        ctx,
+        boxX,
+        boxY,
+        boxW,
+        boxH,
+        overlay.buttonShape === "square" ? Math.round(4 * scale) : boxH / 2,
+        overlay.accentRgb,
+        0.14,
+      );
+    }
     ctx.restore();
     return;
   }
@@ -1646,7 +1795,22 @@ function drawBlockBackground(
     return;
   }
   if (overlay.backdrop) {
-    fillRoundedBox(ctx, boxX, boxY, boxW, boxH, Math.round(overlay.backdrop.radiusPx * scale), overlay.backdrop.colorRgb, overlay.backdrop.opacity);
+    const r = Math.round(overlay.backdrop.radiusPx * scale);
+    fillRoundedBox(ctx, boxX, boxY, boxW, boxH, r, overlay.backdrop.colorRgb, overlay.backdrop.opacity);
+    if (overlay.backdrop.borderWidthPx > 0) {
+      applyElevationShadow(ctx, scale, false);
+      strokeRoundedBox(
+        ctx,
+        boxX,
+        boxY,
+        boxW,
+        boxH,
+        r,
+        overlay.backdrop.borderRgb ?? [255, 255, 255],
+        overlay.backdrop.borderOpacity,
+        overlay.backdrop.borderWidthPx * scale,
+      );
+    }
   }
   ctx.restore();
 }
@@ -1712,6 +1876,7 @@ function drawRichLineWithStagger(
     const globalIdx = wordOffset + w;
     const tokenX = measureKerningSafeTokenX(ctx, lineStartX, prefix, tok.word);
     ctx.save();
+    const baseFill = resolveTextFillStyle(ctx, block.overlay, lineY, Math.max(1, block.lineHeightPx));
     if (isStagger) {
       const localP = computeStaggerItemProgress(block.anim.enterProgress, globalIdx, totalWords, 0.25);
       const eased = easeOutCubic(localP);
@@ -1719,10 +1884,10 @@ function drawRichLineWithStagger(
       const blur = (1 - eased) * Math.max(1, Math.round(10 * scale));
       if (blur > 0.08) ctx.filter = `blur(${blur.toFixed(1)}px)`;
       const yShift = (1 - eased) * Math.round(16 * scale);
-      ctx.fillStyle = rgbaCss(tok.highlighted ? block.overlay.accentRgb : block.overlay.colorRgb, 1);
+      ctx.fillStyle = tok.highlighted ? rgbaCss(block.overlay.accentRgb, 1) : baseFill;
       ctx.fillText(tok.word, tokenX, lineY + yShift);
     } else {
-      ctx.fillStyle = rgbaCss(tok.highlighted ? block.overlay.accentRgb : block.overlay.colorRgb, 1);
+      ctx.fillStyle = tok.highlighted ? rgbaCss(block.overlay.accentRgb, 1) : baseFill;
       ctx.fillText(tok.word, tokenX, lineY);
     }
     ctx.filter = "none";
@@ -1775,7 +1940,9 @@ function drawRichLineWithCharBlur(
       ctx.globalAlpha = block.anim.opacity * eased;
       const blur = (1 - eased) * Math.max(1, Math.round(10 * scale));
       if (blur > 0.08) ctx.filter = `blur(${blur.toFixed(1)}px)`;
-      ctx.fillStyle = rgbaCss(item.highlighted ? block.overlay.accentRgb : block.overlay.colorRgb, 1);
+      ctx.fillStyle = item.highlighted
+        ? rgbaCss(block.overlay.accentRgb, 1)
+        : resolveTextFillStyle(ctx, block.overlay, lineY, Math.max(1, block.lineHeightPx));
       ctx.fillText(item.ch, charX + (1 - eased) * Math.round(6 * scale), lineY);
       ctx.filter = "none";
       ctx.restore();
@@ -1803,7 +1970,9 @@ function drawRichLinePlain(
   ctx.textAlign = "left";
   for (const span of spans) {
     const tokenX = measureKerningSafeTokenX(ctx, lineStartX, prefix, span.text);
-    ctx.fillStyle = rgbaCss(span.highlighted ? block.overlay.accentRgb : block.overlay.colorRgb, 1);
+    ctx.fillStyle = span.highlighted
+      ? rgbaCss(block.overlay.accentRgb, 1)
+      : resolveTextFillStyle(ctx, block.overlay, lineY, Math.max(1, block.lineHeightPx));
     ctx.fillText(span.text, tokenX, lineY);
     prefix += span.text;
   }
@@ -1839,7 +2008,9 @@ function drawRichLineWithWordTimings(
         ctx.save();
         ctx.globalAlpha = block.anim.opacity * eased;
         const yShift = (1 - eased) * Math.round(18 * scale);
-        ctx.fillStyle = rgbaCss(tok.highlighted ? block.overlay.accentRgb : block.overlay.colorRgb, 1);
+        ctx.fillStyle = tok.highlighted
+          ? rgbaCss(block.overlay.accentRgb, 1)
+          : resolveTextFillStyle(ctx, block.overlay, lineY, Math.max(1, block.lineHeightPx));
         ctx.fillText(tok.word, tokenX, lineY + yShift);
         ctx.restore();
       }
@@ -1881,7 +2052,8 @@ function drawBlockTextLines(
   ctx.font = block.fontCss;
   ctx.letterSpacing = block.letterSpacingCss;
   ctx.textAlign = align;
-  ctx.fillStyle = rgbaCss(block.overlay.colorRgb, 1);
+  const textFill = resolveTextFillStyle(ctx, block.overlay, boxY + block.padY, Math.max(1, block.contentH));
+  ctx.fillStyle = textFill;
   ctx.shadowColor = block.overlay.textShadow && !isPill ? "rgba(0, 0, 0, 0.32)" : "transparent";
   ctx.shadowBlur = block.overlay.textShadow && !isPill ? Math.max(2, Math.round(10 * scale)) : 0;
   ctx.shadowOffsetX = 0;
@@ -1914,7 +2086,7 @@ function drawBlockTextLines(
         drawRichLinePlain(ctx, block, lineSpansList[i]!, startX, lineY);
       } else {
         ctx.textAlign = align;
-        ctx.fillStyle = rgbaCss(block.overlay.colorRgb, 1);
+        ctx.fillStyle = resolveTextFillStyle(ctx, block.overlay, lineY, Math.max(1, block.lineHeightPx));
         ctx.fillText(block.lines[i]!, textX, lineY);
       }
       ctx.restore();
@@ -1968,7 +2140,7 @@ function drawCounterBlock(
   ctx.textBaseline = "top";
   ctx.font = block.fontCss;
   ctx.letterSpacing = block.letterSpacingCss;
-  ctx.fillStyle = rgbaCss(block.overlay.colorRgb, 1);
+  ctx.fillStyle = resolveTextFillStyle(ctx, block.overlay, y, Math.max(1, block.lineHeightPx));
   ctx.fillText(block.counterValue ?? "", centerX, y);
   y += block.lineHeightPx;
   if (counter.unit) {
@@ -2219,6 +2391,11 @@ function drawSpatialFxContent(
       popScale: cfg.popScale,
       liftXPx: cfg.liftXPx * scale + overlay.offsetXPx * scale + anim.translateXPx,
       liftYPx: cfg.liftYPx * scale + overlay.offsetYPx * scale + anim.translateYPx,
+      ...(cfg.zLiftMeters !== undefined ? { zLiftMeters: cfg.zLiftMeters } : {}),
+      ...(cfg.thicknessMeters !== undefined ? { thicknessMeters: cfg.thicknessMeters } : {}),
+      ...(cfg.sideEdgeRgb !== undefined ? { sideEdgeRgb: cfg.sideEdgeRgb } : {}),
+      ...(cfg.autoScreenDim !== undefined ? { autoScreenDim: cfg.autoScreenDim } : {}),
+      ...(cfg.sheenOpacity !== undefined ? { sheenOpacity: cfg.sheenOpacity } : {}),
       ...(cfg.widthRatio !== undefined ? { widthRatio: cfg.widthRatio } : {}),
       radiusPx: cfg.radiusPx * scale,
       ...(cfg.borderRgb !== undefined ? { borderRgb: cfg.borderRgb } : {}),
@@ -2510,6 +2687,75 @@ function drawSafeZoneGuides(
   ctx.restore();
 }
 
+function resolveStackPairGapPx(prevKind: OverlayKind, nextKind: OverlayKind, scale: number): number {
+  let base = 20;
+  if (prevKind === "eyebrow" && nextKind === "headline") base = 14;
+  else if (prevKind === "badge" && (nextKind === "headline" || nextKind === "counter")) base = 22;
+  else if ((prevKind === "headline" || prevKind === "counter") && nextKind === "subheadline") base = 18;
+  else if (
+    (prevKind === "headline" || prevKind === "subheadline" || prevKind === "counter") &&
+    nextKind === "cta_pill"
+  ) {
+    base = 34;
+  } else if (
+    prevKind === "logo" &&
+    (nextKind === "eyebrow" ||
+      nextKind === "headline" ||
+      nextKind === "subheadline" ||
+      nextKind === "counter" ||
+      nextKind === "badge" ||
+      nextKind === "cta_pill")
+  ) {
+    base = 28;
+  }
+  return Math.max(6, Math.round(base * scale));
+}
+
+export function resolveVisualDeviceVerticalBounds(
+  deviceBbox: { x: number; y: number; width: number; height: number },
+  screenBbox?: { x: number; y: number; width: number; height: number },
+): { topY: number; bottomY: number } {
+  if (screenBbox && screenBbox.width > 0 && screenBbox.height > 0) {
+    const rawTopBezel = deviceBbox.height > 0 ? screenBbox.y - deviceBbox.y : 0;
+    const estBezel = Math.round(
+      Math.max(
+        screenBbox.height * 0.022,
+        Math.min(screenBbox.height * 0.06, rawTopBezel > 0 ? rawTopBezel : screenBbox.height * 0.032),
+      ),
+    );
+    const topY =
+      deviceBbox.height > 0 && rawTopBezel >= 0 && rawTopBezel <= screenBbox.height * 0.08
+        ? deviceBbox.y
+        : Math.max(0, screenBbox.y - estBezel);
+    const estBottomY = screenBbox.y + screenBbox.height + Math.round(estBezel * 1.15);
+    const rawDevBottom = deviceBbox.height > 0 ? deviceBbox.y + deviceBbox.height : estBottomY;
+    return { topY, bottomY: Math.min(rawDevBottom, estBottomY) };
+  }
+  return { topY: deviceBbox.y, bottomY: deviceBbox.y + deviceBbox.height };
+}
+
+function resolveDeviceBoundsAtTime(
+  timeSec: number,
+  windows: readonly ShotDeviceBoundsWindow[] | undefined,
+): { bounds: ShotDeviceBoundsWindow | undefined; windowKey: string } {
+  if (!windows || windows.length === 0) {
+    return { bounds: undefined, windowKey: "none" };
+  }
+  let winnerIdx = -1;
+  for (let i = 0; i < windows.length; i++) {
+    const win = windows[i]!;
+    const isLast = i === windows.length - 1;
+    const inside = isLast
+      ? timeSec >= win.startSec - 1e-6 && timeSec <= win.endSec + 1e-6
+      : timeSec >= win.startSec - 1e-6 && timeSec < win.endSec - 1e-6;
+    if (inside) winnerIdx = i;
+  }
+  if (winnerIdx >= 0) {
+    return { bounds: windows[winnerIdx]!, windowKey: `d${winnerIdx}` };
+  }
+  return { bounds: undefined, windowKey: "none" };
+}
+
 function layoutSlotStack(
   ctx: CanvasContext2DLike,
   slot: OverlaySlotId,
@@ -2518,12 +2764,18 @@ function layoutSlotStack(
   height: number,
   assets: LoadedOverlayAssets,
   layoutSafeZone: SafeZonePresetId = "none",
+  deviceBounds?: ShotDeviceBoundsWindow,
 ): Array<{ block: MeasuredOverlayBlock; rect: PixelRect }> {
   const scale = computeReferenceScale(width, height);
   const slotBox = getOverlaySlotBounds(slot, width, height, layoutSafeZone);
+  const { safeRect } = getSafeZoneRects(layoutSafeZone, width, height);
   const measured = items.map((entry) => measureOverlayBlock(ctx, entry.overlay, entry.anim, slotBox.width, width, height, assets, layoutSafeZone));
-  const gapPx = Math.max(8, Math.round(22 * scale));
-  const totalH = measured.reduce((acc, block) => acc + block.boxH, 0) + Math.max(0, measured.length - 1) * gapPx;
+  const pairGaps: number[] = [];
+  for (let i = 0; i < measured.length - 1; i++) {
+    pairGaps.push(resolveStackPairGapPx(measured[i]!.overlay.kind, measured[i + 1]!.overlay.kind, scale));
+  }
+  const totalGapH = pairGaps.reduce((acc, g) => acc + g, 0);
+  const totalH = measured.reduce((acc, block) => acc + block.boxH, 0) + totalGapH;
   const topLift = layoutSafeZone === "none" ? 0.04 : 0.14;
   let cursorY =
     slot === "bottom_safe"
@@ -2531,14 +2783,41 @@ function layoutSlotStack(
       : slot === "left_col" || slot === "right_col" || slot === "center"
         ? slotBox.y + Math.max(0, (slotBox.height - totalH) / 2)
         : slotBox.y + Math.max(0, Math.round((slotBox.height - totalH) * topLift));
+
+  const isPortrait = height > width * 1.1;
+  if (isPortrait && deviceBounds && deviceBounds.deviceBbox.width > 0 && deviceBounds.deviceBbox.height > 0) {
+    const { topY: devTopY, bottomY: devBottomY } = resolveVisualDeviceVerticalBounds(
+      deviceBounds.deviceBbox,
+      deviceBounds.screenBbox,
+    );
+    const minClearance = Math.round(36 * scale);
+    if (slot === "top_safe") {
+      const desiredGap = Math.round(68 * scale);
+      const targetY = devTopY - desiredGap - totalH;
+      const maxAllowedY = devTopY - minClearance - totalH;
+      if (maxAllowedY >= safeRect.y) {
+        cursorY = Math.max(safeRect.y, Math.min(targetY, maxAllowedY));
+      }
+    } else if (slot === "bottom_safe") {
+      const desiredGap = Math.round(76 * scale);
+      const targetY = devBottomY + desiredGap;
+      const minAllowedY = devBottomY + minClearance;
+      const maxAllowedY = safeRect.y + safeRect.height - totalH;
+      if (minAllowedY <= maxAllowedY) {
+        cursorY = Math.min(maxAllowedY, Math.max(targetY, minAllowedY));
+      }
+    }
+  }
+
   const placed: Array<{ block: MeasuredOverlayBlock; rect: PixelRect }> = [];
-  for (const block of measured) {
+  for (let i = 0; i < measured.length; i++) {
+    const block = measured[i]!;
     const align = block.overlay.align;
     const baseX = align === "left" ? slotBox.x : align === "right" ? slotBox.x + slotBox.width - block.boxW : slotBox.x + (slotBox.width - block.boxW) / 2;
     const boxX = baseX + block.overlay.offsetXPx * scale + block.anim.translateXPx;
     const boxY = cursorY + block.overlay.offsetYPx * (height / 1920) + block.anim.translateYPx;
     placed.push({ block, rect: makeRect(boxX, boxY, block.boxW, block.boxH) });
-    cursorY += block.boxH + gapPx;
+    cursorY += block.boxH + (pairGaps[i] ?? 0);
   }
   return placed;
 }
@@ -2664,6 +2943,7 @@ export async function createOverlayMeasurer(options: {
   height: number;
   overlays: ResolvedOverlay[];
   layoutSafeZone?: SafeZonePresetId;
+  shotDeviceBounds?: readonly ShotDeviceBoundsWindow[];
 }): Promise<OverlayMeasurer> {
   if (options.overlays.length === 0) {
     return { measureAtTime: () => [] };
@@ -2676,9 +2956,10 @@ export async function createOverlayMeasurer(options: {
     measureAtTime(timeSec: number, screenContexts?: readonly OverlayScreenContext[]): MeasuredOverlayPlacement[] {
       const { activeBySlot, anchored, spatialFx } = collectActiveOverlaysBySlot(options.overlays, timeSec, options.width, options.height, "none", screenContexts);
       if (activeBySlot.size === 0 && anchored.length === 0 && spatialFx.length === 0) return [];
+      const { bounds: activeDeviceBounds } = resolveDeviceBoundsAtTime(timeSec, options.shotDeviceBounds);
       const placements: MeasuredOverlayPlacement[] = [];
       for (const [slot, items] of activeBySlot.entries()) {
-        for (const entry of layoutSlotStack(ctx, slot, items, options.width, options.height, assets, layoutSafeZone)) {
+        for (const entry of layoutSlotStack(ctx, slot, items, options.width, options.height, assets, layoutSafeZone, activeDeviceBounds)) {
           placements.push({ overlay: entry.block.overlay, rect: entry.rect, lines: entry.block.lines });
         }
       }
@@ -2702,6 +2983,8 @@ export async function measureOverlayRectsAtTime(options: {
   height: number;
   overlays: ResolvedOverlay[];
   timeSec: number;
+  layoutSafeZone?: SafeZonePresetId;
+  shotDeviceBounds?: readonly ShotDeviceBoundsWindow[];
   screenContexts?: readonly OverlayScreenContext[];
 }): Promise<MeasuredOverlayPlacement[]> {
   const measurer = await createOverlayMeasurer(options);
@@ -2718,17 +3001,15 @@ function hashScreenRgbSample(
   let h = 2166136261 >>> 0;
   h = Math.imul(h ^ rgb.byteLength, 16777619) >>> 0;
   const total = rgb.byteLength;
-  const step = Math.max(1, Math.floor(total / 256));
-  for (let i = 0; i < total; i += step) {
-    h = Math.imul(h ^ rgb[i]!, 16777619) >>> 0;
-  }
-  if (width > 0 && height > 0) {
+  if (extraUvRects.length > 0 && width > 0 && height > 0) {
+    const grid = 12;
     for (const [u0, v0, uw, vh] of extraUvRects) {
-      for (let gy = 0; gy < 3; gy++) {
-        for (let gx = 0; gx < 3; gx++) {
-          const sx = Math.min(width - 1, Math.max(0, Math.floor((u0 + ((gx + 0.5) / 3) * uw) * width)));
-          const sy = Math.min(height - 1, Math.max(0, Math.floor((v0 + ((gy + 0.5) / 3) * vh) * height)));
-          const off = (sy * width + sx) * 3;
+      for (let gy = 0; gy < grid; gy++) {
+        const sy = Math.min(height - 1, Math.max(0, Math.floor((v0 + ((gy + 0.5) / grid) * vh) * height)));
+        const rowOff = sy * width;
+        for (let gx = 0; gx < grid; gx++) {
+          const sx = Math.min(width - 1, Math.max(0, Math.floor((u0 + ((gx + 0.5) / grid) * uw) * width)));
+          const off = (rowOff + sx) * 3;
           if (off + 2 < total) {
             h = Math.imul(h ^ rgb[off]!, 16777619) >>> 0;
             h = Math.imul(h ^ rgb[off + 1]!, 16777619) >>> 0;
@@ -2737,6 +3018,11 @@ function hashScreenRgbSample(
         }
       }
     }
+    return h.toString(36);
+  }
+  const step = Math.max(1, Math.floor(total / 256));
+  for (let i = 0; i < total; i += step) {
+    h = Math.imul(h ^ rgb[i]!, 16777619) >>> 0;
   }
   h = Math.imul(h ^ rgb[total - 1]!, 16777619) >>> 0;
   return h.toString(36);
@@ -2767,8 +3053,10 @@ function buildScreenContextsKey(
   const parts: string[] = [];
   for (const sc of screenContexts) {
     const hKey = sc.homographyPxToUv.map((v) => v.toFixed(5)).join(",");
+    const mKey = sc.screenToPxClip ? sc.screenToPxClip.map((v) => v.toFixed(4)).join(",") : "";
+    const nKey = sc.normalPxClip ? sc.normalPxClip.map((v) => v.toFixed(4)).join(",") : "";
     const rgbHash = liveRgbUvRects.length > 0 ? hashScreenRgbSample(sc.screenRgb, sc.screenWidth, sc.screenHeight, liveRgbUvRects) : "skip";
-    parts.push(`${sc.deviceId}:${sc.visible ? 1 : 0}:${sc.screenWidth}x${sc.screenHeight}:${hKey}:${rgbHash}`);
+    parts.push(`${sc.deviceId}:${sc.visible ? 1 : 0}:${sc.screenWidth}x${sc.screenHeight}:${hKey}:${mKey}:${nKey}:${rgbHash}`);
   }
   return `|sc:${parts.join(";")}`;
 }
@@ -2856,13 +3144,14 @@ function paintOverlayFrame(params: {
   hasAnyOverlays: boolean;
   safeZone: SafeZonePresetId;
   layoutSafeZone: SafeZonePresetId;
+  deviceBounds?: ShotDeviceBoundsWindow;
   assets: LoadedOverlayAssets;
   screenContexts?: readonly OverlayScreenContext[];
 }): Buffer {
   params.ctx.clearRect(0, 0, params.width, params.height);
   const placedBlocks: Array<{ block: MeasuredOverlayBlock; rect: PixelRect }> = [];
   for (const [slot, items] of params.activeBySlot.entries()) {
-    placedBlocks.push(...layoutSlotStack(params.ctx, slot, items, params.width, params.height, params.assets, params.layoutSafeZone));
+    placedBlocks.push(...layoutSlotStack(params.ctx, slot, items, params.width, params.height, params.assets, params.layoutSafeZone, params.deviceBounds));
   }
   placedBlocks.push(...layoutAnchoredOverlays(params.ctx, params.anchored, params.width, params.height, params.assets));
   placedBlocks.push(...layoutSpatialFxOverlays(params.ctx, params.spatialFx, params.width, params.height, params.assets, params.layoutSafeZone, params.screenContexts));
@@ -2925,6 +3214,7 @@ export async function createOverlaySession(options: {
   overlays: ResolvedOverlay[];
   edgeScrims?: EdgeScrimConfig[];
   shotEdgeScrims?: ShotEdgeScrimWindow[];
+  shotDeviceBounds?: readonly ShotDeviceBoundsWindow[];
   safeZone?: SafeZonePresetId;
   layoutSafeZone?: SafeZonePresetId;
   filter?: (overlay: ResolvedOverlay) => boolean;
@@ -2933,6 +3223,7 @@ export async function createOverlaySession(options: {
   const layoutSafeZone: SafeZonePresetId = options.layoutSafeZone ?? "none";
   const edgeScrims = options.edgeScrims ?? [];
   const shotEdgeScrims = options.shotEdgeScrims;
+  const shotDeviceBounds = options.shotDeviceBounds;
   const filteredOverlays = options.filter ? options.overlays.filter(options.filter) : options.overlays;
   const hasEdgeScrims =
     edgeScrims.length > 0 ||
@@ -2952,14 +3243,17 @@ export async function createOverlaySession(options: {
         filteredOverlays, timeSec, options.width, options.height, safeZone, screenContexts,
       );
       const { scrims: activeScrims, windowKey } = resolveEdgeScrimsAtTime(timeSec, shotEdgeScrims, edgeScrims);
+      const { bounds: activeDeviceBounds, windowKey: devWinKey } = resolveDeviceBoundsAtTime(timeSec, shotDeviceBounds);
       if (activeBySlot.size === 0 && anchored.length === 0 && spatialFx.length === 0 && activeScrims.length === 0 && safeZone === "none") return null;
-      const cacheKey = `${frameKey}|scrim:${windowKey}`;
+      const cacheKey = `${frameKey}|scrim:${windowKey}|dev:${devWinKey}`;
       if (cachedBuffer && cacheKey === lastKey) return cachedBuffer;
       lastKey = cacheKey;
       cachedBuffer = paintOverlayFrame({
         ctx, mod, width: options.width, height: options.height,
         activeBySlot, anchored, spatialFx, edgeScrims: activeScrims,
-        hasAnyOverlays: filteredOverlays.length > 0, safeZone, layoutSafeZone, assets,
+        hasAnyOverlays: filteredOverlays.length > 0, safeZone, layoutSafeZone,
+        ...(activeDeviceBounds ? { deviceBounds: activeDeviceBounds } : {}),
+        assets,
         ...(screenContexts ? { screenContexts } : {}),
       });
       return cachedBuffer;
@@ -2976,11 +3270,32 @@ export function blendRgbaOverRgb24(dstRgb24: Uint8Array, overlayRgba: Uint8Array
   if (dstRgb24.byteLength !== pixelCount * 3) {
     throw new Error(`blendRgbaOverRgb24 buffer mismatch: rgb24=${dstRgb24.byteLength}, rgba=${overlayRgba.byteLength}`);
   }
+  if (overlayRgba.byteOffset % 4 === 0 && overlayRgba.byteLength % 4 === 0) {
+    const u32 = new Uint32Array(overlayRgba.buffer, overlayRgba.byteOffset, pixelCount);
+    for (let i = 0; i < pixelCount; i++) {
+      if (u32[i] === 0) continue;
+      const srcIdx = i << 2;
+      const a = overlayRgba[srcIdx + 3]!;
+      if (a === 0) continue;
+      const dstIdx = i * 3;
+      if (a === 255) {
+        dstRgb24[dstIdx] = overlayRgba[srcIdx]!;
+        dstRgb24[dstIdx + 1] = overlayRgba[srcIdx + 1]!;
+        dstRgb24[dstIdx + 2] = overlayRgba[srcIdx + 2]!;
+        continue;
+      }
+      const inv = 255 - a;
+      dstRgb24[dstIdx] = ((overlayRgba[srcIdx]! * a + dstRgb24[dstIdx]! * inv + 128) * 257) >>> 16;
+      dstRgb24[dstIdx + 1] = ((overlayRgba[srcIdx + 1]! * a + dstRgb24[dstIdx + 1]! * inv + 128) * 257) >>> 16;
+      dstRgb24[dstIdx + 2] = ((overlayRgba[srcIdx + 2]! * a + dstRgb24[dstIdx + 2]! * inv + 128) * 257) >>> 16;
+    }
+    return;
+  }
   for (let i = 0; i < pixelCount; i++) {
-    const a = overlayRgba[i * 4 + 3]!;
+    const srcIdx = i << 2;
+    const a = overlayRgba[srcIdx + 3]!;
     if (a === 0) continue;
     const dstIdx = i * 3;
-    const srcIdx = i * 4;
     if (a === 255) {
       dstRgb24[dstIdx] = overlayRgba[srcIdx]!;
       dstRgb24[dstIdx + 1] = overlayRgba[srcIdx + 1]!;
@@ -2988,9 +3303,9 @@ export function blendRgbaOverRgb24(dstRgb24: Uint8Array, overlayRgba: Uint8Array
       continue;
     }
     const inv = 255 - a;
-    dstRgb24[dstIdx] = Math.round((overlayRgba[srcIdx]! * a + dstRgb24[dstIdx]! * inv) / 255);
-    dstRgb24[dstIdx + 1] = Math.round((overlayRgba[srcIdx + 1]! * a + dstRgb24[dstIdx + 1]! * inv) / 255);
-    dstRgb24[dstIdx + 2] = Math.round((overlayRgba[srcIdx + 2]! * a + dstRgb24[dstIdx + 2]! * inv) / 255);
+    dstRgb24[dstIdx] = ((overlayRgba[srcIdx]! * a + dstRgb24[dstIdx]! * inv + 128) * 257) >>> 16;
+    dstRgb24[dstIdx + 1] = ((overlayRgba[srcIdx + 1]! * a + dstRgb24[dstIdx + 1]! * inv + 128) * 257) >>> 16;
+    dstRgb24[dstIdx + 2] = ((overlayRgba[srcIdx + 2]! * a + dstRgb24[dstIdx + 2]! * inv + 128) * 257) >>> 16;
   }
 }
 

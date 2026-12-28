@@ -685,7 +685,7 @@ function measureVerticalTypographyMetrics(
     }
   }
 
-  if (hasVietnamese) {
+  if (hasStackedVietnamese) {
     const probe = ctx.measureText(VIETNAMESE_PROBE_TEXT);
     if (probe.actualBoundingBoxAscent !== undefined && Number.isFinite(probe.actualBoundingBoxAscent)) {
       maxActualAsc = Math.max(maxActualAsc, probe.actualBoundingBoxAscent);
@@ -701,8 +701,8 @@ function measureVerticalTypographyMetrics(
     }
   }
 
-  const ascentFloor = fontSizePx * (hasStackedVietnamese ? 1.12 : hasVietnamese ? 1.04 : 0.88);
-  const descentFloor = fontSizePx * (hasVietnamese ? 0.28 : 0.24);
+  const ascentFloor = fontSizePx * (hasStackedVietnamese ? 1.04 : hasVietnamese ? 0.94 : 0.84);
+  const descentFloor = fontSizePx * (hasVietnamese ? 0.24 : 0.20);
   const ascentPx = Math.ceil(Math.max(maxActualAsc, maxFontAsc, ascentFloor));
   const descentPx = Math.ceil(Math.max(maxActualDesc, maxFontDesc, descentFloor));
 

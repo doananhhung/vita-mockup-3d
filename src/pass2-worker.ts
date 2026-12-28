@@ -33,8 +33,25 @@ export interface Pass2LayeredWorkerConfig {
   devices: Pass2LayeredDeviceInit[];
 }
 
+export interface Pass2ShotConfig {
+  width: number;
+  height: number;
+  fps?: number;
+  paramsJson: string;
+  bgRgb?: Uint8Array;
+  screenDimKeyframes?: ScalarKeyframe[];
+  screenBlurKeyframes?: ScalarKeyframe[];
+  screenRedactRects?: ScreenRedactRectConfig[];
+  screenScrimKeyframes?: ScalarKeyframe[];
+  screenScrimRgb?: [number, number, number];
+  includeMetaJson?: boolean;
+  layered?: Pass2LayeredWorkerConfig;
+}
+
 export interface Pass2WorkerInitData {
   cacheDir: string;
+  persistent?: boolean;
+  ramCacheBytes?: number;
   width: number;
   height: number;
   fps?: number;
@@ -60,6 +77,10 @@ export interface Pass2LayerFrameRef {
 
 export type Pass2WorkerMessage =
   | {
+      type: "configure_shot";
+      config: Pass2ShotConfig;
+    }
+  | {
       type: "frame";
       localFrame: number;
       step1Key: string;
@@ -74,6 +95,7 @@ export type Pass2WorkerMessage =
       localFrame: number;
       layers: Pass2LayerFrameRef[];
     }
+  | { type: "release_shot" }
   | { type: "shutdown" };
 
 export interface Pass2WorkerResult {
@@ -370,9 +392,33 @@ function runLayeredWorkerLoop(
   layered: Pass2LayeredWorkerConfig,
   diskCache: Pass1Cache,
 ): void {
-  const deviceCompositors = layered.devices.map(
-    (d) => new wasm.VideoCompositor(init.width, init.height, d.pass2ParamsJson),
-  );
+  const deviceCompositors: InstanceType<WasmPass2Bindings["VideoCompositor"]>[] = [];
+  let fastSingleCompositor: InstanceType<WasmPass2Bindings["VideoCompositor"]> | null = null;
+  try {
+    for (const d of layered.devices) {
+      deviceCompositors.push(new wasm.VideoCompositor(init.width, init.height, d.pass2ParamsJson));
+    }
+    fastSingleCompositor =
+      layered.fastSingleParamsJson && layered.staticBgRgb && layered.devices.length === 1
+        ? new wasm.VideoCompositor(init.width, init.height, layered.fastSingleParamsJson, layered.staticBgRgb)
+        : null;
+  } catch (err) {
+    for (const comp of deviceCompositors) {
+      try {
+        comp.free();
+      } catch {
+        // Ignore cleanup failure while propagating construction error.
+      }
+    }
+    if (fastSingleCompositor) {
+      try {
+        fastSingleCompositor.free();
+      } catch {
+        // Ignore cleanup failure while propagating construction error.
+      }
+    }
+    throw err;
+  }
   const deviceScreenFxTrackers = layered.devices.map((d) =>
     createScreenFxTracker(
       d.screenDimKeyframes,
@@ -382,10 +428,6 @@ function runLayeredWorkerLoop(
       d.screenScrimRgb,
     ),
   );
-  const fastSingleCompositor =
-    layered.fastSingleParamsJson && layered.staticBgRgb && layered.devices.length === 1
-      ? new wasm.VideoCompositor(init.width, init.height, layered.fastSingleParamsJson, layered.staticBgRgb)
-      : null;
   const fastSingleScreenFxTracker =
     fastSingleCompositor && layered.devices[0]
       ? createScreenFxTracker(
@@ -532,13 +574,340 @@ function runLayeredWorkerLoop(
   });
 }
 
+interface ActiveShotState {
+  cfg: Pass2ShotConfig;
+  free(): void;
+  processFrame(msg: Extract<Pass2WorkerMessage, { type: "frame" }>): Promise<void>;
+  processLayeredFrame(msg: Extract<Pass2WorkerMessage, { type: "layered_frame" }>): Promise<void>;
+}
+
+function createFastShotState(
+  port: NonNullable<typeof parentPort>,
+  wasm: WasmPass2Bindings,
+  cfg: Pass2ShotConfig,
+  diskCache: Pass1Cache,
+): ActiveShotState {
+  const compositor = new wasm.VideoCompositor(cfg.width, cfg.height, cfg.paramsJson, cfg.bgRgb);
+  const screenFxTracker = createScreenFxTracker(
+    cfg.screenDimKeyframes,
+    cfg.screenBlurKeyframes,
+    cfg.screenRedactRects,
+    cfg.screenScrimKeyframes,
+    cfg.screenScrimRgb,
+  );
+  const fps = Math.max(1, cfg.fps ?? 30);
+  let lastScreenId = -1;
+  return {
+    cfg,
+    free(): void {
+      compositor.free();
+    },
+    async processFrame(msg): Promise<void> {
+      try {
+        const tRead = performance.now();
+        let frame = msg.pass1;
+        if (!frame) {
+          const loaded = await diskCache.get(msg.step1Key, msg.localFrame);
+          if (!loaded) {
+            throw new Error(`Missing Step 1 cache entry for key=${msg.step1Key} frame=${msg.localFrame}`);
+          }
+          frame = loaded.frame;
+        }
+        const readMs = performance.now() - tRead;
+        lastScreenId = syncScreenTexture(compositor, lastScreenId, msg.screenId, msg.screenRgb, msg.screenW, msg.screenH);
+        syncScreenFx(compositor, screenFxTracker, msg.localFrame / fps);
+        const frameRgb = compositor.composite_frame(
+          frame.metaJson,
+          frame.bodyRgba,
+          frame.screenAlpha,
+          frame.glassSpec,
+        );
+        postFrameResult(
+          port,
+          msg.localFrame,
+          frameRgb,
+          readMs,
+          cfg.includeMetaJson ? { metaJson: frame.metaJson } : undefined,
+        );
+      } catch (err) {
+        postFrameError(port, msg.localFrame, err);
+      }
+    },
+    async processLayeredFrame(msg): Promise<void> {
+      postFrameError(port, msg.localFrame, new Error("Received layered_frame while worker is configured for fast single-device shot"));
+    },
+  };
+}
+
+function createLayeredShotState(
+  port: NonNullable<typeof parentPort>,
+  wasm: WasmPass2Bindings,
+  cfg: Pass2ShotConfig,
+  layered: Pass2LayeredWorkerConfig,
+  diskCache: Pass1Cache,
+): ActiveShotState {
+  const deviceCompositors: WasmVideoCompositorHandle[] = [];
+  let fastSingleCompositor: WasmVideoCompositorHandle | null = null;
+  try {
+    for (const d of layered.devices) {
+      deviceCompositors.push(new wasm.VideoCompositor(cfg.width, cfg.height, d.pass2ParamsJson));
+    }
+    fastSingleCompositor =
+      layered.fastSingleParamsJson && layered.staticBgRgb && layered.devices.length === 1
+        ? new wasm.VideoCompositor(cfg.width, cfg.height, layered.fastSingleParamsJson, layered.staticBgRgb)
+        : null;
+  } catch (err) {
+    for (const c of deviceCompositors) {
+      try {
+        c.free();
+      } catch {
+        // Ignore cleanup failure while unwinding partial initialization error.
+      }
+    }
+    if (fastSingleCompositor) {
+      try {
+        fastSingleCompositor.free();
+      } catch {
+        // Ignore cleanup failure while unwinding partial initialization error.
+      }
+    }
+    throw err;
+  }
+  const deviceScreenFxTrackers = layered.devices.map((d) =>
+    createScreenFxTracker(
+      d.screenDimKeyframes,
+      d.screenBlurKeyframes,
+      d.screenRedactRects,
+      d.screenScrimKeyframes,
+      d.screenScrimRgb,
+    ),
+  );
+  const fastSingleScreenFxTracker =
+    fastSingleCompositor && layered.devices[0]
+      ? createScreenFxTracker(
+          layered.devices[0].screenDimKeyframes,
+          layered.devices[0].screenBlurKeyframes,
+          layered.devices[0].screenRedactRects,
+          layered.devices[0].screenScrimKeyframes,
+          layered.devices[0].screenScrimRgb,
+        )
+      : null;
+  const cachedScreens: CachedWorkerScreen[] = layered.devices.map(() => ({
+    screenId: -2,
+    screenW: 0,
+    screenH: 0,
+  }));
+  const lastScreenIds = new Array<number>(layered.devices.length).fill(-2);
+  let fastLastScreenId = -2;
+  const refScale = computeReferenceScale(cfg.width, cfg.height);
+  return {
+    cfg,
+    free(): void {
+      for (const comp of deviceCompositors) comp.free();
+      fastSingleCompositor?.free();
+    },
+    async processFrame(msg): Promise<void> {
+      postFrameError(port, msg.localFrame, new Error("Received fast frame while worker is configured for layered shot"));
+    },
+    async processLayeredFrame(msg): Promise<void> {
+      try {
+        const localSec = msg.localFrame / Math.max(1, layered.fps);
+        const tRead = performance.now();
+        const frames: CachedPass1Frame[] = [];
+        for (let i = 0; i < layered.devices.length; i++) {
+          const ref = msg.layers[i]!;
+          const cached = cachedScreens[i]!;
+          if (ref.screenRgb !== undefined) {
+            cached.screenId = ref.screenId;
+            cached.screenRgb = ref.screenRgb;
+            cached.screenW = ref.screenW;
+            cached.screenH = ref.screenH;
+          } else if (ref.screenId !== cached.screenId) {
+            cached.screenId = ref.screenId;
+            cached.screenRgb = undefined;
+            cached.screenW = 0;
+            cached.screenH = 0;
+          }
+          let frame = ref.pass1;
+          if (!frame) {
+            const loaded = await diskCache.get(ref.step1Key, msg.localFrame);
+            if (!loaded) {
+              throw new Error(`Missing Step 1 cache entry for key=${ref.step1Key} frame=${msg.localFrame}`);
+            }
+            frame = loaded.frame;
+          }
+          frames.push(frame);
+        }
+        const readMs = performance.now() - tRead;
+        const layerMetaExtra = cfg.includeMetaJson
+          ? { layerMetaJsons: frames.map((f) => f.metaJson) }
+          : undefined;
+
+        if (fastSingleCompositor) {
+          const dev = layered.devices[0]!;
+          const cached0 = cachedScreens[0]!;
+          const opacity = dev.opacityKeyframes.length > 0
+            ? Math.max(0, Math.min(1, evaluateScalarKeyframes(dev.opacityKeyframes, localSec, 1)))
+            : 1;
+          const blurPx = dev.blurKeyframes.length > 0
+            ? Math.max(0, evaluateScalarKeyframes(dev.blurKeyframes, localSec, 0)) * refScale
+            : 0;
+          if (opacity >= 0.9999 && blurPx <= 0.4) {
+            fastLastScreenId = syncScreenTexture(
+              fastSingleCompositor,
+              fastLastScreenId,
+              cached0.screenId,
+              cached0.screenRgb,
+              cached0.screenW,
+              cached0.screenH,
+            );
+            if (fastSingleScreenFxTracker) {
+              syncScreenFx(fastSingleCompositor, fastSingleScreenFxTracker, localSec);
+            }
+            const fastRgb = fastSingleCompositor.composite_frame(
+              frames[0]!.metaJson,
+              frames[0]!.bodyRgba,
+              frames[0]!.screenAlpha,
+              frames[0]!.glassSpec,
+            );
+            postFrameResult(port, msg.localFrame, fastRgb, readMs, layerMetaExtra);
+            return;
+          }
+        }
+
+        const frameRgb = layered.staticBgRgb
+          ? Uint8Array.from(layered.staticBgRgb)
+          : renderBackgroundFromBaseRgb24(layered.baseBgRgb!, cfg.width, cfg.height, layered.backgroundOrbs, localSec);
+
+        for (let i = 0; i < layered.devices.length; i++) {
+          const dev = layered.devices[i]!;
+          const cached = cachedScreens[i]!;
+          const opacity = dev.opacityKeyframes.length > 0
+            ? Math.max(0, Math.min(1, evaluateScalarKeyframes(dev.opacityKeyframes, localSec, 1)))
+            : 1;
+          if (opacity <= 1e-4) continue;
+          const comp = deviceCompositors[i]!;
+          lastScreenIds[i] = syncScreenTexture(
+            comp,
+            lastScreenIds[i]!,
+            cached.screenId,
+            cached.screenRgb,
+            cached.screenW,
+            cached.screenH,
+          );
+          syncScreenFx(comp, deviceScreenFxTrackers[i]!, localSec);
+          const frame = frames[i]!;
+          let devRgba = comp.composite_frame(
+            frame.metaJson,
+            frame.bodyRgba,
+            frame.screenAlpha,
+            frame.glassSpec,
+          );
+          const bbox = parsePass1Bbox(frame.metaJson, cfg.width, cfg.height);
+          const blurPx = dev.blurKeyframes.length > 0
+            ? Math.max(0, evaluateScalarKeyframes(dev.blurKeyframes, localSec, 0)) * refScale
+            : 0;
+          let blendBbox = bbox;
+          if (blurPx > 0.4) {
+            devRgba = applyOpticalBlurRgba(devRgba, cfg.width, cfg.height, blurPx, bbox);
+            blendBbox = expandBboxForBlur(bbox, blurPx, cfg.width, cfg.height);
+          }
+          blendRgbaWithOpacityOverRgb24(frameRgb, devRgba, opacity, cfg.width, blendBbox);
+        }
+        postFrameResult(port, msg.localFrame, frameRgb, readMs, layerMetaExtra);
+      } catch (err) {
+        postFrameError(port, msg.localFrame, err);
+      }
+    },
+  };
+}
+
+function runPersistentWorkerLoop(
+  port: NonNullable<typeof parentPort>,
+  wasm: WasmPass2Bindings,
+  diskCache: Pass1Cache,
+): void {
+  let active: ActiveShotState | null = null;
+  let configErr: string | null = null;
+  let queue: Promise<void> = Promise.resolve();
+
+  port.on("message", (msg: Pass2WorkerMessage) => {
+    if (msg.type === "shutdown") {
+      queue = queue.finally(() => {
+        active?.free();
+        active = null;
+        configErr = null;
+        port.close();
+      });
+      return;
+    }
+    if (msg.type === "release_shot") {
+      queue = queue.then(() => {
+        active?.free();
+        active = null;
+        configErr = null;
+      });
+      return;
+    }
+    if (msg.type === "configure_shot") {
+      queue = queue.then(() => {
+        active?.free();
+        active = null;
+        configErr = null;
+        try {
+          active = msg.config.layered
+            ? createLayeredShotState(port, wasm, msg.config, msg.config.layered, diskCache)
+            : createFastShotState(port, wasm, msg.config, diskCache);
+        } catch (err) {
+          active?.free();
+          active = null;
+          configErr = err instanceof Error ? err.message : String(err);
+        }
+      });
+      return;
+    }
+    if (msg.type === "frame") {
+      queue = queue.then(async () => {
+        if (configErr !== null) {
+          postFrameError(port, msg.localFrame, new Error(`Pass 2 configure_shot failed: ${configErr}`));
+          return;
+        }
+        if (!active) {
+          postFrameError(port, msg.localFrame, new Error("Pass 2 persistent worker received frame before configure_shot"));
+          return;
+        }
+        await active.processFrame(msg);
+      });
+      return;
+    }
+    if (msg.type === "layered_frame") {
+      queue = queue.then(async () => {
+        if (configErr !== null) {
+          postFrameError(port, msg.localFrame, new Error(`Pass 2 configure_shot failed: ${configErr}`));
+          return;
+        }
+        if (!active) {
+          postFrameError(port, msg.localFrame, new Error("Pass 2 persistent worker received layered_frame before configure_shot"));
+          return;
+        }
+        await active.processLayeredFrame(msg);
+      });
+    }
+  });
+}
+
 function runPass2Worker(): void {
   const port = parentPort;
   if (!port) return;
   const init = workerData as Pass2WorkerInitData;
   const require = createRequire(import.meta.url);
   const wasm = require(path.join(PACKAGE_ROOT, "pkg", "vita_mockup_wasm.js")) as WasmPass2Bindings;
-  const diskCache = new Pass1Cache(init.cacheDir, 0, Number.MAX_SAFE_INTEGER);
+  const ramBytes = init.ramCacheBytes ?? (init.persistent ? 32 * 1024 * 1024 : 0);
+  const diskCache = new Pass1Cache(init.cacheDir, ramBytes, Number.MAX_SAFE_INTEGER);
+  if (init.persistent) {
+    runPersistentWorkerLoop(port, wasm, diskCache);
+    return;
+  }
   if (init.layered) {
     runLayeredWorkerLoop(port, wasm, init, init.layered, diskCache);
   } else {

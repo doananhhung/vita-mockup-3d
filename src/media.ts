@@ -367,20 +367,23 @@ export function buildScreenDecodeArgs(
   const endSec = segment?.endSec;
   const playbackRate = segment?.playbackRate ?? 1.0;
   const filters: string[] = [];
-  if (startSec > 0 || endSec !== undefined) {
-    const trimParts = [
-      ...(startSec > 0 ? [`start=${startSec.toFixed(6)}`] : []),
-      ...(endSec !== undefined ? [`end=${endSec.toFixed(6)}`] : []),
-    ];
-    filters.push(`trim=${trimParts.join(":")}`);
-  }
-  if (Math.abs(playbackRate - 1.0) > 1e-4) {
-    filters.push(`setpts=(PTS-STARTPTS)/${playbackRate.toFixed(6)}`);
-  } else if (startSec > 0 || endSec !== undefined) {
+  if (startSec > 0 || endSec !== undefined || Math.abs(playbackRate - 1.0) > 1e-4) {
     filters.push("setpts=PTS-STARTPTS");
   }
+  if (endSec !== undefined) {
+    const span = Math.max(1 / Math.max(1, targetFps), endSec - startSec);
+    filters.push(`trim=duration=${span.toFixed(6)}`);
+  }
+  if (Math.abs(playbackRate - 1.0) > 1e-4) {
+    filters.push(`setpts=PTS/${playbackRate.toFixed(6)}`);
+  }
   filters.push(`fps=${targetFps}`, `scale=${targetWidth}:${targetHeight}:flags=lanczos`, "format=rgb24");
-  return ["-v", "error", "-i", clipPath, "-vf", filters.join(","), "-fps_mode", "cfr", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"];
+  const args: string[] = ["-v", "error"];
+  if (startSec > 0) {
+    args.push("-ss", startSec.toFixed(6));
+  }
+  args.push("-i", clipPath, "-vf", filters.join(","), "-fps_mode", "cfr", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1");
+  return args;
 }
 
 /**
@@ -431,17 +434,15 @@ export function buildFootageDecodeArgs(options: FootageDecodeOptions): string[] 
   }
 
   const filters: string[] = [];
-  if (startSec > 0 || endSec !== undefined) {
-    const trimParts = [
-      ...(startSec > 0 ? [`start=${startSec.toFixed(6)}`] : []),
-      ...(endSec !== undefined ? [`end=${endSec.toFixed(6)}`] : []),
-    ];
-    filters.push(`trim=${trimParts.join(":")}`);
+  if (startSec > 0 || endSec !== undefined || Math.abs(playbackRate - 1.0) > 1e-4) {
+    filters.push("setpts=PTS-STARTPTS");
+  }
+  if (endSec !== undefined) {
+    const span = Math.max(1 / Math.max(1, options.targetFps), endSec - startSec);
+    filters.push(`trim=duration=${span.toFixed(6)}`);
   }
   if (Math.abs(playbackRate - 1.0) > 1e-4) {
-    filters.push(`setpts=(PTS-STARTPTS)/${playbackRate.toFixed(6)}`);
-  } else if (startSec > 0 || endSec !== undefined) {
-    filters.push("setpts=PTS-STARTPTS");
+    filters.push(`setpts=PTS/${playbackRate.toFixed(6)}`);
   }
   filters.push(`fps=${options.targetFps}`);
   const grade = options.grade;
@@ -475,9 +476,11 @@ export function buildFootageDecodeArgs(options: FootageDecodeOptions): string[] 
       "format=rgb24",
     );
   }
-  return [
-    "-v",
-    "error",
+  const args: string[] = ["-v", "error"];
+  if (startSec > 0) {
+    args.push("-ss", startSec.toFixed(6));
+  }
+  args.push(
     "-i",
     options.path,
     "-vf",
@@ -489,7 +492,8 @@ export function buildFootageDecodeArgs(options: FootageDecodeOptions): string[] 
     "-pix_fmt",
     "rgb24",
     "pipe:1",
-  ];
+  );
+  return args;
 }
 
 function buildFootagePostProcessor(
@@ -536,7 +540,8 @@ function buildFootagePostProcessor(
 }
 
 class ChunkQueue {
-  private readonly chunks: Buffer[] = [];
+  private chunks: Buffer[] = [];
+  private headIdx = 0;
   public bufferedBytes = 0;
 
   push(chunk: Buffer): void {
@@ -547,21 +552,27 @@ class ChunkQueue {
   pullExact(count: number): Buffer {
     const output = Buffer.allocUnsafe(count);
     let offset = 0;
-    while (offset < count) {
-      const head = this.chunks[0];
-      if (!head) break;
+    while (offset < count && this.headIdx < this.chunks.length) {
+      const head = this.chunks[this.headIdx]!;
       const need = count - offset;
       if (head.length <= need) {
         head.copy(output, offset);
         offset += head.length;
-        this.chunks.shift();
+        this.headIdx += 1;
       } else {
         head.copy(output, offset, 0, need);
-        this.chunks[0] = head.subarray(need);
+        this.chunks[this.headIdx] = head.subarray(need);
         offset += need;
       }
     }
     this.bufferedBytes -= count;
+    if (this.headIdx >= this.chunks.length) {
+      this.chunks.length = 0;
+      this.headIdx = 0;
+    } else if (this.headIdx >= 64 && this.headIdx * 2 >= this.chunks.length) {
+      this.chunks = this.chunks.slice(this.headIdx);
+      this.headIdx = 0;
+    }
     return output;
   }
 }
@@ -748,6 +759,7 @@ export function openRawVideoReadPipe(
   width: number,
   height: number,
   fps: number,
+  options?: { skipScale?: boolean },
 ): DecodedFrameStream {
   if (!videoPath || videoPath.trim() === "") {
     throw new Error("openRawVideoReadPipe requires a non-empty videoPath");
@@ -759,21 +771,37 @@ export function openRawVideoReadPipe(
     throw new Error(`Invalid raw video read fps: ${String(fps)}`);
   }
   const frameBytes = width * height * 3;
-  const args = [
-    "-v",
-    "error",
-    "-i",
-    videoPath,
-    "-vf",
-    `fps=${fps},scale=${width}:${height}:flags=lanczos,format=rgb24`,
-    "-fps_mode",
-    "cfr",
-    "-f",
-    "rawvideo",
-    "-pix_fmt",
-    "rgb24",
-    "pipe:1",
-  ];
+  const args = options?.skipScale
+    ? [
+        "-v",
+        "error",
+        "-i",
+        videoPath,
+        "-vf",
+        `fps=${fps},format=rgb24`,
+        "-fps_mode",
+        "cfr",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "rgb24",
+        "pipe:1",
+      ]
+    : [
+        "-v",
+        "error",
+        "-i",
+        videoPath,
+        "-vf",
+        `fps=${fps},scale=${width}:${height}:flags=lanczos,format=rgb24`,
+        "-fps_mode",
+        "cfr",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "rgb24",
+        "pipe:1",
+      ];
   const proc = spawn("ffmpeg", args, {
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -1545,24 +1573,62 @@ export async function inspectFootageMotion(
  * decontamination (zero dark-sky halo fringe), trims margins tightly (2% padding),
  * and optionally upscales cleanly via Lanczos (default minWidth 1024px).
  */
+const DEFAULT_MAX_INTERIOR_HOLE_AREA_RATIO = 0.04;
+
 export async function cleanOpaqueLogo(
   inputPath: string,
   outputPath: string,
-  options?: { tolerance?: number; upscaleMinWidth?: number },
+  options?: { tolerance?: number; upscaleMinWidth?: number; stripInteriorHoles?: boolean; maxHoleAreaRatio?: number },
 ): Promise<CleanLogoResult> {
   const tolerance = options?.tolerance ?? 32;
   const upscaleMinWidth = options?.upscaleMinWidth ?? 1024;
+  const stripInteriorHoles = options?.stripInteriorHoles === true;
+  const maxHoleAreaRatio = options?.maxHoleAreaRatio ?? DEFAULT_MAX_INTERIOR_HOLE_AREA_RATIO;
   if (!Number.isFinite(tolerance) || tolerance < 0 || tolerance > 255) {
     throw new Error(`Invalid cleanOpaqueLogo tolerance (${String(tolerance)}): expected [0, 255].`);
   }
   if (!Number.isFinite(upscaleMinWidth) || upscaleMinWidth < 0 || upscaleMinWidth > 4096) {
     throw new Error(`Invalid cleanOpaqueLogo upscaleMinWidth (${String(upscaleMinWidth)}): expected [0, 4096].`);
   }
+  if (!Number.isFinite(maxHoleAreaRatio) || maxHoleAreaRatio <= 0 || maxHoleAreaRatio > 0.5) {
+    throw new Error(`Invalid cleanOpaqueLogo maxHoleAreaRatio (${String(maxHoleAreaRatio)}): expected (0, 0.5].`);
+  }
 
   const info = await inspectMedia(inputPath);
-  const { width, height } = info;
   const cornerRgb: [number, number, number] = info.cornerRgb ?? [255, 255, 255];
-  const rgba = Buffer.from(await decodeFirstFrameRgba(inputPath, width, height));
+  let width = info.width;
+  let height = info.height;
+  let rgba: Buffer;
+  let preUpscaleFactor = 1;
+  if (upscaleMinWidth > 0 && info.width < upscaleMinWidth) {
+    const preW = Math.max(Math.round(upscaleMinWidth), Math.round(upscaleMinWidth * 1.15));
+    const preH = Math.max(1, Math.round((info.height * preW) / Math.max(1, info.width)));
+    preUpscaleFactor = preW / Math.max(1, info.width);
+    const { stdout } = await execFileAsync(
+      "ffmpeg",
+      [
+        "-v",
+        "error",
+        "-i",
+        inputPath,
+        "-vf",
+        `scale=${preW}:${preH}:flags=bicubic,format=rgba`,
+        "-frames:v",
+        "1",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "rgba",
+        "pipe:1",
+      ],
+      { encoding: "buffer", maxBuffer: preW * preH * 4 + 4096 },
+    );
+    width = preW;
+    height = preH;
+    rgba = Buffer.from(stdout);
+  } else {
+    rgba = Buffer.from(await decodeFirstFrameRgba(inputPath, width, height));
+  }
   const [refR, refG, refB] = cornerRgb;
 
   const total = width * height;
@@ -1609,57 +1675,132 @@ export async function cleanOpaqueLogo(
     }
     const x = idx % width;
     const y = (idx - x) / width;
-    const neighbors: Array<[number, number]> = [
-      [x - 1, y],
-      [x + 1, y],
-      [x, y - 1],
-      [x, y + 1],
-    ];
-    for (const [nx, ny] of neighbors) {
-      if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
-      const nIdx = ny * width + nx;
-      if (visited[nIdx]) continue;
-      visited[nIdx] = 1;
-      const a = rgba[nIdx * 4 + 3] ?? 255;
-      if (a < 250 || colorDist(nIdx) <= tolerance) {
-        queue[tail++] = nIdx;
+    if (x > 0) {
+      const nIdx = idx - 1;
+      if (!visited[nIdx]) {
+        visited[nIdx] = 1;
+        const a = rgba[nIdx * 4 + 3] ?? 255;
+        if (a < 250 || colorDist(nIdx) <= tolerance) queue[tail++] = nIdx;
+      }
+    }
+    if (x + 1 < width) {
+      const nIdx = idx + 1;
+      if (!visited[nIdx]) {
+        visited[nIdx] = 1;
+        const a = rgba[nIdx * 4 + 3] ?? 255;
+        if (a < 250 || colorDist(nIdx) <= tolerance) queue[tail++] = nIdx;
+      }
+    }
+    if (y > 0) {
+      const nIdx = idx - width;
+      if (!visited[nIdx]) {
+        visited[nIdx] = 1;
+        const a = rgba[nIdx * 4 + 3] ?? 255;
+        if (a < 250 || colorDist(nIdx) <= tolerance) queue[tail++] = nIdx;
+      }
+    }
+    if (y + 1 < height) {
+      const nIdx = idx + width;
+      if (!visited[nIdx]) {
+        visited[nIdx] = 1;
+        const a = rgba[nIdx * 4 + 3] ?? 255;
+        if (a < 250 || colorDist(nIdx) <= tolerance) queue[tail++] = nIdx;
       }
     }
   }
 
-  // Soft 1px alpha feather + RGB color decontamination on boundary pixels touching stripped bg
+  if (stripInteriorHoles) {
+    const holeTol = tolerance * 0.75;
+    const maxHoleArea = Math.floor(total * maxHoleAreaRatio);
+    const holeVisited = new Uint8Array(total);
+    for (let startIdx = 0; startIdx < total; startIdx++) {
+      if (visited[startIdx] || holeVisited[startIdx] || removed[startIdx]) continue;
+      if ((rgba[startIdx * 4 + 3] ?? 255) < 250) continue;
+      if (colorDist(startIdx) > holeTol) continue;
+      let cHead = 0;
+      let cTail = 0;
+      holeVisited[startIdx] = 1;
+      queue[cTail++] = startIdx;
+      while (cHead < cTail) {
+        const cur = queue[cHead++]!;
+        const cx = cur % width;
+        const cy = (cur - cx) / width;
+        if (cx > 0) {
+          const n = cur - 1;
+          if (!removed[n] && !holeVisited[n] && (rgba[n * 4 + 3] ?? 255) >= 250 && colorDist(n) <= holeTol) {
+            holeVisited[n] = 1;
+            queue[cTail++] = n;
+          }
+        }
+        if (cx + 1 < width) {
+          const n = cur + 1;
+          if (!removed[n] && !holeVisited[n] && (rgba[n * 4 + 3] ?? 255) >= 250 && colorDist(n) <= holeTol) {
+            holeVisited[n] = 1;
+            queue[cTail++] = n;
+          }
+        }
+        if (cy > 0) {
+          const n = cur - width;
+          if (!removed[n] && !holeVisited[n] && (rgba[n * 4 + 3] ?? 255) >= 250 && colorDist(n) <= holeTol) {
+            holeVisited[n] = 1;
+            queue[cTail++] = n;
+          }
+        }
+        if (cy + 1 < height) {
+          const n = cur + width;
+          if (!removed[n] && !holeVisited[n] && (rgba[n * 4 + 3] ?? 255) >= 250 && colorDist(n) <= holeTol) {
+            holeVisited[n] = 1;
+            queue[cTail++] = n;
+          }
+        }
+      }
+      if (cTail <= maxHoleArea) {
+        for (let k = 0; k < cTail; k++) {
+          const rIdx = queue[k]!;
+          removed[rIdx] = 1;
+          rgba[rIdx * 4 + 3] = 0;
+          strippedPixels += 1;
+        }
+      }
+    }
+  }
+
+  // Soft alpha feather + RGB color decontamination on boundary pixels touching stripped bg
   // so compositing light/teal logos over dark footage shows zero white halo fringe.
   const featherTol = tolerance * 2.6;
+  const featherPasses = preUpscaleFactor >= 2.0 ? 2 : 1;
   const bgLum = 0.2126 * refR + 0.7152 * refG + 0.0722 * refB;
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      const idx = y * width + x;
-      if (removed[idx]) continue;
-      const off = idx * 4;
-      const a = rgba[off + 3] ?? 255;
-      if (a === 0) continue;
-      const touchesBg =
-        (x > 0 && removed[idx - 1]) ||
-        (x + 1 < width && removed[idx + 1]) ||
-        (y > 0 && removed[idx - width]) ||
-        (y + 1 < height && removed[idx + width]);
-      if (!touchesBg) continue;
-      const dist = colorDist(idx);
-      if (dist <= featherTol) {
-        const factor = Math.max(0.18, Math.min(1, dist / Math.max(1, featherTol)));
-        const r = rgba[off] ?? 0;
-        const g = rgba[off + 1] ?? 0;
-        const b = rgba[off + 2] ?? 0;
-        if (factor < 0.99 && bgLum > 180) {
-          // Un-premultiply bright background bleed using nearest opaque interior neighbor when safer.
-          const deR = Math.round((r - (1 - factor) * refR) / factor);
-          const deG = Math.round((g - (1 - factor) * refG) / factor);
-          const deB = Math.round((b - (1 - factor) * refB) / factor);
-          rgba[off] = Math.max(0, Math.min(255, deR));
-          rgba[off + 1] = Math.max(0, Math.min(255, deG));
-          rgba[off + 2] = Math.max(0, Math.min(255, deB));
+  for (let pass = 0; pass < featherPasses; pass++) {
+    const passTol = pass === 0 ? featherTol : featherTol * 0.65;
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const idx = y * width + x;
+        if (removed[idx]) continue;
+        const off = idx * 4;
+        const a = rgba[off + 3] ?? 255;
+        if (a === 0) continue;
+        const touchesBg =
+          (x > 0 && (removed[idx - 1] || rgba[(idx - 1) * 4 + 3]! < 200)) ||
+          (x + 1 < width && (removed[idx + 1] || rgba[(idx + 1) * 4 + 3]! < 200)) ||
+          (y > 0 && (removed[idx - width] || rgba[(idx - width) * 4 + 3]! < 200)) ||
+          (y + 1 < height && (removed[idx + width] || rgba[(idx + width) * 4 + 3]! < 200));
+        if (!touchesBg) continue;
+        const dist = colorDist(idx);
+        if (dist <= passTol) {
+          const factor = Math.max(0.18, Math.min(1, dist / Math.max(1, passTol)));
+          const r = rgba[off] ?? 0;
+          const g = rgba[off + 1] ?? 0;
+          const b = rgba[off + 2] ?? 0;
+          if (factor < 0.99 && bgLum > 180) {
+            const deR = Math.round((r - (1 - factor) * refR) / factor);
+            const deG = Math.round((g - (1 - factor) * refG) / factor);
+            const deB = Math.round((b - (1 - factor) * refB) / factor);
+            rgba[off] = Math.max(0, Math.min(255, deR));
+            rgba[off + 1] = Math.max(0, Math.min(255, deG));
+            rgba[off + 2] = Math.max(0, Math.min(255, deB));
+          }
+          rgba[off + 3] = Math.round(a * factor);
         }
-        rgba[off + 3] = Math.round(a * factor);
       }
     }
   }

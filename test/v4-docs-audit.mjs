@@ -15,6 +15,8 @@ const AUDITED_FILES = [
   "assets/guides/storytelling-and-copy.md",
   "assets/guides/audio-and-music.md",
   "assets/guides/typography.md",
+  "assets/guides/camera-and-shots.md",
+  "assets/guides/recipes.md",
   ".agents/skills/verify-project/SKILL.md",
 ];
 
@@ -37,13 +39,22 @@ const FORBIDDEN_PATTERNS = [
   { label: "stale v5.0.0-rc.1 tarball URL/name", regex: /vita-mockup-3d-5\.0\.0-rc\.1\.tgz/ },
   { label: "stale v5.0.0-rc.2 tarball URL/name", regex: /vita-mockup-3d-5\.0\.0-rc\.2\.tgz/ },
   { label: "stale v5.0.0 tarball URL/name", regex: /vita-mockup-3d-5\.0\.0\.tgz/ },
+  { label: "stale v5.1.0 tarball URL/name", regex: /vita-mockup-3d-5\.1\.0\.tgz/ },
+  { label: "brand leak Green SM", regex: /Green\s*SM/i, excludeFiles: [".agents/skills/verify-project/SKILL.md"] },
+  { label: "brand leak VinFast", regex: /VinFast/i },
+  { label: "domain leak car.jpg", regex: /car\.jpg/i },
+  { label: "domain leak wheel.jpg", regex: /wheel\.jpg/i },
+  { label: "domain leak cabin.mp4", regex: /cabin\.mp4/i },
+  { label: "domain leak Green SM insurance copy", regex: /BẢO HIỂM|2\.000đ\/chuyến|500\.000\.000đ/i },
+  { label: "cliche fintech recipe copy", regex: /Chuyển tiền quốc tế|Mở tài khoản miễn phí/i },
+  { label: "stock BGM prompt leak", regex: /soft Rhodes piano|light brush drums/i },
   { label: "forbidden budget-conscious credit cap phrasing", regex: /budget-conscious/i },
   { label: "forbidden 1 focused Diffusion cap phrasing", regex: /1 focused Diffusion/i },
   { label: "forbidden file:/// URI inside workspace doc", regex: /file:\/\/\//i },
 ];
 
 const REQUIRED_DOC_SET_MARKERS = [
-  { label: "v5.1.0 version marker", test: (text) => text.includes("v5.1.0") },
+  { label: "v5.2.0 version marker", test: (text) => text.includes("v5.2.0") },
   { label: "hero_large framing preset", test: (text) => text.includes("hero_large") },
   { label: "top_bleed_macro framing preset", test: (text) => text.includes("top_bleed_macro") },
   { label: "tactile_card popout style", test: (text) => text.includes("tactile_card") },
@@ -72,9 +83,9 @@ const REQUIRED_DOC_SET_MARKERS = [
   { label: "likelyOpaqueCard hygiene field", test: (text) => text.includes("likelyOpaqueCard") },
   { label: "cinemaRecommendation hygiene field", test: (text) => text.includes("cinemaRecommendation") },
   { label: "time_of_day lighting continuity rule", test: (text) => text.includes("time_of_day") },
-  { label: "AI gear selector audit rule", test: (text) => /gear\/mode/i.test(text) },
+  { label: "physical/state logic audit rule", test: (text) => /physical and state logic|physical\/state logic/i.test(text) },
   { label: "resolveAdaptiveStoryAxes helper", test: (text) => text.includes("resolveAdaptiveStoryAxes") },
-  { label: "VinFast reference fidelity example", test: (text) => text.includes("VinFast") },
+  { label: "subject to preserve reference fidelity rule", test: (text) => text.includes("subject to preserve") && text.includes("firstFrame") },
   {
     label: "post-delivery optional suggestion guidance",
     test: (text) => text.toLowerCase().includes("post-delivery optional suggestion"),
@@ -86,7 +97,7 @@ const REQUIRED_DOC_SET_MARKERS = [
 ];
 
 const VERIFY_RUNBOOK_REQUIRED = [
-  "vita-mockup-3d-5.1.0.tgz",
+  "vita-mockup-3d-5.2.0.tgz",
   "v4-audio-media-voice.mjs",
   "v4-text-fx.mjs",
   "v4-core-contract.mjs",
@@ -94,6 +105,8 @@ const VERIFY_RUNBOOK_REQUIRED = [
   "v4-docs-audit.mjs",
   "v5-cinema-hybrid.mjs",
   "v51-tactile-macro.mjs",
+  "v52-detemplate.mjs",
+  "v52-render-speed.mjs",
   "v31-ui-analyzer.mjs",
   "v31-story-grammar.mjs",
 ];
@@ -113,6 +126,7 @@ async function run() {
     const lines = text.split(/\r?\n/);
     const collapsed = text.replace(/\s+/g, " ");
     for (const rule of FORBIDDEN_PATTERNS) {
+      if (rule.excludeFiles?.includes(relPath)) continue;
       if (rule.normalizeWhitespace) {
         const hit = collapsed.match(rule.regex);
         if (hit) {
@@ -145,7 +159,16 @@ async function run() {
     }
   }
 
-  const agentGuideBytes = Buffer.byteLength(contents.get("AGENT_GUIDE.md") ?? "", "utf8");
+  const agentGuideText = contents.get("AGENT_GUIDE.md") ?? "";
+  if (agentGuideText.includes('"sourceUvRect"') || agentGuideText.includes('"tapRipple"')) {
+    failures.push("[FORBIDDEN] AGENT_GUIDE.md must not include copy-paste uiPopout/tapRipple JSON snippets");
+  }
+  const recipesText = contents.get("assets/guides/recipes.md") ?? "";
+  if (recipesText.includes('"schemaVersion"')) {
+    failures.push("[FORBIDDEN] assets/guides/recipes.md must not include copy-paste JSON scene templates");
+  }
+
+  const agentGuideBytes = Buffer.byteLength(agentGuideText, "utf8");
   if (agentGuideBytes > 12000) {
     failures.push(`[SIZE] AGENT_GUIDE.md is ${agentGuideBytes} bytes (must be <= 12000 bytes so 1 sandbox cat never truncates it)`);
   }

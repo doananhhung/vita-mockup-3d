@@ -438,6 +438,11 @@ export const uiPopoutConfigSchema = z.object({
   popScale: z.number().positive().max(4).default(1.07),
   liftXPx: z.number().finite().default(0),
   liftYPx: z.number().finite().default(0),
+  zLiftMeters: z.number().min(0).max(0.15).default(0.012),
+  thicknessMeters: z.number().min(0).max(0.02).default(0.0022),
+  sideEdgeRgb: rgbTupleSchema.optional(),
+  autoScreenDim: z.number().min(0).max(0.85).default(0),
+  sheenOpacity: z.number().min(0).max(0.5).default(0),
   widthRatio: z.number().min(0.05).max(1.2).optional(),
   radiusPx: z.number().min(0).max(128).default(16),
   borderRgb: rgbTupleSchema.optional(),
@@ -461,6 +466,11 @@ export interface UiPopoutOverlayConfig {
   popScale: number;
   liftXPx: number;
   liftYPx: number;
+  zLiftMeters?: number;
+  thicknessMeters?: number;
+  sideEdgeRgb?: [number, number, number];
+  autoScreenDim?: number;
+  sheenOpacity?: number;
   widthRatio?: number;
   radiusPx: number;
   borderRgb?: [number, number, number];
@@ -797,7 +807,19 @@ export const overlayBackdropSchema = z.object({
   opacity: z.number().min(0).max(1).default(0.55),
   radiusPx: z.number().min(0).max(64).default(16),
   paddingPx: z.number().min(0).max(48).default(18),
+  borderRgb: rgbTupleSchema.optional(),
+  borderWidthPx: z.number().min(0).max(12).default(0),
+  borderOpacity: z.number().min(0).max(1).default(0.35),
 });
+
+export const overlayBadgeStyleSchema = z.enum(["soft", "glass_pill"]);
+export type OverlayBadgeStyle = z.infer<typeof overlayBadgeStyleSchema>;
+
+export const overlayTextGradientSchema = z.object({
+  topRgb: rgbTupleSchema,
+  bottomRgb: rgbTupleSchema,
+});
+export type OverlayTextGradient = z.infer<typeof overlayTextGradientSchema>;
 
 export const overlaySchema = z
   .object({
@@ -820,6 +842,8 @@ export const overlaySchema = z
     uppercase: z.boolean().default(false),
     textShadow: z.boolean().default(false),
     buttonShape: overlayButtonShapeSchema.optional(),
+    badgeStyle: overlayBadgeStyleSchema.default("soft"),
+    textGradient: overlayTextGradientSchema.optional(),
     colorRgb: rgbTupleSchema.optional(),
     accentRgb: rgbTupleSchema.optional(),
     align: z.enum(["left", "center", "right"]).optional(),
@@ -1441,8 +1465,11 @@ export interface ResolvedOverlay {
   uppercase: boolean;
   textShadow: boolean;
   buttonShape: OverlayButtonShape;
+  badgeStyle: OverlayBadgeStyle;
+  textGradient?: OverlayTextGradient;
   colorRgb: [number, number, number];
   accentRgb: [number, number, number];
+  hasExplicitAccentRgb?: boolean;
   align: "left" | "center" | "right";
   maxWidthRatio?: number;
   maxHeightPx?: number;
@@ -1483,6 +1510,9 @@ export interface ResolvedOverlay {
     opacity: number;
     radiusPx: number;
     paddingPx: number;
+    borderRgb?: [number, number, number];
+    borderWidthPx: number;
+    borderOpacity: number;
   };
   enterAnimation: OverlayAnimationId;
   exitAnimation: OverlayAnimationId;
@@ -1859,7 +1889,12 @@ function resolveOverlayStyleDefaults(
       : item.kind === "callout" || item.kind === "callout_pointer"
         ? [15, 23, 42]
         : [248, 250, 252];
-  const defaultAccent: [number, number, number] = item.kind === "cta_pill" ? preset.ctaFillRgb : [34, 197, 94];
+  const defaultAccent: [number, number, number] =
+    item.kind === "cta_pill"
+      ? preset.ctaFillRgb
+      : item.kind === "badge"
+        ? (item.colorRgb ? [item.colorRgb[0], item.colorRgb[1], item.colorRgb[2]] : defaultColor)
+        : [34, 197, 94];
   const plainText = (item.text ?? "").replace(/\*/g, "").trim();
   const isAllCapsText = item.uppercase || (plainText.length >= 4 && plainText === plainText.toUpperCase() && plainText !== plainText.toLowerCase());
   const isAllCapsVietnamese = isAllCapsText && VIETNAMESE_DIACRITIC_RE.test(plainText);
@@ -1907,6 +1942,11 @@ function cloneOverlayUiPopout(cfg: OverlayConfig["uiPopout"]): UiPopoutOverlayCo
     popScale: cfg.popScale,
     liftXPx: cfg.liftXPx,
     liftYPx: cfg.liftYPx,
+    ...(cfg.zLiftMeters !== undefined ? { zLiftMeters: cfg.zLiftMeters } : {}),
+    ...(cfg.thicknessMeters !== undefined ? { thicknessMeters: cfg.thicknessMeters } : {}),
+    ...(cfg.sideEdgeRgb !== undefined ? { sideEdgeRgb: cloneRgbTuple(cfg.sideEdgeRgb) } : {}),
+    ...(cfg.autoScreenDim !== undefined ? { autoScreenDim: cfg.autoScreenDim } : {}),
+    ...(cfg.sheenOpacity !== undefined ? { sheenOpacity: cfg.sheenOpacity } : {}),
     ...(cfg.widthRatio !== undefined ? { widthRatio: cfg.widthRatio } : {}),
     radiusPx: cfg.radiusPx,
     ...(cfg.borderRgb !== undefined ? { borderRgb: cloneRgbTuple(cfg.borderRgb) } : {}),
@@ -2192,7 +2232,18 @@ function toResolvedOverlay(
     ...(normalizedText !== undefined ? { text: normalizedText } : {}),
     ...(item.imagePath !== undefined ? { imagePath: item.imagePath } : {}),
     ...(item.fontPath !== undefined ? { fontPath: item.fontPath } : {}),
-    ...style, uppercase: item.uppercase, textShadow: item.textShadow,
+    ...style,
+    ...(item.accentRgb !== undefined ? { hasExplicitAccentRgb: true } : {}),
+    badgeStyle: item.badgeStyle,
+    ...(item.textGradient
+      ? {
+          textGradient: {
+            topRgb: cloneRgbTuple(item.textGradient.topRgb),
+            bottomRgb: cloneRgbTuple(item.textGradient.bottomRgb),
+          },
+        }
+      : {}),
+    uppercase: item.uppercase, textShadow: item.textShadow,
     ...(item.maxWidthRatio !== undefined ? { maxWidthRatio: item.maxWidthRatio } : {}),
     ...(item.maxHeightPx !== undefined ? { maxHeightPx: item.maxHeightPx } : {}),
     ...(item.paddingXPx !== undefined ? { paddingXPx: item.paddingXPx } : {}),
@@ -2225,7 +2276,19 @@ function toResolvedOverlay(
     ...(item.wordTimingsSec !== undefined ? { wordTimingsSec: [...item.wordTimingsSec] } : {}),
     wordRevealDurationSec: item.wordRevealDurationSec,
     clipToShotTransition: item.clipToShotTransition,
-    ...(item.backdrop ? { backdrop: { ...item.backdrop, colorRgb: cloneRgbTuple(item.backdrop.colorRgb) } } : {}),
+    ...(item.backdrop
+      ? {
+          backdrop: {
+            colorRgb: cloneRgbTuple(item.backdrop.colorRgb),
+            opacity: item.backdrop.opacity,
+            radiusPx: item.backdrop.radiusPx,
+            paddingPx: item.backdrop.paddingPx,
+            ...(item.backdrop.borderRgb !== undefined ? { borderRgb: cloneRgbTuple(item.backdrop.borderRgb) } : {}),
+            borderWidthPx: item.backdrop.borderWidthPx,
+            borderOpacity: item.backdrop.borderOpacity,
+          },
+        }
+      : {}),
     enterAnimation: item.enterAnimation, exitAnimation: item.exitAnimation,
     enterDurationSec: item.enterDurationSec, exitDurationSec: item.exitDurationSec,
   };

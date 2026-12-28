@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { stat } from "node:fs/promises";
 import { promisify } from "node:util";
 import { z } from "zod";
@@ -6,6 +6,14 @@ import type { AudioConfigV2, NormalizedTimeline, SfxTrackConfig } from "./schema
 import { resolveSfxPresetPath } from "./sfx-presets.js";
 
 const execFileAsync = promisify(execFile);
+
+export interface LoudnormMeasuredParams {
+  measuredI: string;
+  measuredTp: string;
+  measuredLra: string;
+  measuredThresh: string;
+  offset: string;
+}
 
 const ffprobeAudioSchema = z.object({
   streams: z
@@ -325,9 +333,12 @@ function appendFinalAudioMix(
   filterParts: string[],
   mixInputs: string[],
   normalizeLoudness: boolean,
+  loudnormMeasured?: LoudnormMeasuredParams,
 ): string {
   const postChain = normalizeLoudness
-    ? "alimiter=limit=0.95,loudnorm=I=-14:TP=-1.5:LRA=11,aformat=sample_rates=48000:channel_layouts=stereo"
+    ? loudnormMeasured
+      ? `alimiter=limit=0.95,loudnorm=I=-14:TP=-1.5:LRA=11:measured_I=${loudnormMeasured.measuredI}:measured_TP=${loudnormMeasured.measuredTp}:measured_LRA=${loudnormMeasured.measuredLra}:measured_thresh=${loudnormMeasured.measuredThresh}:offset=${loudnormMeasured.offset}:linear=true,aformat=sample_rates=48000:channel_layouts=stereo`
+      : "alimiter=limit=0.95,loudnorm=I=-14:TP=-1.5:LRA=11,aformat=sample_rates=48000:channel_layouts=stereo"
     : "alimiter=limit=0.95";
   if (mixInputs.length === 1) {
     filterParts.push(`${mixInputs[0]!}${postChain}[a_out]`);
@@ -388,6 +399,7 @@ export function buildAudioFilterGraph(params: {
   audioConfig?: AudioConfigV2;
   footageAudioSources?: FootageAudioSource[];
   baseInputIndex: number;
+  loudnormMeasured?: LoudnormMeasuredParams;
 }): AudioFilterGraphResult {
   const inputArgs: string[] = [];
   const filterParts: string[] = [];
@@ -419,6 +431,134 @@ export function buildAudioFilterGraph(params: {
   if (mixInputs.length === 0) {
     return { inputArgs: [], filterParts: [], mapAudioLabel: null, activeTracks: [], duckingApplied: false };
   }
-  const mapAudioLabel = appendFinalAudioMix(filterParts, mixInputs, Boolean(params.audioConfig?.normalizeLoudness));
+  const mapAudioLabel = appendFinalAudioMix(
+    filterParts,
+    mixInputs,
+    Boolean(params.audioConfig?.normalizeLoudness),
+    params.loudnormMeasured,
+  );
   return { inputArgs, filterParts, mapAudioLabel, activeTracks, duckingApplied: willDuck };
+}
+
+const LOUDNORM_TIMEOUT_MS = 60_000;
+const LOUDNORM_MAX_STDERR_BYTES = 64 * 1024;
+
+/**
+ * Runs Pass 1 of broadcast 2-pass FFmpeg `loudnorm` (`I=-14:TP=-1.5:LRA=11`) across the
+ * assembled audio mix. Returns `null` when audio is empty or unmeasurably silent (`-inf`).
+ * Invokes `onWarning` (or `console.warn`) on actual FFmpeg/parse failures so errors are never swallowed silently.
+ */
+export async function measureAudioLoudnormPass1(params: {
+  outputDurationSec: number;
+  clipAudioSource?: { path: string; startSec: number };
+  audioConfig?: AudioConfigV2;
+  footageAudioSources?: FootageAudioSource[];
+  onWarning?: (message: string) => void;
+}): Promise<LoudnormMeasuredParams | null> {
+  if (!params.audioConfig?.normalizeLoudness) return null;
+  const emitWarning = (msg: string): void => {
+    if (params.onWarning) params.onWarning(msg);
+    else console.warn(`[vita-mockup-3d] ${msg}`);
+  };
+  const preGraph = buildAudioFilterGraph({
+    outputDurationSec: params.outputDurationSec,
+    ...(params.clipAudioSource ? { clipAudioSource: params.clipAudioSource } : {}),
+    audioConfig: { ...params.audioConfig, normalizeLoudness: false },
+    ...(params.footageAudioSources && params.footageAudioSources.length > 0
+      ? { footageAudioSources: params.footageAudioSources }
+      : {}),
+    baseInputIndex: 0,
+  });
+  if (!preGraph.mapAudioLabel || preGraph.inputArgs.length === 0) return null;
+  const measureParts = [
+    ...preGraph.filterParts,
+    `${preGraph.mapAudioLabel}loudnorm=I=-14:TP=-1.5:LRA=11:print_format=json[a_meas]`,
+  ];
+  const args = [
+    "-hide_banner",
+    "-v",
+    "info",
+    "-nostats",
+    ...preGraph.inputArgs,
+    "-filter_complex",
+    measureParts.join(";"),
+    "-map",
+    "[a_meas]",
+    "-f",
+    "null",
+    "-",
+  ];
+  try {
+    const stderr = await new Promise<string>((resolve, reject) => {
+      const proc = spawn("ffmpeg", args, { stdio: ["ignore", "ignore", "pipe"] });
+      let buf = "";
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        proc.kill("SIGKILL");
+        reject(new Error(`loudnorm pass1 timed out after ${LOUDNORM_TIMEOUT_MS}ms`));
+      }, LOUDNORM_TIMEOUT_MS);
+      proc.stderr.on("data", (chunk: Buffer) => {
+        buf += chunk.toString("utf8");
+        if (buf.length > LOUDNORM_MAX_STDERR_BYTES) {
+          buf = buf.slice(buf.length - LOUDNORM_MAX_STDERR_BYTES);
+        }
+      });
+      proc.on("error", (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(err);
+      });
+      proc.on("close", (code) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (code === 0) resolve(buf);
+        else reject(new Error(`loudnorm pass1 exited ${code}: ${buf.trim().slice(-400)}`));
+      });
+    });
+    const start = stderr.lastIndexOf("{");
+    const end = stderr.lastIndexOf("}");
+    if (start === -1 || end === -1 || end <= start) {
+      emitWarning("loudnorm pass1 returned no JSON summary; falling back to 1-pass loudnorm.");
+      return null;
+    }
+    const raw = JSON.parse(stderr.slice(start, end + 1)) as {
+      input_i?: string;
+      input_tp?: string;
+      input_lra?: string;
+      input_thresh?: string;
+      target_offset?: string;
+    };
+    const isSilentInf =
+      raw.input_i?.trim() === "-inf" ||
+      raw.input_tp?.trim() === "-inf" ||
+      raw.input_thresh?.trim() === "-inf";
+    if (isSilentInf) {
+      return null;
+    }
+    const nums = [
+      Number(raw.input_i),
+      Number(raw.input_tp),
+      Number(raw.input_lra),
+      Number(raw.input_thresh),
+      Number(raw.target_offset),
+    ];
+    if (!nums.every((n) => Number.isFinite(n))) {
+      emitWarning(`loudnorm pass1 returned non-finite measurements (${JSON.stringify(raw)}); falling back to 1-pass loudnorm.`);
+      return null;
+    }
+    return {
+      measuredI: nums[0]!.toFixed(2),
+      measuredTp: nums[1]!.toFixed(2),
+      measuredLra: nums[2]!.toFixed(2),
+      measuredThresh: nums[3]!.toFixed(2),
+      offset: nums[4]!.toFixed(2),
+    };
+  } catch (err) {
+    emitWarning(`loudnorm pass1 failed (${err instanceof Error ? err.message : String(err)}); falling back to 1-pass loudnorm.`);
+    return null;
+  }
 }

@@ -27,6 +27,8 @@ export interface OverlayScreenContext {
   deviceId: string;
   homographyPxToUv: readonly number[];
   visible: boolean;
+  screenToPxClip?: readonly number[];
+  normalPxClip?: readonly number[];
   screenRgb?: Uint8Array;
   screenWidth: number;
   screenHeight: number;
@@ -97,6 +99,12 @@ export interface PopoutCanvasContext2DLike {
     y1: number,
     r1: number,
   ): PopoutCanvasGradientLike;
+  createLinearGradient?(
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+  ): PopoutCanvasGradientLike;
   drawImage(image: PopoutDrawableLike, dx: number, dy: number, dw: number, dh: number): void;
   getImageData?(sx: number, sy: number, sw: number, sh: number): PopoutImageDataLike;
   putImageData?(imgData: PopoutPutImageDataLike, dx: number, dy: number): void;
@@ -109,6 +117,11 @@ export interface UiPopoutConfig {
   popScale?: number;
   liftXPx?: number;
   liftYPx?: number;
+  zLiftMeters?: number;
+  thicknessMeters?: number;
+  sideEdgeRgb?: RgbTuple;
+  autoScreenDim?: number;
+  sheenOpacity?: number;
   widthRatio?: number;
   radiusPx?: number;
   borderRgb?: RgbTuple;
@@ -147,6 +160,10 @@ const DEFAULT_SHADOW_STRENGTH = 1.0;
 const DEFAULT_SHADOW_OFFSET_X_PX = 12;
 const DEFAULT_SHADOW_OFFSET_Y_PX = 28;
 const DEFAULT_SHADOW_BLUR_PX = 52;
+const DEFAULT_Z_LIFT_METERS = 0.012;
+const DEFAULT_THICKNESS_METERS = 0.0022;
+const DEFAULT_SIDE_EDGE_RGB: RgbTuple = [30, 36, 48];
+const SCREEN_DIM_CORNER_RADIUS_RATIO = 0.148;
 const SINGULAR_EPSILON = 1e-12;
 const LOCAL_UNIT_QUAD: Quad2D = [
   [0, 0],
@@ -186,6 +203,44 @@ function isFiniteMat3(m: readonly number[]): boolean {
     if (!Number.isFinite(m[i]!)) return false;
   }
   return true;
+}
+
+function isFiniteVec3(v: readonly number[] | undefined): v is readonly [number, number, number] {
+  return Array.isArray(v) && v.length === 3 && Number.isFinite(v[0]) && Number.isFinite(v[1]) && Number.isFinite(v[2]);
+}
+
+function projectUvZToPx(
+  m: readonly number[],
+  n: readonly number[],
+  u: number,
+  v: number,
+  zMeters: number,
+): Point2D | null {
+  const xClip = m[0]! * u + m[1]! * v + m[2]! + n[0]! * zMeters;
+  const yClip = m[3]! * u + m[4]! * v + m[5]! + n[1]! * zMeters;
+  const wClip = m[6]! * u + m[7]! * v + m[8]! + n[2]! * zMeters;
+  if (!Number.isFinite(wClip) || Math.abs(wClip) < SINGULAR_EPSILON) return null;
+  const px = xClip / wClip;
+  const py = yClip / wClip;
+  if (!Number.isFinite(px) || !Number.isFinite(py)) return null;
+  return [px, py];
+}
+
+function projectUvRectAtZ(
+  m: readonly number[],
+  n: readonly number[],
+  u0: number,
+  v0: number,
+  uw: number,
+  vh: number,
+  zMeters: number,
+): Quad2D | null {
+  const c0 = projectUvZToPx(m, n, u0, v0, zMeters);
+  const c1 = projectUvZToPx(m, n, u0 + uw, v0, zMeters);
+  const c2 = projectUvZToPx(m, n, u0 + uw, v0 + vh, zMeters);
+  const c3 = projectUvZToPx(m, n, u0, v0 + vh, zMeters);
+  if (!c0 || !c1 || !c2 || !c3) return null;
+  return [c0, c1, c2, c3];
 }
 
 function detMat3RowMajor(m: readonly number[]): number {
@@ -515,6 +570,18 @@ function validatePopoutInputs(params: UiPopoutMeasureParams): {
   if (params.shadowBlurPx !== undefined && (!Number.isFinite(params.shadowBlurPx) || params.shadowBlurPx < 0)) {
     throw new Error(`Invalid shadowBlurPx (${String(params.shadowBlurPx)}): must be >= 0`);
   }
+  if (params.zLiftMeters !== undefined && (!Number.isFinite(params.zLiftMeters) || params.zLiftMeters < 0)) {
+    throw new Error(`Invalid zLiftMeters (${String(params.zLiftMeters)}): must be >= 0`);
+  }
+  if (params.thicknessMeters !== undefined && (!Number.isFinite(params.thicknessMeters) || params.thicknessMeters < 0)) {
+    throw new Error(`Invalid thicknessMeters (${String(params.thicknessMeters)}): must be >= 0`);
+  }
+  if (params.autoScreenDim !== undefined && !Number.isFinite(params.autoScreenDim)) {
+    throw new Error(`Invalid autoScreenDim (${String(params.autoScreenDim)}): must be finite`);
+  }
+  if (params.sheenOpacity !== undefined && !Number.isFinite(params.sheenOpacity)) {
+    throw new Error(`Invalid sheenOpacity (${String(params.sheenOpacity)}): must be finite`);
+  }
   return {
     uv,
     mode: params.mode ?? "perspective_match",
@@ -530,6 +597,9 @@ function validatePopoutInputs(params: UiPopoutMeasureParams): {
 interface PerspectiveGeometry {
   kind: "perspective_match";
   dstQuad: Quad2D;
+  rearQuad?: Quad2D;
+  shadowQuad3D?: Quad2D;
+  screenQuad3D?: Quad2D;
   cardWidthPx: number;
   cardHeightPx: number;
   bounds: PopoutBounds;
@@ -569,27 +639,86 @@ function resolvePopoutGeometry(params: UiPopoutMeasureParams): ResolvedPopoutGeo
   const invH = invertMat3RowMajor(screenContext.homographyPxToUv);
 
   if (validated.mode === "perspective_match") {
-    if (!invH) return null;
-    const projQuad = projectSourceCorners(invH, validated.uv);
-    if (!projQuad) return null;
+    const zLiftMeters = params.zLiftMeters ?? DEFAULT_Z_LIFT_METERS;
+    const thicknessMeters = params.thicknessMeters ?? DEFAULT_THICKNESS_METERS;
+    const has3d =
+      screenContext.screenToPxClip !== undefined &&
+      isFiniteMat3(screenContext.screenToPxClip) &&
+      Math.abs(detMat3RowMajor(screenContext.screenToPxClip)) > SINGULAR_EPSILON &&
+      isFiniteVec3(screenContext.normalPxClip) &&
+      zLiftMeters > 0 &&
+      !params.anchorPx;
 
-    const projCx = (projQuad[0][0] + projQuad[1][0] + projQuad[2][0] + projQuad[3][0]) * 0.25;
-    const projCy = (projQuad[0][1] + projQuad[1][1] + projQuad[2][1] + projQuad[3][1]) * 0.25;
-    const anchorCx = params.anchorPx ? params.anchorPx[0] : projCx;
-    const anchorCy = params.anchorPx ? params.anchorPx[1] : projCy;
-    const targetCx = anchorCx + effectiveLiftX;
-    const targetCy = anchorCy + effectiveLiftY;
+    let dstQuad: Quad2D | undefined;
+    let rearQuad: Quad2D | undefined;
+    let shadowQuad3D: Quad2D | undefined;
+    let screenQuad3D: Quad2D | undefined;
+    let targetCx = 0;
+    let targetCy = 0;
 
-    const scaleCorner = (pt: Point2D): Point2D => [
-      targetCx + (pt[0] - projCx) * effectiveScale,
-      targetCy + (pt[1] - projCy) * effectiveScale,
-    ];
-    const dstQuad: Quad2D = [
-      scaleCorner(projQuad[0]),
-      scaleCorner(projQuad[1]),
-      scaleCorner(projQuad[2]),
-      scaleCorner(projQuad[3]),
-    ];
+    if (has3d) {
+      const m = screenContext.screenToPxClip!;
+      const n = screenContext.normalPxClip!;
+      const z = zLiftMeters * eased;
+      const liftedQuad = projectUvRectAtZ(m, n, validated.uv.u0, validated.uv.v0, validated.uv.uw, validated.uv.vh, z);
+      if (liftedQuad) {
+        const liftedCx = (liftedQuad[0][0] + liftedQuad[1][0] + liftedQuad[2][0] + liftedQuad[3][0]) * 0.25;
+        const liftedCy = (liftedQuad[0][1] + liftedQuad[1][1] + liftedQuad[2][1] + liftedQuad[3][1]) * 0.25;
+        targetCx = liftedCx + effectiveLiftX;
+        targetCy = liftedCy + effectiveLiftY;
+        const transformPt = (pt: Point2D): Point2D => [
+          targetCx + (pt[0] - liftedCx) * effectiveScale,
+          targetCy + (pt[1] - liftedCy) * effectiveScale,
+        ];
+        dstQuad = [
+          transformPt(liftedQuad[0]),
+          transformPt(liftedQuad[1]),
+          transformPt(liftedQuad[2]),
+          transformPt(liftedQuad[3]),
+        ];
+        if (thicknessMeters > 0 && eased > 0) {
+          const zRear = Math.max(0, z - thicknessMeters * eased);
+          const rawRear = projectUvRectAtZ(m, n, validated.uv.u0, validated.uv.v0, validated.uv.uw, validated.uv.vh, zRear);
+          if (rawRear) {
+            rearQuad = [
+              transformPt(rawRear[0]),
+              transformPt(rawRear[1]),
+              transformPt(rawRear[2]),
+              transformPt(rawRear[3]),
+            ];
+          }
+        }
+        const rawShadowScale = z / DEFAULT_Z_LIFT_METERS;
+        const offX = params.shadowOffsetXPx ?? DEFAULT_SHADOW_OFFSET_X_PX;
+        const offY = params.shadowOffsetYPx ?? DEFAULT_SHADOW_OFFSET_Y_PX;
+        const uOff = (offX === 0 ? 0 : Math.sign(offX)) * 0.018 * rawShadowScale;
+        const vOff = (offY === 0 ? 0 : Math.sign(offY)) * 0.022 * rawShadowScale;
+        shadowQuad3D =
+          projectUvRectAtZ(m, n, validated.uv.u0 + uOff, validated.uv.v0 + vOff, validated.uv.uw, validated.uv.vh, 0) ?? undefined;
+        screenQuad3D = projectUvRectAtZ(m, n, 0, 0, 1, 1, 0) ?? undefined;
+      }
+    }
+    if (!dstQuad) {
+      if (!invH) return null;
+      const projQuad = projectSourceCorners(invH, validated.uv);
+      if (!projQuad) return null;
+      const projCx = (projQuad[0][0] + projQuad[1][0] + projQuad[2][0] + projQuad[3][0]) * 0.25;
+      const projCy = (projQuad[0][1] + projQuad[1][1] + projQuad[2][1] + projQuad[3][1]) * 0.25;
+      const anchorCx = params.anchorPx ? params.anchorPx[0] : projCx;
+      const anchorCy = params.anchorPx ? params.anchorPx[1] : projCy;
+      targetCx = anchorCx + effectiveLiftX;
+      targetCy = anchorCy + effectiveLiftY;
+      const scaleCorner = (pt: Point2D): Point2D => [
+        targetCx + (pt[0] - projCx) * effectiveScale,
+        targetCy + (pt[1] - projCy) * effectiveScale,
+      ];
+      dstQuad = [
+        scaleCorner(projQuad[0]),
+        scaleCorner(projQuad[1]),
+        scaleCorner(projQuad[2]),
+        scaleCorner(projQuad[3]),
+      ];
+    }
 
     const cardWidthPx = 0.5 * (dist2D(dstQuad[0], dstQuad[1]) + dist2D(dstQuad[3], dstQuad[2]));
     const cardHeightPx = 0.5 * (dist2D(dstQuad[0], dstQuad[3]) + dist2D(dstQuad[1], dstQuad[2]));
@@ -603,6 +732,9 @@ function resolvePopoutGeometry(params: UiPopoutMeasureParams): ResolvedPopoutGeo
     return {
       kind: "perspective_match",
       dstQuad,
+      ...(rearQuad ? { rearQuad } : {}),
+      ...(shadowQuad3D ? { shadowQuad3D } : {}),
+      ...(screenQuad3D ? { screenQuad3D } : {}),
       cardWidthPx,
       cardHeightPx,
       bounds: {
@@ -777,7 +909,7 @@ function drawRoundedRectPath(
 function traceRoundedQuadPath(
   ctx: PopoutCanvasContext2DLike,
   quad: Quad2D,
-  radiusPx: number,
+  radiusPx: number | readonly [number, number, number, number],
 ): void {
   const [p0, p1, p2, p3] = quad;
   const pts: readonly Point2D[] = [p0, p1, p2, p3];
@@ -789,8 +921,10 @@ function traceRoundedQuadPath(
     const next = pts[(i + 1) % 4]!;
     const dPrev = Math.max(1e-6, dist2D(curr, prev));
     const dNext = Math.max(1e-6, dist2D(curr, next));
-    const rPrev = Math.min(radiusPx, dPrev * 0.45);
-    const rNext = Math.min(radiusPx, dNext * 0.45);
+    const rawR = typeof radiusPx === "number" ? radiusPx : radiusPx[i]!;
+    const r = Number.isFinite(rawR) && rawR > 0 ? rawR : 0;
+    const rPrev = Math.min(r, dPrev * 0.45);
+    const rNext = Math.min(r, dNext * 0.45);
     starts.push([
       curr[0] + ((prev[0] - curr[0]) / dPrev) * rPrev,
       curr[1] + ((prev[1] - curr[1]) / dPrev) * rPrev,
@@ -899,6 +1033,167 @@ function drawAmbientCastShadow(
   ctx.restore();
 }
 
+function drawScreenDimScrim3D(
+  ctx: PopoutCanvasContext2DLike,
+  screenQuad: Quad2D,
+  dimAmount: number,
+  opacity: number,
+  eased: number,
+): void {
+  const alpha = clamp01(dimAmount * eased * opacity);
+  if (alpha <= 1e-4) return;
+  const topW = dist2D(screenQuad[0], screenQuad[1]);
+  const rightH = dist2D(screenQuad[1], screenQuad[2]);
+  const botW = dist2D(screenQuad[2], screenQuad[3]);
+  const leftH = dist2D(screenQuad[3], screenQuad[0]);
+  const cornerRadii: readonly [number, number, number, number] = [
+    Math.min(topW, leftH) * SCREEN_DIM_CORNER_RADIUS_RATIO,
+    Math.min(topW, rightH) * SCREEN_DIM_CORNER_RADIUS_RATIO,
+    Math.min(botW, rightH) * SCREEN_DIM_CORNER_RADIUS_RATIO,
+    Math.min(botW, leftH) * SCREEN_DIM_CORNER_RADIUS_RATIO,
+  ];
+  ctx.save();
+  traceRoundedQuadPath(ctx, screenQuad, cornerRadii);
+  ctx.fillStyle = `rgba(4, 8, 18, ${alpha.toFixed(3)})`;
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawShadowQuad3D(
+  ctx: PopoutCanvasContext2DLike,
+  shadowQuad: Quad2D,
+  radiusPx: number,
+  opacity: number,
+  refScale: number,
+  shadow: ElevationShadowSpec,
+): void {
+  const strength = clampRange(shadow.strength, 0, 2);
+  const eased = clamp01(shadow.eased);
+  if (strength <= 0 || eased <= 0) return;
+
+  ctx.save();
+  ctx.globalAlpha *= opacity;
+  const ambientAlpha = clamp01(0.46 * strength * eased);
+  ctx.shadowColor = `rgba(4, 8, 18, ${ambientAlpha.toFixed(3)})`;
+  ctx.shadowBlur = Math.max(10, shadow.blurPx * refScale * (0.45 + 0.55 * eased));
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = 0;
+  ctx.fillStyle = `rgba(4, 8, 18, ${clamp01(0.28 * strength * eased).toFixed(3)})`;
+  traceRoundedQuadPath(ctx, shadowQuad, radiusPx);
+  ctx.fill();
+  ctx.restore();
+
+  ctx.save();
+  ctx.globalAlpha *= opacity;
+  ctx.shadowColor = `rgba(4, 8, 18, ${clamp01(0.26 * strength * eased).toFixed(3)})`;
+  ctx.shadowBlur = Math.max(4, Math.round(14 * refScale));
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = 0;
+  ctx.fillStyle = `rgba(4, 8, 18, ${clamp01(0.18 * strength * eased).toFixed(3)})`;
+  traceRoundedQuadPath(ctx, shadowQuad, radiusPx * 0.96);
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawExtrudedSideFaces(
+  ctx: PopoutCanvasContext2DLike,
+  frontQuad: Quad2D,
+  rearQuad: Quad2D,
+  radiusPx: number,
+  sideEdgeRgb: RgbTuple,
+  opacity: number,
+): void {
+  let maxShift = 0;
+  for (let i = 0; i < 4; i++) {
+    const d = Math.hypot(frontQuad[i]![0] - rearQuad[i]![0], frontQuad[i]![1] - rearQuad[i]![1]);
+    if (d > maxShift) maxShift = d;
+  }
+  if (maxShift < 0.4) return;
+  const steps = Math.max(4, Math.min(16, Math.ceil(maxShift * 1.25)));
+  ctx.save();
+  ctx.globalAlpha *= opacity;
+  for (let s = 0; s < steps; s++) {
+    const t = s / steps;
+    const invT = 1 - t;
+    const sliceQuad: Quad2D = [
+      [rearQuad[0][0] * invT + frontQuad[0][0] * t, rearQuad[0][1] * invT + frontQuad[0][1] * t],
+      [rearQuad[1][0] * invT + frontQuad[1][0] * t, rearQuad[1][1] * invT + frontQuad[1][1] * t],
+      [rearQuad[2][0] * invT + frontQuad[2][0] * t, rearQuad[2][1] * invT + frontQuad[2][1] * t],
+      [rearQuad[3][0] * invT + frontQuad[3][0] * t, rearQuad[3][1] * invT + frontQuad[3][1] * t],
+    ];
+    const mult = 0.72 + 0.34 * t;
+    const shaded: RgbTuple = [
+      Math.min(255, Math.round(sideEdgeRgb[0] * mult)),
+      Math.min(255, Math.round(sideEdgeRgb[1] * mult)),
+      Math.min(255, Math.round(sideEdgeRgb[2] * mult)),
+    ];
+    traceRoundedQuadPath(ctx, sliceQuad, radiusPx);
+    ctx.fillStyle = rgbaCss(shaded, 1.0);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawSpecularSheen(
+  ctx: PopoutCanvasContext2DLike,
+  geom: ResolvedPopoutGeometry,
+  radiusPx: number,
+  sheenOpacity: number,
+  opacity: number,
+  eased: number,
+): void {
+  const alpha = clamp01(sheenOpacity * opacity * eased);
+  if (alpha <= 1e-4 || !ctx.createLinearGradient) return;
+  const b = geom.bounds;
+  if (b.width < 2 || b.height < 2) return;
+  ctx.save();
+  if (geom.kind === "perspective_match") {
+    traceRoundedQuadPath(ctx, geom.dstQuad, radiusPx);
+  } else {
+    drawRoundedRectPath(ctx, geom.x, geom.y, geom.width, geom.height, radiusPx);
+  }
+  ctx.clip();
+  const grad = ctx.createLinearGradient(b.x, b.y, b.x + b.width, b.y + b.height);
+  grad.addColorStop(0.0, `rgba(255, 255, 255, ${(alpha * 0.65).toFixed(3)})`);
+  grad.addColorStop(0.32, `rgba(255, 255, 255, ${(alpha * 0.14).toFixed(3)})`);
+  grad.addColorStop(0.55, "rgba(255, 255, 255, 0)");
+  grad.addColorStop(1.0, `rgba(255, 255, 255, ${(alpha * 0.25).toFixed(3)})`);
+  ctx.fillStyle = grad;
+  ctx.fillRect(b.x - 2, b.y - 2, b.width + 4, b.height + 4);
+  ctx.restore();
+}
+
+const scratchOffscreenCachesByFactory = new WeakMap<
+  (width: number, height: number) => OffscreenCanvasLike,
+  Map<string, OffscreenCanvasLike>
+>();
+
+function getOrCreateScratchOffscreen(
+  createOffscreenCanvas: (width: number, height: number) => OffscreenCanvasLike,
+  bufW: number,
+  bufH: number,
+): OffscreenCanvasLike {
+  let cache = scratchOffscreenCachesByFactory.get(createOffscreenCanvas);
+  if (!cache) {
+    cache = new Map<string, OffscreenCanvasLike>();
+    scratchOffscreenCachesByFactory.set(createOffscreenCanvas, cache);
+  }
+  const key = `${bufW}x${bufH}`;
+  const cached = cache.get(key);
+  if (cached) {
+    cache.delete(key);
+    cache.set(key, cached);
+    return cached;
+  }
+  const created = createOffscreenCanvas(bufW, bufH);
+  if (cache.size >= 4) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey !== undefined) cache.delete(oldestKey);
+  }
+  cache.set(key, created);
+  return created;
+}
+
 function compositeRgbaBufferToContext(params: {
   ctx: PopoutCanvasContext2DLike;
   rgba: Uint8ClampedArray;
@@ -919,11 +1214,12 @@ function compositeRgbaBufferToContext(params: {
   createOffscreenCanvas?: (width: number, height: number) => OffscreenCanvasLike;
 }): void {
   const { ctx, rgba, bufW, bufH, dstX, dstY, dstW, dstH, opacity, elevationShadow, shadowSpec, refScale } = params;
-  if (elevationShadow) {
+  const hasShadowQuad3D = params.geom.kind === "perspective_match" && Boolean(params.geom.shadowQuad3D);
+  if (elevationShadow && !hasShadowQuad3D) {
     drawAmbientCastShadow(ctx, params.geom, params.radiusPx, opacity, refScale, shadowSpec);
   }
   if (params.createOffscreenCanvas) {
-    const off = params.createOffscreenCanvas(bufW, bufH);
+    const off = getOrCreateScratchOffscreen(params.createOffscreenCanvas, bufW, bufH);
     const offCtx = off.getContext("2d");
     const imgData = offCtx.createImageData(bufW, bufH);
     imgData.data.set(rgba);
@@ -931,7 +1227,7 @@ function compositeRgbaBufferToContext(params: {
 
     ctx.save();
     ctx.globalAlpha *= opacity;
-    if (elevationShadow && shadowSpec.strength > 0 && shadowSpec.eased > 0) {
+    if (elevationShadow && !hasShadowQuad3D && shadowSpec.strength > 0 && shadowSpec.eased > 0) {
       const contactAlpha = clamp01(0.24 * shadowSpec.strength * shadowSpec.eased);
       ctx.shadowColor = `rgba(6, 12, 24, ${contactAlpha.toFixed(3)})`;
       ctx.shadowBlur = Math.max(4, Math.round(14 * refScale));
@@ -954,7 +1250,7 @@ function compositeRgbaBufferToContext(params: {
     );
   }
 
-  if (elevationShadow && shadowSpec.strength > 0 && shadowSpec.eased > 0) {
+  if (elevationShadow && !hasShadowQuad3D && shadowSpec.strength > 0 && shadowSpec.eased > 0) {
     const contactAlpha = clamp01(0.24 * shadowSpec.strength * shadowSpec.eased);
     ctx.save();
     ctx.globalAlpha *= opacity;
@@ -1051,42 +1347,99 @@ function rasterizePerspectiveCard(params: {
   const h6 = dstToLocal[6]!;
   const h7 = dstToLocal[7]!;
   const h8 = dstToLocal[8]!;
+  const srcRgb = params.screenRgb;
+  const sw = params.screenW;
+  const sh = params.screenH;
+  const maxSx = sw - 1;
+  const maxSy = sh - 1;
+  const srcStride = sw * 3;
+  const u0 = params.uv.u0;
+  const v0 = params.uv.v0;
+  const uw = params.uv.uw;
+  const vh = params.uv.vh;
+  const innerHx = hx - r;
+  const innerHy = hy - r;
 
   for (let ly = 0; ly < bh; ly++) {
     const fy = minY + ly + 0.5;
     const rowOff = ly * bw;
+    const h1fy = h1 * fy + h2;
+    const h4fy = h4 * fy + h5;
+    const h7fy = h7 * fy + h8;
     for (let lx = 0; lx < bw; lx++) {
       const fx = minX + lx + 0.5;
-      const qw = h6 * fx + h7 * fy + h8;
-      if (Math.abs(qw) < SINGULAR_EPSILON) continue;
+      const qw = h6 * fx + h7fy;
+      if (qw > -SINGULAR_EPSILON && qw < SINGULAR_EPSILON) continue;
       const invW = 1 / qw;
-      const lu = (h0 * fx + h1 * fy + h2) * invW;
-      const lv = (h3 * fx + h4 * fy + h5) * invW;
+      const lu = (h0 * fx + h1fy) * invW;
+      const lv = (h3 * fx + h4fy) * invW;
       if (lu < -0.05 || lu > 1.05 || lv < -0.05 || lv > 1.05) continue;
 
       const cardX = (lu - 0.5) * cardW;
       const cardY = (lv - 0.5) * cardH;
-      const sdf = roundedBoxSdf(cardX, cardY, hx, hy, r);
+      const adx = (cardX < 0 ? -cardX : cardX) - innerHx;
+      const ady = (cardY < 0 ? -cardY : cardY) - innerHy;
+      let sdf: number;
+      if (adx > 0 && ady > 0) {
+        sdf = Math.sqrt(adx * adx + ady * ady) - r;
+      } else {
+        sdf = (adx > ady ? adx : ady) - r;
+      }
 
       // Perspective-aware pixel footprint for crisp 1px edge anti-aliasing.
-      const duDx = (h0 - lu * h6) * invW;
-      const duDy = (h1 - lu * h7) * invW;
-      const dvDx = (h3 - lv * h6) * invW;
-      const dvDy = (h4 - lv * h7) * invW;
-      const stepX = Math.hypot(duDx * cardW, dvDx * cardH);
-      const stepY = Math.hypot(duDy * cardW, dvDy * cardH);
-      const aaWidth = Math.max(0.75, 0.5 * (stepX + stepY));
+      const duDx = (h0 - lu * h6) * invW * cardW;
+      const duDy = (h1 - lu * h7) * invW * cardW;
+      const dvDx = (h3 - lv * h6) * invW * cardH;
+      const dvDy = (h4 - lv * h7) * invW * cardH;
+      const stepX = Math.sqrt(duDx * duDx + dvDx * dvDx);
+      const stepY = Math.sqrt(duDy * duDy + dvDy * dvDy);
+      const avgStep = 0.5 * (stepX + stepY);
+      const aaWidth = avgStep > 0.75 ? avgStep : 0.75;
 
-      const coverage = clamp01(0.5 - sdf / aaWidth);
-      if (coverage <= 0) continue;
+      const rawCov = 0.5 - sdf / aaWidth;
+      if (rawCov <= 0) continue;
+      const coverage = rawCov >= 1 ? 1 : rawCov;
 
-      const su = clamp01(params.uv.u0 + clamp01(lu) * params.uv.uw);
-      const sv = clamp01(params.uv.v0 + clamp01(lv) * params.uv.vh);
-      let [sr, sg, sb] = sampleScreenBilinearRgb(params.screenRgb, params.screenW, params.screenH, su, sv);
+      const clu = lu < 0 ? 0 : lu > 1 ? 1 : lu;
+      const clv = lv < 0 ? 0 : lv > 1 ? 1 : lv;
+      let su = u0 + clu * uw;
+      let sv = v0 + clv * vh;
+      if (su < 0) su = 0;
+      else if (su > 1) su = 1;
+      if (sv < 0) sv = 0;
+      else if (sv > 1) sv = 1;
+      let tx = su * sw - 0.5;
+      let ty = sv * sh - 0.5;
+      if (tx < 0) tx = 0;
+      else if (tx > maxSx) tx = maxSx;
+      if (ty < 0) ty = 0;
+      else if (ty > maxSy) ty = maxSy;
+      const x0 = tx | 0;
+      const y0 = ty | 0;
+      const x1 = x0 < maxSx ? x0 + 1 : maxSx;
+      const y1 = y0 < maxSy ? y0 + 1 : maxSy;
+      const ftx = tx - x0;
+      const fty = ty - y0;
+      const invFx = 1 - ftx;
+      const invFy = 1 - fty;
+      const w00 = invFx * invFy;
+      const w10 = ftx * invFy;
+      const w01 = invFx * fty;
+      const w11 = ftx * fty;
+      const r0 = y0 * srcStride;
+      const r1 = y1 * srcStride;
+      const i00 = r0 + x0 * 3;
+      const i10 = r0 + x1 * 3;
+      const i01 = r1 + x0 * 3;
+      const i11 = r1 + x1 * 3;
+      let sr = srcRgb[i00]! * w00 + srcRgb[i10]! * w10 + srcRgb[i01]! * w01 + srcRgb[i11]! * w11;
+      let sg = srcRgb[i00 + 1]! * w00 + srcRgb[i10 + 1]! * w10 + srcRgb[i01 + 1]! * w01 + srcRgb[i11 + 1]! * w11;
+      let sb = srcRgb[i00 + 2]! * w00 + srcRgb[i10 + 2]! * w10 + srcRgb[i01 + 2]! * w01 + srcRgb[i11 + 2]! * w11;
 
       if (hasBorder) {
-        const borderMask = clamp01((sdf + borderW) / aaWidth + 0.5) * borderOp;
-        if (borderMask > 0) {
+        const rawBorder = (sdf + borderW) / aaWidth + 0.5;
+        if (rawBorder > 0) {
+          const borderMask = (rawBorder >= 1 ? 1 : rawBorder) * borderOp;
           const invB = 1 - borderMask;
           sr = sr * invB + br * borderMask;
           sg = sg * invB + bg * borderMask;
@@ -1095,10 +1448,10 @@ function rasterizePerspectiveCard(params: {
       }
 
       const outIdx = (rowOff + lx) * 4;
-      rgba[outIdx] = Math.round(clampRange(sr, 0, 255));
-      rgba[outIdx + 1] = Math.round(clampRange(sg, 0, 255));
-      rgba[outIdx + 2] = Math.round(clampRange(sb, 0, 255));
-      rgba[outIdx + 3] = Math.round(coverage * 255);
+      rgba[outIdx] = sr <= 0 ? 0 : sr >= 255 ? 255 : (sr + 0.5) | 0;
+      rgba[outIdx + 1] = sg <= 0 ? 0 : sg >= 255 ? 255 : (sg + 0.5) | 0;
+      rgba[outIdx + 2] = sb <= 0 ? 0 : sb >= 255 ? 255 : (sb + 0.5) | 0;
+      rgba[outIdx + 3] = (coverage * 255 + 0.5) | 0;
     }
   }
 
@@ -1129,25 +1482,77 @@ function rasterizeFlattenCard(params: {
   const borderW = params.borderWidthPx;
   const borderOp = params.borderOpacity;
   const aaWidth = 1.0;
+  const srcRgb = params.screenRgb;
+  const sw = params.screenW;
+  const sh = params.screenH;
+  const maxSx = sw - 1;
+  const maxSy = sh - 1;
+  const srcStride = sw * 3;
+  const u0 = params.uv.u0;
+  const v0 = params.uv.v0;
+  const uw = params.uv.uw;
+  const vh = params.uv.vh;
+  const innerHx = hx - r;
+  const innerHy = hy - r;
 
   for (let py = 0; py < bh; py++) {
     const lv = (py + 0.5) / bh;
     const cardY = py + 0.5 - hy;
-    const sv = clamp01(params.uv.v0 + lv * params.uv.vh);
+    const ady = (cardY < 0 ? -cardY : cardY) - innerHy;
+    let sv = v0 + lv * vh;
+    if (sv < 0) sv = 0;
+    else if (sv > 1) sv = 1;
+    let ty = sv * sh - 0.5;
+    if (ty < 0) ty = 0;
+    else if (ty > maxSy) ty = maxSy;
+    const y0 = ty | 0;
+    const y1 = y0 < maxSy ? y0 + 1 : maxSy;
+    const fty = ty - y0;
+    const invFy = 1 - fty;
+    const r0 = y0 * srcStride;
+    const r1 = y1 * srcStride;
     const rowOff = py * bw;
+
     for (let px = 0; px < bw; px++) {
       const cardX = px + 0.5 - hx;
-      const sdf = roundedBoxSdf(cardX, cardY, hx, hy, r);
-      const coverage = clamp01(0.5 - sdf / aaWidth);
-      if (coverage <= 0) continue;
+      const adx = (cardX < 0 ? -cardX : cardX) - innerHx;
+      let sdf: number;
+      if (adx > 0 && ady > 0) {
+        sdf = Math.sqrt(adx * adx + ady * ady) - r;
+      } else {
+        sdf = (adx > ady ? adx : ady) - r;
+      }
+      const rawCov = 0.5 - sdf / aaWidth;
+      if (rawCov <= 0) continue;
+      const coverage = rawCov >= 1 ? 1 : rawCov;
 
       const lu = (px + 0.5) / bw;
-      const su = clamp01(params.uv.u0 + lu * params.uv.uw);
-      let [sr, sg, sb] = sampleScreenBilinearRgb(params.screenRgb, params.screenW, params.screenH, su, sv);
+      let su = u0 + lu * uw;
+      if (su < 0) su = 0;
+      else if (su > 1) su = 1;
+      let tx = su * sw - 0.5;
+      if (tx < 0) tx = 0;
+      else if (tx > maxSx) tx = maxSx;
+      const x0 = tx | 0;
+      const x1 = x0 < maxSx ? x0 + 1 : maxSx;
+      const ftx = tx - x0;
+      const invFx = 1 - ftx;
+      const w00 = invFx * invFy;
+      const w10 = ftx * invFy;
+      const w01 = invFx * fty;
+      const w11 = ftx * fty;
+      const i00 = r0 + x0 * 3;
+      const i10 = r0 + x1 * 3;
+      const i01 = r1 + x0 * 3;
+      const i11 = r1 + x1 * 3;
+      let sr = srcRgb[i00]! * w00 + srcRgb[i10]! * w10 + srcRgb[i01]! * w01 + srcRgb[i11]! * w11;
+      let sg = srcRgb[i00 + 1]! * w00 + srcRgb[i10 + 1]! * w10 + srcRgb[i01 + 1]! * w01 + srcRgb[i11 + 1]! * w11;
+      let sb = srcRgb[i00 + 2]! * w00 + srcRgb[i10 + 2]! * w10 + srcRgb[i01 + 2]! * w01 + srcRgb[i11 + 2]! * w11;
 
       if (hasBorder) {
-        const borderMask = clamp01((sdf + borderW) / aaWidth + 0.5) * borderOp;
-        if (borderMask > 0) {
+        const rawBorder = (sdf + borderW) / aaWidth + 0.5;
+        if (rawBorder > 0) {
+          const borderMask = (rawBorder >= 1 ? 1 : rawBorder) * borderOp;
           const invB = 1 - borderMask;
           sr = sr * invB + br * borderMask;
           sg = sg * invB + bg * borderMask;
@@ -1156,10 +1561,10 @@ function rasterizeFlattenCard(params: {
       }
 
       const outIdx = (rowOff + px) * 4;
-      rgba[outIdx] = Math.round(clampRange(sr, 0, 255));
-      rgba[outIdx + 1] = Math.round(clampRange(sg, 0, 255));
-      rgba[outIdx + 2] = Math.round(clampRange(sb, 0, 255));
-      rgba[outIdx + 3] = Math.round(coverage * 255);
+      rgba[outIdx] = sr <= 0 ? 0 : sr >= 255 ? 255 : (sr + 0.5) | 0;
+      rgba[outIdx + 1] = sg <= 0 ? 0 : sg >= 255 ? 255 : (sg + 0.5) | 0;
+      rgba[outIdx + 2] = sb <= 0 ? 0 : sb >= 255 ? 255 : (sb + 0.5) | 0;
+      rgba[outIdx + 3] = (coverage * 255 + 0.5) | 0;
     }
   }
 
@@ -1210,6 +1615,11 @@ export function renderUiPopout(
   };
   const refScale = Math.min(params.frameWidth, params.frameHeight) / 1080;
 
+  const autoScreenDim = clampRange(params.autoScreenDim ?? 0, 0, 0.85);
+  if (geom.kind === "perspective_match" && autoScreenDim > 0 && geom.screenQuad3D) {
+    drawScreenDimScrim3D(ctx, geom.screenQuad3D, autoScreenDim, validated.opacity, eased);
+  }
+
   drawOptionalOuterGlow(
     ctx,
     geom,
@@ -1220,7 +1630,22 @@ export function renderUiPopout(
     params.glowBlurPx,
   );
 
+  const sheenOpacity = clampRange(params.sheenOpacity ?? 0, 0, 0.5);
+
   if (geom.kind === "perspective_match") {
+    if (elevationShadow && geom.shadowQuad3D) {
+      drawShadowQuad3D(ctx, geom.shadowQuad3D, validated.radiusPx, validated.opacity, refScale, shadowSpec);
+    }
+    if (geom.rearQuad) {
+      drawExtrudedSideFaces(
+        ctx,
+        geom.dstQuad,
+        geom.rearQuad,
+        validated.radiusPx,
+        params.sideEdgeRgb ?? DEFAULT_SIDE_EDGE_RGB,
+        validated.opacity,
+      );
+    }
     const raster = rasterizePerspectiveCard({
       screenRgb,
       screenW: screenWidth,
@@ -1255,6 +1680,9 @@ export function renderUiPopout(
       radiusPx: validated.radiusPx,
       ...(params.createOffscreenCanvas ? { createOffscreenCanvas: params.createOffscreenCanvas } : {}),
     });
+    if (sheenOpacity > 0) {
+      drawSpecularSheen(ctx, geom, validated.radiusPx, sheenOpacity, validated.opacity, eased);
+    }
     return geom.bounds;
   }
 
@@ -1290,5 +1718,8 @@ export function renderUiPopout(
     radiusPx: validated.radiusPx,
     ...(params.createOffscreenCanvas ? { createOffscreenCanvas: params.createOffscreenCanvas } : {}),
   });
+  if (sheenOpacity > 0) {
+    drawSpecularSheen(ctx, geom, validated.radiusPx, sheenOpacity, validated.opacity, eased);
+  }
   return geom.bounds;
 }

@@ -129,7 +129,7 @@ export interface AppRecommendedPalette {
   mode: "dark" | "light" | "mixed";
   dominantRgb: [number, number, number];
   accentPalette: Array<[number, number, number]>;
-  recommendedTheme: "midnight_dark" | "apple_light" | "fintech_ice";
+  recommendedTheme: "midnight_dark" | "apple_light" | "fintech_ice" | "warm_editorial";
 }
 
 export interface AnalyzeAppOptions {
@@ -578,13 +578,21 @@ function buildAppRecommendedPalette(
     accentPalette.push([...segments[0]!.accentRgb]);
   }
 
-  let recommendedTheme: "midnight_dark" | "apple_light" | "fintech_ice" = "apple_light";
+  let recommendedTheme: "midnight_dark" | "apple_light" | "fintech_ice" | "warm_editorial" = "apple_light";
   if (mode === "dark") {
     recommendedTheme = "midnight_dark";
   } else {
     const primaryAccent = accentPalette[0];
     const isCoolBlueTeal = primaryAccent ? primaryAccent[2] > primaryAccent[0] + 20 : false;
-    recommendedTheme = isCoolBlueTeal ? "fintech_ice" : "apple_light";
+    const isWarmDom = avgDom[0] - avgDom[2] >= 16;
+    const isWarmAccent = primaryAccent ? primaryAccent[0] > primaryAccent[2] + 24 && primaryAccent[0] >= 120 : false;
+    if (isCoolBlueTeal && !isWarmDom) {
+      recommendedTheme = "fintech_ice";
+    } else if (isWarmDom || isWarmAccent) {
+      recommendedTheme = "warm_editorial";
+    } else {
+      recommendedTheme = "apple_light";
+    }
   }
 
   return { mode, dominantRgb: avgDom, accentPalette, recommendedTheme };
