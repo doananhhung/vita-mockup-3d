@@ -201,7 +201,7 @@ export {
   type RenderVideoResult,
 } from "./render/renderer.js";
 export { hashRecording, type IssueFix, type MomentIssue, type MomentIssueCode, type MomentReport, type MomentSighting } from "./director/moments.js";
-export { type KeyMoment } from "./director/key-moments.js";
+export { type KeyMoment, type LeftOutMoment } from "./director/key-moments.js";
 export { type SceneTiming } from "./director/timing.js";
 export { analyzeRecording, type AnalyzeRecordingOptions, type OmittedEvent, type RecordingAnalysis, type RecordingEvent, type RecordingRegion } from "./director/recording.js";
 export { confirmRecordings, reviewMoments, swapRecording, type MomentMatch, type ReviewMomentsResult, type SwapRecordingResult } from "./director/swap.js";

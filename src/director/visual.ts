@@ -6,7 +6,7 @@ import { inspectMedia, verifyOutput, type MediaInfo } from "../media/ffmpeg.js";
 import { measureOverlayRectsAtTime, type PixelRect } from "../render/overlay.js";
 import { computeReferenceScale } from "../scene/presets.js";
 import { publishOutput } from "../media/publish.js";
-import { applyActions, projectSceneCheckpoints, renderPreview, sceneInputs } from "../render/renderer.js";
+import { applyActions, describeTransitionFrame, projectSceneCheckpoints, renderPreview, sceneInputs } from "../render/renderer.js";
 import {
   normalizeScene,
   type AnySceneConfigInput,
@@ -160,6 +160,8 @@ export interface ProbeSceneReport {
   shotId: string;
   deviceScreenBoxes: Array<{ deviceId: string; rect: PixelRect }>;
   activeOverlays: ProbeOverlaySummary[];
+  /** Such as a frame inside a transition, of which only one shot is drawn. */
+  warnings?: string[];
 }
 
 export type InvalidationLevel = "none" | "step3_only" | "step2" | "step1";
@@ -697,7 +699,9 @@ export async function probeSceneFrame(options: ProbeSceneOptions): Promise<Probe
     await writeFile(tempPath, canvas.toBuffer("image/png"));
     await verifyOutput(tempPath, { width: preview.width, height: preview.height, frames: 1 });
   }
+  const halfDrawn = describeTransitionFrame(timeline, frameIndex);
   return {
+    ...(halfDrawn ? { warnings: [halfDrawn] } : {}),
     outputPath: options.outputPath,
     width: preview.width,
     height: preview.height,

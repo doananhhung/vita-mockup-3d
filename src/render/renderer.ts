@@ -27,7 +27,7 @@ import {
   type FileFingerprint,
 } from "./cache.js";
 import { findWrongDuration, timingOf, type SceneTiming } from "../director/timing.js";
-import { findKeyMoments, type KeyMoment } from "../director/key-moments.js";
+import { findKeyMoments, type KeyMoment, type LeftOutMoment } from "../director/key-moments.js";
 import type { RecordingEvent } from "../director/recording.js";
 import { drawSheet, type SheetCell } from "../director/sheet.js";
 import { forgetContentHashes, hashContent } from "../media/identity.js";
@@ -1580,6 +1580,16 @@ async function renderDevicePreviewPng(params: DevicePreviewParams): Promise<Rend
 export async function renderPreview(options: RenderPreviewOptions): Promise<RenderPreviewResult> {
   return renderSequenceStill(options);
 }
+/** A still draws one shot. During a transition the video shows two, so the picture must not be judged alone. */
+export function describeTransitionFrame(timeline: NormalizedTimeline, frame: number): string | undefined {
+  const { shot, localFrameIndex } = locateShotForOutputFrame(timeline, frame);
+  const { type, overlapFrames } = shot.transitionIn;
+  const before = timeline.shots[shot.shotIndex - 1];
+  if (!before || type === "cut" || localFrameIndex >= overlapFrames) return undefined;
+  const see = type === "crossfade" ? "contact-sheet --key-moments draws both" : "no still draws this movement: look at a render, for example with --draft";
+  return `This frame lies in the ${type} from "${before.id}" to "${shot.id}", and only "${shot.id}" is drawn here. The video shows both; ${see}.`;
+}
+
 export async function renderSequenceStill(options:RenderPreviewOptions,card?:ProjectedCard["effect"]):Promise<RenderPreviewResult>{
   const single = card?undefined:asSingleScene(options.scene, options);
   if (single) return renderSinglePreview(options, single);
@@ -1595,6 +1605,7 @@ export async function renderSequenceStill(options:RenderPreviewOptions,card?:Pro
     ? Math.max(0, Math.min(timeline.outputTotalFrames - 1, Math.round(options.frameIndex)))
     : Math.round(Math.max(0, Math.min(1, options.progress ?? 0.5)) * (timeline.outputTotalFrames - 1));
   const { shot, localFrameIndex } = locateShotForOutputFrame(timeline, frameIndex);
+  const halfDrawn = describeTransitionFrame(timeline, frameIndex);
   return publishOutput(options.outputPath, options.overwrite, sceneInputs(timeline), async (tempPath) => {
   await validateOverlayAssets(timeline.overlays);
   const [modelAssetsById, hdrMap, overlaySession] = await Promise.all([
@@ -1610,7 +1621,7 @@ export async function renderSequenceStill(options:RenderPreviewOptions,card?:Pro
     ? await renderGraphicPreviewPng({ timeline, shot, frameIndex, localFrameIndex, transparentBg, ...(bgRgb ? { bgRgb } : {}), overlaySession, outputPath: tempPath, draftMode })
     : await renderDevicePreviewPng({ card, timeline, shot, frameIndex, localFrameIndex, transparentBg, ...(bgRgb ? { bgRgb } : {}), modelAssetsById, hdrMap, overlaySession, runtime, outputPath: tempPath, draftMode });
   await verifyOutput(tempPath, { ...timeline.resolution, frames: 1 });
-  return { ...result, ...withActionWarnings(result.warnings, actions.warnings), outputPath: options.outputPath };
+  return { ...result, ...withActionWarnings([...result.warnings, ...(halfDrawn ? [halfDrawn] : [])], actions.warnings), outputPath: options.outputPath };
   });
 }
 
@@ -1650,8 +1661,8 @@ export interface RenderContactSheetResult {
   sampledFrameIndices: number[];
   /** With `keyMoments`: what each picture shows, in the order of the sheet. */
   keyMoments?: KeyMoment[];
-  /** Moments there was no room for. */
-  keyMomentsLeftOut?: number;
+  /** What changes too, but has no picture: the sheet holds 30, and three unnamed changes of the app for each shot. */
+  keyMomentsLeftOut?: LeftOutMoment[];
   elapsedMs: number;
   warnings: string[];
   /** The same warnings with a stable `code`. Only for version 1.0 scenes. */
@@ -1849,7 +1860,7 @@ export async function renderContactSheet(
   const cellHeight = Math.max(120, Math.round(cellWidth / (baseTimeline.resolution.width / baseTimeline.resolution.height) / 2) * 2);
   const cellTimeline: NormalizedTimeline = { ...baseTimeline, resolution: { width: cellWidth, height: cellHeight } };
   const cellCount = cols * rows;
-  const key = options.keyMoments ? findKeyMoments(baseTimeline, await changesByFile(baseTimeline)) : undefined;
+  const key = options.keyMoments ? findKeyMoments(baseTimeline, await changesByFile(baseTimeline), content.sightings) : undefined;
   const sampledFrameIndices = key ? key.moments.map(({ frame }) => frame) : Array.from({ length: cellCount }, (_, idx) =>
     Math.round((cellCount <= 1 ? 0.5 : idx / (cellCount - 1)) * Math.max(0, cellTimeline.outputTotalFrames - 1)),
   );
@@ -1876,7 +1887,7 @@ export async function renderContactSheet(
     });
     const columns = Math.max(3, Math.min(8, Math.round(6 * (240 / cellWidth))));
     const size = await drawSheet({ rows: [], cells, columns, outputPath: tempPath, overwrite: true, inputs: [] });
-    return { ...result, ...size, cols: columns, rows: Math.ceil(cells.length / columns), keyMoments: key.moments, ...(key.leftOut > 0 ? { keyMomentsLeftOut: key.leftOut } : {}), elapsedMs: performance.now() - t0 };
+    return { ...result, ...size, cols: columns, rows: Math.ceil(cells.length / columns), keyMoments: key.moments, ...(key.leftOut.length > 0 ? { keyMomentsLeftOut: key.leftOut } : {}), elapsedMs: performance.now() - t0 };
   }
   const sheetW = cols * cellWidth + (cols + 1) * gapPx;
   const sheetH = rows * cellHeight + (rows + 1) * gapPx;

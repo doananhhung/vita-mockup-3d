@@ -18,8 +18,9 @@ Read the shot, the reason and the suggestion in the message and change only that
 | `SAME_FRAMING`, `LATE_PHONE`, `FLAT_CAMERA`, `notes` | Advice and facts. Keep a choice that serves the idea; do not turn the phone only to silence it |
 | `BAND_EDGE` (sequence) | In a new video set `band.layout` to `"full"` |
 | `No space left on the disk` | Another folder with `--cache-dir` |
+| A still inside a transition | `probe` and `preview` draw only the new shot and warn. `contact-sheet --key-moments` draws both shots of a crossfade; for slides and zooms look at a render |
 | A long wait | `render --draft` for a small version; `probe` for one frame |
 
-Before you deliver, look at `contact-sheet --key-moments` and at the finished MP4: the first and last frame of every text, both sides of each change in the UI, and every cut. A result named in the text must be in the picture at that time.
+Before you deliver, look at `contact-sheet --key-moments` (moments named in `recordings` come first; `notOnSheet` lists what has no picture, see it with `probe --time`) and at the finished MP4: the first and last frame of every text, both sides of each change in the UI, and every cut. A result named in the text must be in the picture at that time.
 
 `render` prints `acceptance.status`. `verified` means that every automatic check passed, not that the texts are true or the ad is good. Tell the user the status and the `reasons`.

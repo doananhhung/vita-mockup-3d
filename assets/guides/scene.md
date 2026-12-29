@@ -21,7 +21,7 @@ Use the same `background`, set `motion.floatAmplitude` to 0 and let the first ke
 - `shotId` alone shows a text for its whole shot. `startSec` and `endSec` are seconds of the finished video.
 - Two colours in one line: put stars around the words and set the second colour: `"text": "Learn *one chord*", "accentRgb": [240, 120, 60]`.
 - Several sizes: use several overlays, such as `headline` and `subheadline`, or set `fontSizePx`.
-- Keep text off the UI it talks about. `probe` shows the boxes of both.
+- Keep text off the UI it talks about. `probe` shows the boxes of both. Inside a transition it draws only the new shot and says so.
 - Every field stands directly in the overlay, for example `colorRgb`; there is no `style` object. On a `cta_pill`, `accentRgb` fills the button and `colorRgb` is its text.
 
 ## A close look

@@ -65,6 +65,7 @@ import { checkEmphasis } from "./render/card-check.js";
 import { applyActions } from "./render/renderer.js";
 import { normalizeScene } from "./scene/schema.js";
 import { findWrongDuration, timingOf } from "./director/timing.js";
+import type { LeftOutMoment } from "./director/key-moments.js";
 
 function parseFlag(args: string[], flag: string): string | undefined {
   const idx = args.indexOf(flag);
@@ -484,10 +485,20 @@ async function handleContactSheet(rest: string[]): Promise<void> {
     ...(cellWidth !== undefined ? { cellWidth } : {}),
     ...(safeZone ? { safeZone } : {}),
   });
+  const { keyMomentsLeftOut: leftOut = [], ...shown } = sheetResult;
+  const named = leftOut.filter(({ declared }) => declared).length;
+  const line = ({ timeSec, shotId, why }: LeftOutMoment) => `${timeSec} s, ${shotId}: ${why.join(", ")}`;
   console.log(
     JSON.stringify(
       {
-        ...sheetResult,
+        // First, because a long output may be cut.
+        ...(leftOut.length > 0 ? { notOnSheet: {
+          count: leftOut.length,
+          ...(named > 0 ? { declaredMoments: leftOut.filter(({ declared }) => declared).map(line) } : {}),
+          others: leftOut.filter(({ declared }) => !declared).map(line),
+          toSee: `${named > 0 ? "The sheet is full, and moments you named in recordings are missing. " : ""}Draw one with probe --scene ${sceneFile} --time <its second> --out probe.png. Name a change in recordings to have it on the sheet.`,
+        } } : {}),
+        ...shown,
         nextStep: keyMoments ? "Look at every picture. Do its texts and effects name what the app shows there? Then judge the ad: is each shot worth its time, and does the viewer see what matters large enough?" : "Inspect this contact sheet visually; use `vita-mockup-3d probe --scene <f> --time <sec> --out probe.png` for 1-frame Full HD coordinate inspection before `render`. --key-moments shows the frames where a text, an effect, the app or the shot changes.",
       },
       null,
