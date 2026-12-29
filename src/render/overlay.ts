@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -237,13 +238,18 @@ async function assertReadableNonEmptyFile(filePath: string, label: string): Prom
   }
 }
 
+const fontFileAliases = new Map<string, string>();
+
 /** A name of its own for each font file, so that it cannot replace another font of the same family. */
 function fontFileAlias(fontPath: string): string {
-  return `font-file-${createHash("sha256").update(path.resolve(fontPath)).digest("hex").slice(0, 16)}`;
+  return fontFileAliases.get(path.resolve(fontPath)) ?? BUNDLED_FONT_FAMILY;
 }
 
 function registerOverlayFont(mod: CanvasModuleLike, fontPath: string, overlayId: string): void {
-  const registered = mod.GlobalFonts.registerFromPath(path.resolve(fontPath), fontFileAlias(fontPath));
+  // By content: a font replaced under its old name is another font.
+  const file = path.resolve(fontPath);
+  fontFileAliases.set(file, `font-file-${createHash("sha256").update(readFileSync(file)).digest("hex").slice(0, 16)}`);
+  const registered = mod.GlobalFonts.registerFromPath(file, fontFileAlias(file));
   if (registered === null || registered === undefined) {
     throw new Error(`Overlay font (${overlayId}) could not be registered from "${fontPath}"`);
   }

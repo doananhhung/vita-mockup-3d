@@ -331,13 +331,19 @@ test("a band with the full layout has no edge in the background; without it the 
 
 test("the first page of the guide fits one read and its example runs", () => {
   const guide = readFileSync(path.join(root, "AGENT_GUIDE.md"), "utf8").replaceAll("\r\n", "\n");
-  const first = guide.slice(0, 3500);
-  for (const word of ["analyze-app", "--out moments.png", '"schemaVersion": "2.0"', '"emphasis"', "validate scene.json", "render --scene", "guide scene", "guide emphasis", "guide editing", "guide troubleshooting"]) assert.ok(first.includes(word), word);
-  for (const name of ["scene", "emphasis", "editing", "troubleshooting"]) {
+  const first = guide.slice(0, guide.indexOf("## Install"));
+  assert.ok(first.length < 3900, `the first page has ${first.length} characters`);
+  for (const word of ["analyze-app", "--out moments.png", '"schemaVersion": "2.0"', '`emphasis`', "validate scene.json", "--key-moments", "Explore", "Choose", "Picture", "render --scene", "guide scene", "guide emphasis", "guide editing", "guide troubleshooting"]) assert.ok(first.includes(word), word);
+  for (const name of ["creative-direction", "scene", "emphasis", "editing", "troubleshooting"]) {
     const text = readFileSync(path.join(root, "assets/guides", `${name}.md`), "utf8");
     assert.ok(text.length < 3900, `${name}: ${text.length} characters do not fit one read`);
   }
-  const scene = JSON.parse(/```json\n([\s\S]*?)```/.exec(guide)[1]);
+  const example = JSON.parse(/```json\n([\s\S]*?)```/.exec(guide)[1]);
+  assert.throws(() => validateSceneAny(example), /viewport|background|motion/, "nobody can render the example without deciding the layout");
+  const { targetDurationSec: _asked, ...scene } = example;
+  Object.assign(scene, { background: { type: "solid", rgb: [30, 60, 80] }, targetDurationSec: 3 });
+  Object.assign(scene.shots[0], { viewport: { centerX: 0.4, centerY: 0.62, heightRatio: 0.7 }, motion: { preset: "hero_three_quarter" } });
+  Object.assign(scene.overlays[0], { anchor: { xRatio: 0.5, yRatio: 0.12 }, text: "Saved" });
   const cwd = freshDir("emphasis-guide");
   execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "color=c=0xdddddd:s=1080x2340:r=30:d=4,drawbox=x=60:y=900:w=960:h=240:color=0x208050:t=fill:enable='gte(t,1.8)'", "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "ultrafast", path.join(cwd, "app.mp4")]);
   writeFileSync(path.join(cwd, "scene.json"), JSON.stringify({ ...scene, resolution: small }));
@@ -346,5 +352,5 @@ test("the first page of the guide fits one read and its example runs", () => {
   cli("moments", "scene.json", "--confirm", "--save", "scene.v1.json");
   const { acceptance, shotsRendered } = cli("render", "--scene", "scene.v1.json", "--out", "final.mp4");
   assert.equal(acceptance.status, "verified");
-  assert.deepEqual(shotsRendered, ["hook", "proof"]);
+  assert.deepEqual(shotsRendered, ["a"]);
 });

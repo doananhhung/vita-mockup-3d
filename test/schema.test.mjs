@@ -44,7 +44,8 @@ test("the documented example scenes are still valid", () => {
   let checked = 0;
   for (const doc of ["README.md", "AGENT_GUIDE.md"]) {
     for (const [, json] of readFileSync(path.join(root, doc), "utf8").matchAll(/```json\r?\n([\s\S]*?)```/g)) {
-      if (!json.includes('"motion"')) continue;
+      // The first page leaves decisions open as "<...>"; its test fills them in.
+      if (!json.includes('"motion"') || json.includes('"<')) continue;
       validateSceneAny(JSON.parse(json));
       checked++;
     }
@@ -138,7 +139,7 @@ test("the compact schema reference names only fields, values and ranges the sche
   const prose = new Set(("command lists all string the devices max override with per shot for shots without their own or bpm total " +
     "number boolean graphic has no phone preferred over as shares of screen computes readable close up times in seconds " +
     "recording and its pixels needs at root sizes scale short side timing default whole placement inline accent " +
-    "highlight style animation every clip is heard a x y w h s ring card frame").split(" "));
+    "highlight style animation every clip is heard a x y w h s ring card frame look words").split(" "));
   const bare = reference.replace(/^##.*$/gm, "").replace(/"[^"]*"|\([^()]*\)|`[^`]*`|\*[^*]*\*/g, " ");
   const words = bare.match(/\b[a-z][A-Za-z0-9]*\b/g);
   assert.deepEqual([...new Set(words.filter((word) => !keys.has(word) && !prose.has(word)))], []);

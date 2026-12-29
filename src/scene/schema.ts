@@ -909,6 +909,8 @@ export const sceneConfigV2Schema = strictV2({
       })
       .prefault({ width: 1080, height: 1920 }),
     fps: z.number().int().min(1).max(60).default(30),
+    /** The length that was asked for. A video that comes out one frame longer or shorter is not rendered. */
+    targetDurationSec: z.number().positive().max(60).optional(),
     lighting: lightingV2Schema.prefault({ preset: "studio_m" }),
     shadow: shadowV2Schema.prefault({ mode: "floating", opacity: 0.52 }),
     glassReflectionIntensity: z.number().min(0).max(1).optional(),
@@ -1095,6 +1097,7 @@ export interface NormalizedTimeline {
   totalDurationSec: number;
   outputTotalFrames: number;
   outputDurationSec: number;
+  targetDurationSec?: number;
   beatSnappedBoundariesSec: number[];
   safeZone: SafeZonePresetId;
   typographyPreset: TypographyPresetId;
@@ -1756,6 +1759,7 @@ function normalizeV2Scene(parsed: SceneConfigV2): NormalizedTimeline {
   return {
     schemaVersion: "2.0", ...(parsed.purpose ? { purpose: parsed.purpose } : {}), deviceId: parsed.deviceId, materialMode: parsed.materialMode, resolution: parsed.resolution, fps: parsed.fps,
     totalFrames: step2Cursor, totalDurationSec: step2Cursor / parsed.fps, outputTotalFrames: outputCursor, outputDurationSec,
+    ...(parsed.targetDurationSec !== undefined ? { targetDurationSec: parsed.targetDurationSec } : {}),
     beatSnappedBoundariesSec: beatResult.snappedBoundariesSec, safeZone: parsed.safeZone, typographyPreset: parsed.typographyPreset,
     backgroundOrbs, edgeScrims: parsed.edgeScrims ?? [], overlays, ...(parsed.audio ? { audio: parsed.audio } : {}), shots: resolvedShots,
     recordings: parsed.recordings ?? [],

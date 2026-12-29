@@ -13,6 +13,9 @@ function editDistance(a: string, b: string): number {
   return previous[b.length]!;
 }
 
+/** Names people give to a group of fields that this format does not nest. */
+const GROUPS = new Set(["style", "styles", "placement", "position", "timing", "animation", "layout"]);
+
 /**
  * The place the name belongs to when it is valid elsewhere, else the closest candidate (ignoring
  * case), else the whole list.
@@ -24,6 +27,7 @@ export function describeUnknownName(
   elsewhere: readonly string[] = [],
 ): string {
   if (elsewhere.length) return `Unknown ${kind} "${name}" here. It belongs at ${elsewhere.join(" or ")}.`;
+  if (GROUPS.has(name.toLowerCase())) return `Unknown ${kind} "${name}". There is no such group: write its fields directly here. Valid ${kind}s: ${candidates.join(", ")}.`;
   let best: string | undefined;
   let bestDistance = Infinity;
   for (const candidate of candidates) {

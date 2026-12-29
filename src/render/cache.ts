@@ -127,15 +127,15 @@ export function computeShotStep1CacheKey(params: {
 
 export interface FileFingerprint {
   path: string;
-  size: number;
-  mtimeMs: number;
+  /** Of the content. Size and date do not tell two files apart. */
+  sha256: string;
 }
 
 export interface ComputeStep2CacheKeyParams {
   step1Keys: string[];
   timeline: NormalizedTimeline;
-  screenClipHashes: Array<{ shotIndex: number; deviceLayerId?: string; path: string; size: number; mtimeMs: number; segment?: ScreenSegmentConfig }>;
-  bgImageHashes: Array<{ shotIndex: number; path: string; size: number; mtimeMs: number }>;
+  screenClipHashes: Array<{ shotIndex: number; deviceLayerId?: string; path: string; sha256: string; segment?: ScreenSegmentConfig }>;
+  bgImageHashes: Array<{ shotIndex: number; path: string; sha256: string }>;
   runtime: Pick<RuntimeConfig, "anisoMaxTaps" | "glassReflectionIntensity" | "step2CacheCrf" | "videoPreset" | "maxScreenWidth">;
   /** Rings and cards with the places found for them. */
   emphasis?: unknown;
@@ -158,7 +158,7 @@ export function computeShotStep2CacheKey(params: Omit<ComputeStep2CacheKeyParams
  */
 export function computeStep2CacheKey(params: ComputeStep2CacheKeyParams): string {
   const payload = {
-    v: 7,
+    v: 8,
     ...(params.emphasis === undefined ? {} : { emphasis: params.emphasis }),
     maxScreenWidth: params.runtime.maxScreenWidth,
     step1Keys: params.step1Keys,

@@ -37,7 +37,7 @@ Say when `region` is right, and give a larger patch that moves with it. A small 
 
 ## Check before rendering
 
-`validate scene.json` looks at every entry and names the shot, the time and a change that works. Then look at `probe --time N`, which draws exactly what the video shows.
+`validate scene.json` looks at every entry and names the shot, the time and a change that works. Then look at `contact-sheet --key-moments`: under each title, is the ring on the thing the title names? `probe --time N` draws one full frame.
 
 - `EMPHASIS_NOT_VISIBLE`, `EMPHASIS_LOST`: the target is hidden, out of the picture or not found again. The package does not guess another place. Change what the message says; `"whenHidden": "hide"` accepts the gap.
 - `EMPHASIS_REPEATS_UI`: the card and its source are both in view, so there seem to be two buttons. Use a ring, let the card lie over its source, or move the camera. If it is meant, set `allowDuplicate`.

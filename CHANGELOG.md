@@ -1,5 +1,15 @@
 # Changelog
 
+## 3.0.0-rc.9 (candidate)
+
+- A recording, picture or font is told apart by its SHA-256. A file replaced under its old name, size and date no longer brings back pictures of the old one, in one program or in several that share a cache. Shots cached by earlier releases are drawn once more.
+- `targetDurationSec` holds a 2.0 scene to a length. `validate`, `critique` and `render` report the length in frames and what transitions take from it, and `render` refuses another length before it draws anything.
+- `contact-sheet --key-moments` shows the frames in which a text, an effect, the app or the shot changes, and lists the texts and effects on screen in each. Contact sheets draw both shots of a crossfade.
+- `critique` warns about a fade between two places of the phone and about effects that are gone before a viewer finds them. New `notes` say when phone shots share place and size although the phone is turned; they are facts, not warnings.
+- The first page of AGENT_GUIDE and `guide creative-direction` lead from the idea to a picture before any JSON. The example leaves the layout open, so that it cannot be copied.
+- Say which field fills a button, that overlay fields are not nested, and that `verified` covers automatic checks only.
+- `FileFingerprint` has `sha256` in place of `size` and `mtimeMs`.
+
 ## 3.0.0-rc.8 (candidate)
 
 - Add `emphasis` to the shots of a 2.0 scene: rings and lifted cards that stay on the real UI while the phone turns, moves or comes closer. Several in one shot, on any phone, with fixed regions, tracks or following of vertical scrolling. The followed patch and the marked region can differ.

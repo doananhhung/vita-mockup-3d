@@ -3,9 +3,7 @@
  * of a recording that matter: an action such as typing, and the result it leads to. Times and places
  * belong to one recording, so they are tied to the content of its file and not to its name.
  */
-import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
-import { stat } from "node:fs/promises";
+import { hashContent } from "../media/identity.js";
 import path from "node:path";
 import { TIME_TOLERANCE_SEC } from "../media/clip.js";
 import type { LayerClip } from "../media/screen.js";
@@ -13,7 +11,7 @@ import type { MeasuredOverlayPlacement } from "../render/overlay.js";
 import { analyzeRecording, type RecordingAnalysis, type RecordingRect } from "./recording.js";
 import { MIN_RESULT_SEC, type MomentConfig, type NormalizedTimeline, type RecordingConfig, type ResolvedOverlay, type ResolvedShot, type VideoPurpose } from "../scene/schema.js";
 
-export type MomentIssueCode = "PLACEHOLDER_TEXT" | "RECORDING_CHANGED" | "RECORDING_NOT_CONFIRMED" | "MOMENT_NOT_SHOWN" | "MOMENT_HIDDEN" | "MOMENT_MISSING" | "MOMENT_UNRESOLVED" | "MOMENT_WITHOUT_PLACE" | "PURPOSE_NOT_STATED" | "MOMENT_LOOKS_WRONG" | "REPEATED_PART" | "TEXT_CROSSES_PHONE";
+export type MomentIssueCode = "DURATION_MISMATCH" | "PLACEHOLDER_TEXT" | "RECORDING_CHANGED" | "RECORDING_NOT_CONFIRMED" | "MOMENT_NOT_SHOWN" | "MOMENT_HIDDEN" | "MOMENT_MISSING" | "MOMENT_UNRESOLVED" | "MOMENT_WITHOUT_PLACE" | "PURPOSE_NOT_STATED" | "MOMENT_LOOKS_WRONG" | "REPEATED_PART" | "TEXT_CROSSES_PHONE";
 
 /** The change that `suggestedFix` describes, for a program: values for the overlay, or seconds to add to the shot. */
 export interface IssueFix {
@@ -99,24 +97,8 @@ const MAX_READABLE_BLUR_PX = 4;
 const seconds = (value: number): string => `${Number(value.toFixed(2))} s`;
 const samePath = (a: string, b: string): boolean => path.resolve(a) === path.resolve(b);
 
-const hashes = new Map<string, Promise<string>>();
-
-/** SHA-256 of a file's content, read again only when the file has changed. */
-export async function hashRecording(file: string): Promise<string> {
-  const { size, mtimeMs, ctimeMs } = await stat(file);
-  const key = `${path.resolve(file)}|${size}|${mtimeMs}|${ctimeMs}`;
-  let found = hashes.get(key);
-  if (!found) {
-    found = (async () => {
-      const hash = createHash("sha256");
-      for await (const chunk of createReadStream(file)) hash.update(chunk as Buffer);
-      return hash.digest("hex");
-    })();
-    hashes.set(key, found);
-    found.catch(() => hashes.delete(key));
-  }
-  return found;
-}
+/** SHA-256 of a file's content. */
+export const hashRecording = hashContent;
 
 /** Copy of a template that nobody has replaced: the whole text stands in square brackets. */
 export function findPlaceholders(overlays: ResolvedOverlay[]): MomentIssue[] {
@@ -377,9 +359,8 @@ const analyses = new Map<string, Promise<RecordingAnalysis>>();
 const MAX_KEPT_ANALYSES = 8;
 
 /** Every change of a recording. Several checks ask for it, and it takes about a second. */
-async function changesOf(file: string): Promise<RecordingAnalysis> {
-  const { size, mtimeMs } = await stat(file.replace(/^file:/i, ""));
-  const key = `${path.resolve(file)}|${size}|${mtimeMs}`;
+export async function changesOf(file: string): Promise<RecordingAnalysis> {
+  const key = `${path.resolve(file)}|${await hashContent(file)}`;
   const known = analyses.get(key);
   const analyze = () => analyzeRecording({ videoPath: file, maxEvents: Number.MAX_SAFE_INTEGER });
   // Another render may have started it and been stopped.

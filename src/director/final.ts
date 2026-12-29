@@ -12,7 +12,8 @@ import { hashRecording, purposeOf } from "./moments.js";
 
 export interface Acceptance {
   /**
-   * `verified`: every check ran and passed. `unverified`: rendered, but something nobody could check.
+   * `verified`: every automatic check ran and passed. That says nothing about whether a text is true of the
+   * picture, or whether the ad is good: only someone who looks can tell. `unverified`: rendered, but something nobody could check.
    * `bypassed`: checks were left out on request. `draft`: a preview, never a finished video.
    */
   status: "verified" | "unverified" | "bypassed" | "draft";

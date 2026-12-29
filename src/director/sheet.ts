@@ -7,6 +7,8 @@ import { BUNDLED_FONT_FAMILY } from "../render/fonts.js";
 
 export interface SheetCell {
   label: string;
+  /** A second line. */
+  note?: string;
   width: number;
   height: number;
   rgb: Uint8Array;
@@ -48,7 +50,8 @@ export async function drawSheet(sheet: {
   const columns = Math.max(1, sheet.columns ?? 6);
   const loose = sheet.cells ?? [];
   const rows = [...sheet.rows, ...Array.from({ length: Math.ceil(loose.length / columns) }, (_, i) => ({ title: "", cells: loose.slice(i * columns, (i + 1) * columns) }))];
-  const heightOf = (row: (typeof rows)[number]) => (row.title ? LABEL_HEIGHT : 0) + LABEL_HEIGHT + Math.max(0, ...row.cells.map((cell) => cell.height)) + PAD;
+  const labelHeight = (row: (typeof rows)[number]) => (row.cells.some(({ note }) => note) ? 2 : 1) * LABEL_HEIGHT;
+  const heightOf = (row: (typeof rows)[number]) => (row.title ? LABEL_HEIGHT : 0) + labelHeight(row) + Math.max(0, ...row.cells.map((cell) => cell.height)) + PAD;
   const width = PAD + Math.max(320, ...rows.map((row) => row.cells.reduce((sum, cell) => sum + cell.width + PAD, 0)));
   const height = PAD + rows.reduce((sum, row) => sum + heightOf(row), 0);
   const canvas = createCanvas(width, height);
@@ -70,6 +73,7 @@ export async function drawSheet(sheet: {
       ctx.fillStyle = "#F9FAFB";
       ctx.font = `600 12px "${BUNDLED_FONT_FAMILY}", sans-serif`;
       ctx.fillText(cell.label, x, y + LABEL_HEIGHT / 2, cell.width);
+      if (cell.note) ctx.fillText(cell.note, x, y + LABEL_HEIGHT * 1.5, cell.width);
       const image = ctx.createImageData(cell.width, cell.height);
       for (let i = 0, o = 0; i < cell.rgb.length; i += 3, o += 4) {
         image.data[o] = cell.rgb[i]!;
@@ -77,11 +81,11 @@ export async function drawSheet(sheet: {
         image.data[o + 2] = cell.rgb[i + 2]!;
         image.data[o + 3] = 255;
       }
-      ctx.putImageData(image, x, y + LABEL_HEIGHT);
+      ctx.putImageData(image, x, y + labelHeight(row));
       if (cell.mark) {
         ctx.strokeStyle = "#F43F5E";
         ctx.lineWidth = 2;
-        ctx.strokeRect(x + cell.mark.x, y + LABEL_HEIGHT + cell.mark.y, cell.mark.width, cell.mark.height);
+        ctx.strokeRect(x + cell.mark.x, y + labelHeight(row) + cell.mark.y, cell.mark.width, cell.mark.height);
       }
       x += cell.width + PAD;
     }

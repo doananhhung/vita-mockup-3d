@@ -3,12 +3,13 @@
  * between two hard cuts, so changing the text of one part leaves the pictures of the others as they were.
  */
 import { createHash } from "node:crypto";
-import { rm, stat } from "node:fs/promises";
+import { rm } from "node:fs/promises";
 import type { RuntimeConfig } from "../config.js";
 import { getBuildInfo } from "../build-info.js";
 import { remuxStep2Video } from "../media/ffmpeg.js";
 import type { NormalizedTimeline, ResolvedShot } from "../scene/schema.js";
 import type { Step2Cache } from "./cache.js";
+import { hashContent } from "../media/identity.js";
 import { hasStep3Work, runStep3FromStep2File } from "./step3.js";
 
 const overlaps = (shot: ResolvedShot) => shot.transitionIn.type !== "cut" && shot.transitionIn.overlapFrames > 0;
@@ -55,8 +56,8 @@ async function partKey(part: VideoPart, shotKeys: string[], runtime: Pick<Runtim
   const [from, to] = [firstFrame / timeline.fps, (firstFrame + timeline.outputTotalFrames) / timeline.fps];
   const overlays = timeline.overlays.filter((overlay) => overlay.startSec < to && overlay.endSec > from);
   const files = await Promise.all(overlays.flatMap((overlay) => [overlay.imagePath, overlay.fontPath, overlay.callout?.iconPath]).map(async (file) => {
-    const found = file ? await stat(file).catch(() => undefined) : undefined;
-    return found ? [file, found.size, found.mtimeMs] : file;
+    const found = file ? await hashContent(file).catch(() => undefined) : undefined;
+    return found ? [file, found] : file;
   }));
   return createHash("sha256").update(JSON.stringify([
     "part", 1, (await getBuildInfo()).fingerprint, part.shots.map((index) => shotKeys[index]),

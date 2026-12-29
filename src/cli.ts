@@ -64,6 +64,7 @@ import { resolveRuntimeConfig } from "./config.js";
 import { checkEmphasis } from "./render/card-check.js";
 import { applyActions } from "./render/renderer.js";
 import { normalizeScene } from "./scene/schema.js";
+import { findWrongDuration, timingOf } from "./director/timing.js";
 
 function parseFlag(args: string[], flag: string): string | undefined {
   const idx = args.indexOf(flag);
@@ -250,11 +251,11 @@ const COMMANDS: Record<string, CommandSpec> = {
     switches: ["--draft", "--overwrite"],
   },
   "contact-sheet": {
-    usage: `contact-sheet --scene <scene.json> --out <sheet.png> [--cols 3] [--rows 3] [--cell-width 360] ${SAFE_ZONE_USAGE} [--overwrite]`,
+    usage: `contact-sheet --scene <scene.json> --out <sheet.png> [--cols 3] [--rows 3] [--cell-width 360] [--key-moments] ${SAFE_ZONE_USAGE} [--overwrite]`,
     values: ["--scene", "--out", "--cols", "--rows", "--cell-width", "--safe-zone"],
     numbers: ["--cols", "--rows", "--cell-width"],
     choices: { "--safe-zone": SAFE_ZONES },
-    switches: ["--overwrite"],
+    switches: ["--key-moments", "--overwrite"],
   },
   render: {
     usage: "render --scene <scene.json> --out <output.mp4|.mov|.mkv> [--cache-dir <dir>] [--draft] [--approved <approved.json> [--allow <parts>]] [--overwrite] [--skip-critique]",
@@ -428,9 +429,10 @@ async function handleValidate(rest: string[]): Promise<void> {
   const { timeline } = await applyActions(normalizeScene(valid));
   // Rendering refuses the same; here it costs no 3D frames.
   const emphasis = await checkEmphasis(timeline, resolveRuntimeConfig());
-  const ok = !emphasis.some((issue) => issue.severity === "error");
+  const duration = findWrongDuration(timeline);
+  const ok = duration.length === 0 && !emphasis.some((issue) => issue.severity === "error");
   if (!ok || (rest.includes("--strict") && emphasis.length > 0)) process.exitCode = 1;
-  console.log(JSON.stringify({ ok, schemaVersion: valid.schemaVersion, ...(emphasis.length > 0 ? { emphasis } : {}), scene: valid }, null, 2));
+  console.log(JSON.stringify({ ok, schemaVersion: valid.schemaVersion, timing: timingOf(timeline), ...(duration.length > 0 ? { issues: duration } : {}), ...(emphasis.length > 0 ? { emphasis } : {}), scene: valid }, null, 2));
 }
 
 async function handlePreview(rest: string[]): Promise<void> {
@@ -471,8 +473,10 @@ async function handleContactSheet(rest: string[]): Promise<void> {
   const rows = parseFiniteNumberFlag(rest, "--rows");
   const cellWidth = parseFiniteNumberFlag(rest, "--cell-width");
   const safeZone = parseSafeZoneFlag(rest);
+  const keyMoments = rest.includes("--key-moments");
   const sheetResult = await renderContactSheet({
     scene,
+    ...(keyMoments ? { keyMoments } : {}),
     outputPath: outFile,
     overwrite: rest.includes("--overwrite"),
     ...(cols !== undefined ? { cols } : {}),
@@ -484,7 +488,7 @@ async function handleContactSheet(rest: string[]): Promise<void> {
     JSON.stringify(
       {
         ...sheetResult,
-        nextStep: "Inspect this contact sheet visually; use `vita-mockup-3d probe --scene <f> --time <sec> --out probe.png` for 1-frame Full HD coordinate inspection before `render`.",
+        nextStep: keyMoments ? "Look at every picture. Do its texts and effects name what the app shows there? Then judge the ad: is each shot worth its time, and does the viewer see what matters large enough?" : "Inspect this contact sheet visually; use `vita-mockup-3d probe --scene <f> --time <sec> --out probe.png` for 1-frame Full HD coordinate inspection before `render`. --key-moments shows the frames where a text, an effect, the app or the shot changes.",
       },
       null,
       2,
@@ -664,7 +668,7 @@ async function handleRender(rest: string[]): Promise<void> {
       ? "Undo the changes in notAllowed, or name their part in --allow if the creator wants them. For one place only write part@id, for example copy@cta."
       : "Fix critique errors above (check suggestedFix). --skip-critique renders anyway, and the result is marked as bypassed."
     : result.acceptance.status === "verified"
-      ? "Look at the video, for example with `contact-sheet` or `compare`, before it goes out."
+      ? "Every automatic check passed. They cannot tell whether a text is true of the picture or whether the ad is good: watch the video, and look at both sides of each change with contact-sheet --key-moments, before it goes out."
       : "This is not a finished video: see acceptance.reasons.";
   // The names of 2.3.1 and before, for programs that read them.
   const blocked = "blockedBy" in result ? { [result.blockedBy === "critique" ? "blockedByCritique" : "blockedByApproval"]: true } : {};

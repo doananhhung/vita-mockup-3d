@@ -1,4 +1,4 @@
-import { stat } from "node:fs/promises";
+import { hashContent } from "../media/identity.js";
 import { resolveRuntimeConfig, type RuntimeConfig } from "../config.js";
 import { createLayerClips, prepareDeviceClip, type LayerClip } from "../media/screen.js";
 import type { NormalizedTimeline, ResolvedDeviceLayer, ResolvedShot } from "../scene/schema.js";
@@ -292,7 +292,7 @@ export async function checkEmphasis(
 ): Promise<EmphasisIssue[]> {
   if (!timeline.shots.some((shot) => shot.emphasis)) return [];
   const clips = new Set(timeline.shots.flatMap((shot) => shot.devices.flatMap((device) => (device.screenSegment ? [device.screenSegment.path] : []))));
-  const files = await Promise.all([...clips].map((file) => stat(file.replace(/^file:/i, "")).then(({ size, mtimeMs }) => [size, mtimeMs], () => null)));
+  const files = await Promise.all([...clips].map((file) => hashContent(file).catch(() => null)));
   const key = JSON.stringify([timeline.fps, timeline.resolution, timeline.safeZone, timeline.shots, timeline.overlays, files]);
   // The critique and the render that follows it ask the same.
   if (last?.key !== key || (last.partly && !ready.drawn?.size)) {

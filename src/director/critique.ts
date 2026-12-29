@@ -2,6 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { checkEmphasis, type EmphasisIssueCode } from "../render/card-check.js";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { forgetContentHashes } from "../media/identity.js";
 import { resolveRuntimeConfig, type RuntimeConfig } from "../config.js";
 import {
   createOverlayMeasurer,
@@ -27,6 +28,7 @@ import {
   type ResolvedShot,
   type SafeZonePresetId,
 } from "../scene/schema.js";
+import { findWrongDuration, timingOf, type SceneTiming } from "./timing.js";
 import { findUnstatedPurpose, type IssueFix, type MomentIssueCode } from "./moments.js";
 
 export type CritiqueIssueCode =
@@ -47,6 +49,8 @@ export type CritiqueIssueCode =
   | "FLAT_CAMERA"
   | "SAME_FRAMING"
   | "LATE_PHONE"
+  | "PHONES_OVERLAP_IN_FADE"
+  | "EFFECT_TOO_SHORT"
   | "SMALL_PROJECTED_SCREEN"
   | "HEADLINE_TOO_LONG"
   | "TEXT_READING_SPEED_HIGH"
@@ -76,12 +80,22 @@ export interface CritiqueSceneOptions {
   runtime?: Partial<RuntimeConfig>;
 }
 
+export interface CritiqueNote {
+  code: "SAME_LAYOUT";
+  shotIds: string[];
+  message: string;
+}
+
 export interface CritiqueReport {
   ok: boolean;
   schemaVersion: "1.0" | "2.0";
   safeZoneChecked: SafeZonePresetId;
   /** A framing advisory, independent of platform safe zones and copy checks. */
   displayRisks?: { shotId: string; deviceId: string; display: string; message: string }[];
+  /** The exact length of the video. */
+  timing: SceneTiming;
+  /** What the shots have in common. Facts for you to judge, not faults: nothing has to change because of them. */
+  notes?: CritiqueNote[];
   sampledCheckpoints: number;
   elapsedMs: number;
   errorCount: number;
@@ -253,6 +267,18 @@ function paintOverlayBox(overlay: ResolvedOverlay, behindRgb: Rgb): Rgb {
   return behindRgb;
 }
 
+/** Which fields change the contrast of this overlay. Some kinds paint their own box. */
+function contrastFix(overlay: ResolvedOverlay): string {
+  const { id, kind } = overlay;
+  if (kind === "cta_pill") return `Text and button of "${id}" are too alike: colorRgb is the text, accentRgb fills the button. Change one of them.`;
+  if (kind === "callout" && overlay.text) return `Change colorRgb of "${id}" (text) or callout.cardFillRgb (card).`;
+  if (kind === "donut_chart") return `Change colorRgb of "${id}" (text) or donut.centerFillRgb.`;
+  return `Change colorRgb of "${id}", move it, or put a backdrop, callout or edgeScrim behind it.`;
+}
+
+/** What the text is seen against, when that is not the picture. */
+const boxName = (overlay: ResolvedOverlay): string | undefined => (overlay.kind === "cta_pill" ? "its own button (accentRgb)" : undefined);
+
 function textContrast(overlay: ResolvedOverlay, behindRgb: Rgb): number {
   const boxRgb = paintOverlayBox(overlay, behindRgb);
   return computeWcagContrastRatio(lerpRgb(boxRgb, overlay.colorRgb, overlay.opacity), boxRgb);
@@ -401,19 +427,98 @@ const SAME_PLACE_RATIO = 0.04;
 const SAME_HEIGHT_RATIO = 0.06;
 const SAME_TURN_DEG = 10;
 
+/** Whether the phone is at the same place and as large. */
+function samePlace({ resolution: { width, height } }: NormalizedTimeline, a: ProjectedCheckpoint, b: ProjectedCheckpoint): boolean {
+  const [p, q] = [a.deviceBbox, b.deviceBbox];
+  return Math.abs(p.x + p.width / 2 - q.x - q.width / 2) <= SAME_PLACE_RATIO * width && Math.abs(p.y + p.height / 2 - q.y - q.height / 2) <= SAME_PLACE_RATIO * height &&
+    Math.abs(p.height - q.height) <= SAME_HEIGHT_RATIO * height;
+}
+
+function sameViewport({ devices: [a] }: ResolvedShot, { devices: [b] }: ResolvedShot): boolean {
+  const [p, q] = [a?.viewport, b?.viewport];
+  return Boolean(p && q) && Math.abs(p!.centerX - q!.centerX) <= SAME_PLACE_RATIO && Math.abs(p!.centerY - q!.centerY) <= SAME_PLACE_RATIO && Math.abs(p!.heightRatio - q!.heightRatio) <= SAME_HEIGHT_RATIO;
+}
+
+const sameTurn = (a: ProjectedCheckpoint, b: ProjectedCheckpoint): boolean =>
+  Math.abs(a.yawDeg - b.yawDeg) % 360 <= SAME_TURN_DEG && Math.abs(a.viewAngleDeg - b.viewAngleDeg) <= SAME_TURN_DEG;
+
+/**
+ * Says where phone shots in a row share place and size, however the phone is turned. It is a note and not a
+ * warning: turning the phone until a warning goes away leaves the ad as it was, and a repeated layout can be the idea.
+ */
+function describeLayout(timeline: NormalizedTimeline, checkpoints: ProjectedCheckpoint[]): CritiqueNote[] {
+  if (timeline.schemaVersion !== "2.0") return [];
+  const phones = timeline.shots.filter((shot) => shot.kind === "device");
+  const ends = phones.map((shot) => (shot.devices.length === 1 ? checkpoints.filter((c) => c.shotId === shot.id && c.deviceLayerId).at(-1) : undefined));
+  const notes: CritiqueNote[] = [];
+  for (let from = 0; from < ends.length; ) {
+    let to = from + 1;
+    // Turning a phone changes the box around it, so the place that was asked for counts too.
+    while (ends[from] && ends[to] && (samePlace(timeline, ends[from]!, ends[to]!) || sameViewport(phones[from]!, phones[to]!))) to++;
+    if (to - from >= MIN_SHOTS_FOR_ANGLE_MIX) {
+      const shotIds = phones.slice(from, to).map((shot) => shot.id);
+      const turned = ends.slice(from + 1, to).some((end) => !sameTurn(ends[from]!, end!));
+      notes.push({
+        code: "SAME_LAYOUT", shotIds,
+        message: `${shotIds.length} phone shots in a row (${shotIds.join(", ")}) end with the phone at the same place and size${turned ? "; only its angle changes" : ""}. Does that serve the idea? If not, change what the viewer looks at: come close to the part that matters, give the phone another role, join shots into one move, or drop one. Another angle alone does not change it.`,
+      });
+    }
+    from = to;
+  }
+  return notes;
+}
+
+/** Shorter fades are over before anyone sees two phones. */
+const MIN_SEEN_FADE_SEC = 0.15;
+
+/** While one phone fades into another at a different place, both are half there. */
+function checkFadesBetweenPhones(timeline: NormalizedTimeline, checkpoints: ProjectedCheckpoint[], issues: CritiqueIssue[]): void {
+  if (timeline.schemaVersion !== "2.0") return;
+  timeline.shots.forEach((shot, i) => {
+    const before = timeline.shots[i - 1];
+    if (!before || shot.transitionIn.type !== "crossfade" || shot.transitionIn.durationSec < MIN_SEEN_FADE_SEC || before.devices.length !== 1 || shot.devices.length !== 1) return;
+    const of = (id: string) => checkpoints.filter((c) => c.shotId === id && c.deviceLayerId);
+    const [a, b] = [of(before.id).at(-1), of(shot.id)[0]];
+    if (!a || !b || (samePlace(timeline, a, b) && sameTurn(a, b))) return;
+    const timeSec = Number((shot.outputStartFrame / timeline.fps).toFixed(2));
+    issues.push({
+      code: "PHONES_OVERLAP_IN_FADE", severity: "warning", shotId: shot.id, timeSec,
+      measuredValue: `a fade of ${shot.transitionIn.durationSec.toFixed(2)} s between two places`, threshold: "the phone in the same place on both sides, or a cut",
+      message: `While "${before.id}" fades into "${shot.id}", two half transparent phones are on screen.`,
+      suggestedFix: "Cut hard, start the shot where the last one ended, or fade through a shot without a phone. Look at it with contact-sheet --key-moments.",
+    });
+  });
+}
+
+/** A ring or card has to be complete for this long before a viewer has found it. */
+const MIN_EFFECT_SEC = 0.5;
+
+function checkEffectTime(timeline: NormalizedTimeline, issues: CritiqueIssue[]): void {
+  for (const shot of timeline.shots) {
+    for (const item of shot.emphasis ?? []) {
+      // Another effect that takes over on the same part, as at the end of a shot, belongs to it.
+      const same = shot.emphasis!.filter((other) => other.device === item.device && JSON.stringify(other.region) === JSON.stringify(item.region));
+      const [from, to] = [Math.min(...same.map((o) => o.startSec + o.easeSec)), Math.max(...same.map((o) => o.endSec - o.easeSec))];
+      const complete = Math.max(0, to - from);
+      if (complete >= MIN_EFFECT_SEC - 1e-6 || item !== same[0]) continue;
+      issues.push({
+        code: "EFFECT_TOO_SHORT", severity: "warning", shotId: shot.id, emphasisId: item.id, timeSec: Number((shot.outputStartFrame / timeline.fps + item.startSec).toFixed(2)),
+        measuredValue: `complete for ${complete.toFixed(2)} s`, threshold: `>= ${MIN_EFFECT_SEC} s`,
+        message: `The ${item.type} "${item.id}" is gone before a viewer has found it.`,
+        suggestedFix: `Start it earlier, make the shot longer, or set a shorter easeSec (now ${item.easeSec} s in and out).`,
+      });
+    }
+  }
+}
+
 /**
  * Phone after phone at the same place and size looks like slides. Follows MONOTONOUS_SHOT_LAYOUT of 2.5.0 by
  * Hùng Đoàn (466d55f), but measures where the phone ends up instead of comparing preset names.
  */
 function checkSameFraming(timeline: NormalizedTimeline, checkpoints: ProjectedCheckpoint[], issues: CritiqueIssue[]): void {
   if (timeline.schemaVersion !== "2.0") return;
-  const { width, height } = timeline.resolution;
   const ends = timeline.shots.map((shot) => (shot.kind === "device" && shot.devices.length === 1 ? checkpoints.filter((c) => c.shotId === shot.id && c.deviceLayerId).at(-1) : undefined));
-  const alike = (a: ProjectedCheckpoint, b: ProjectedCheckpoint): boolean => {
-    const [p, q] = [a.deviceBbox, b.deviceBbox];
-    return Math.abs(p.x + p.width / 2 - q.x - q.width / 2) <= SAME_PLACE_RATIO * width && Math.abs(p.y + p.height / 2 - q.y - q.height / 2) <= SAME_PLACE_RATIO * height &&
-      Math.abs(p.height - q.height) <= SAME_HEIGHT_RATIO * height && Math.abs(a.yawDeg - b.yawDeg) % 360 <= SAME_TURN_DEG && Math.abs(a.viewAngleDeg - b.viewAngleDeg) <= SAME_TURN_DEG;
-  };
+  const alike = (a: ProjectedCheckpoint, b: ProjectedCheckpoint): boolean => samePlace(timeline, a, b) && sameTurn(a, b);
   for (let from = 0; from < ends.length; ) {
     let to = from + 1;
     while (ends[from] && ends[to] && alike(ends[from]!, ends[to]!)) to++;
@@ -424,7 +529,7 @@ function checkSameFraming(timeline: NormalizedTimeline, checkpoints: ProjectedCh
         measuredValue: `${ids.length} shots in a row end with the phone at the same place and size (${ids.join(", ")})`,
         threshold: `fewer than ${MIN_SHOTS_FOR_ANGLE_MIX}`,
         message: "The phone comes to rest the same way shot after shot, so the ad looks like slides.",
-        suggestedFix: `Turn the phone the other way, come closer, or put a shot without a phone between them. Start with "${ids[1]}".`,
+        suggestedFix: `Ask what "${ids[1]}" adds. Come close to the part that matters, give the phone another role, or join the shots into one move. Turning the phone only moves the problem.`,
       });
     }
     from = to;
@@ -658,10 +763,10 @@ async function findContrastProblem(params: {
   const { placement, shot, timeline, timeSec, minRatio } = params;
   const { overlay, rect } = placement;
   const { width, height } = timeline.resolution;
-  const suggestedFix = `Change colorRgb of "${overlay.id}", move it, or put a backdrop, callout or edgeScrim behind it.`;
+  const suggestedFix = contrastFix(overlay);
   const unreadable = (ratio: number, behind: string): ContrastFinding => ({
     severity: "error", measuredValue: `${ratio.toFixed(2)}:1`, suggestedFix,
-    message: `Overlay "${overlay.id}" has insufficient text contrast (${ratio.toFixed(2)}:1) against ${behind}.`,
+    message: `Overlay "${overlay.id}" has insufficient text contrast (${ratio.toFixed(2)}:1) against ${boxName(overlay) ?? behind}.`,
   });
   const unknown = (reason: string): ContrastFinding => ({
     severity: "warning", measuredValue: "not measured", suggestedFix: `Look at the frame with probe --time ${timeSec.toFixed(2)}. ${suggestedFix}`,
@@ -861,6 +966,7 @@ function minContrastRatio(overlay: ResolvedOverlay): number {
  */
 export async function critiqueScene(options: CritiqueSceneOptions): Promise<CritiqueReport> {
   const t0 = performance.now();
+  forgetContentHashes();
   const { timeline, warnings: actionWarnings } = await applyActions(normalizeScene(options.scene));
   const runtime = resolveRuntimeConfig(options.runtime);
   const safeZone: SafeZonePresetId = options.safeZone ?? timeline.safeZone;
@@ -881,6 +987,7 @@ export async function critiqueScene(options: CritiqueSceneOptions): Promise<Crit
     message: warning.message,
     suggestedFix: "Change action.rect, the frame shape or the recording size as the message says.",
   }));
+  for (const issue of findWrongDuration(timeline)) issues.push({ ...issue, severity: "error" });
   for (const issue of (await checkMoments(timeline, options.runtime)).issues) issues.push({ ...issue, severity: "error" });
   for (const issue of await checkStaging(timeline, options.runtime)) issues.push({ ...issue, severity: "warning" });
   for (const { code, severity, shotId, timeSec, measured, limit, message, suggestedFix, emphasisId } of await checkEmphasis(timeline, runtime)) {
@@ -915,6 +1022,9 @@ export async function critiqueScene(options: CritiqueSceneOptions): Promise<Crit
   checkCameraVariety(timeline, checkpoints, issues);
   checkSameFraming(timeline, checkpoints, issues);
   checkFirstPhone(timeline, issues);
+  checkFadesBetweenPhones(timeline, checkpoints, issues);
+  checkEffectTime(timeline, issues);
+  const notes = describeLayout(timeline, checkpoints);
   const probe = createFrameProbe(options, timeline);
   try {
     const measureAtTime = (timeSec: number) => measurer.measureAtTime(timeSec);
@@ -949,12 +1059,14 @@ export async function critiqueScene(options: CritiqueSceneOptions): Promise<Crit
   return {
     ok: errorCount === 0,
     schemaVersion: timeline.schemaVersion,
+    timing: timingOf(timeline),
+    errorCount,
+    warningCount,
+    issues,
+    ...(notes.length > 0 ? { notes } : {}),
     safeZoneChecked: safeZone,
     ...(timeline.schemaVersion === "2.0" && displayRisks.length ? { displayRisks } : {}),
     sampledCheckpoints: checkpoints.length,
     elapsedMs: Number((performance.now() - t0).toFixed(1)),
-    errorCount,
-    warningCount,
-    issues,
   };
 }

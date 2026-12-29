@@ -1,6 +1,7 @@
 /** Finds a region of a recording again while the recording scrolls. The matcher is the one of `showcase`. */
 import { sourceIndexAt } from "../media/clip.js";
 import { openSourceFrameReader } from "../media/ffmpeg.js";
+import { hashContent } from "../media/identity.js";
 import type { LayerClip } from "../media/screen.js";
 import type { ResolvedEmphasis } from "../scene/schema.js";
 import { locateRows } from "../showcase/tracker.mjs";
@@ -23,12 +24,11 @@ const known = new Map<string, Promise<Record<number, number>>>();
  * The top of `region` in each source picture that the effect uses. A picture in which the patch is hidden,
  * or could be another one that looks alike, is left out.
  */
-export function followRegion(clip: LayerClip, item: ResolvedEmphasis, usedFrames: readonly number[], where: string): Promise<Record<number, number>> {
-  const key = JSON.stringify([clip.media.input, clip.segment.path, clip.probe.info, item.region, item.follow, Math.min(...usedFrames), Math.max(...usedFrames)]);
+export async function followRegion(clip: LayerClip, item: ResolvedEmphasis, usedFrames: readonly number[], where: string): Promise<Record<number, number>> {
+  const key = JSON.stringify([await hashContent(clip.segment.path), item.region, item.follow, Math.min(...usedFrames), Math.max(...usedFrames)]);
   let found = known.get(key);
   if (!found) {
     found = locate(clip, item, usedFrames, where);
-    // A file can be replaced under the same name while a program runs; keep only what one render needs.
     if (known.size >= 32) known.clear();
     known.set(key, found);
     found.catch(() => known.delete(key));

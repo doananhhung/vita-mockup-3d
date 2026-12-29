@@ -10,12 +10,16 @@ Read the shot, the reason and the suggestion in the message and change only that
 | `MOMENT_NOT_SHOWN` | Make the shot as long as the message says, or start its recording at another time |
 | `EMPHASIS_...` | See `guide emphasis` |
 | `TEXT_OVERLAPS_SCREEN`, `TEXT_COVERS_APP` | Move the text or the phone. `improve scene.json --save next.json` can work it out |
-| `LOW_TEXT_CONTRAST` | Change the colour of the text or add `backdrop` |
-| `SAME_FRAMING`, `LATE_PHONE`, `FLAT_CAMERA` | Advice on style. Keep a choice that serves the idea |
+| `DURATION_MISMATCH` | Add or take the frames it names in shots that can bear it, and move the texts of later shots. Do not cut the finished MP4 |
+| `LOW_TEXT_CONTRAST` | Change the field it names. A button is filled with `accentRgb` |
+| `PHONES_OVERLAP_IN_FADE` | Cut, or start the shot where the last one ended |
+| `EFFECT_TOO_SHORT` | Give the ring or card more time |
+| `... already exists` | Add `--overwrite` for a picture you made to look at. Give a new name to a video or a scene |
+| `SAME_FRAMING`, `LATE_PHONE`, `FLAT_CAMERA`, `notes` | Advice and facts. Keep a choice that serves the idea; do not turn the phone only to silence it |
 | `BAND_EDGE` (sequence) | In a new video set `band.layout` to `"full"` |
 | `No space left on the disk` | Another folder with `--cache-dir` |
 | A long wait | `render --draft` for a small version; `probe` for one frame |
 
-Before you deliver, look at the finished MP4, not only at the contact sheet: the first and last frame of every text, both sides of each change in the UI, and every cut. A result named in the text must be in the picture at that time.
+Before you deliver, look at `contact-sheet --key-moments` and at the finished MP4: the first and last frame of every text, both sides of each change in the UI, and every cut. A result named in the text must be in the picture at that time.
 
-`render` prints `acceptance.status`. Only `verified` means that every check ran and passed. Tell the user the status and the `reasons`.
+`render` prints `acceptance.status`. `verified` means that every automatic check passed, not that the texts are true or the ad is good. Tell the user the status and the `reasons`.

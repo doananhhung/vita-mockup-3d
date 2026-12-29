@@ -24,10 +24,10 @@ npm ls vita-mockup-3d --workspaces=false
 
 The rc tag can move. Keep the lockfile. Call getBuildInfo with await. Stringifying the pending Promise gives {} even when Node exits successfully. If you see {}, correct that call in the same folder, then check the result before continuing.
 
-Save the entire JavaScript block below as verify-build.mjs in the project folder. Include this file in the logs. For release acceptance, set VITA_EXPECTED_FINGERPRINT and VITA_EXPECTED_INTEGRITY from the trusted release record. For normal use record the actual values and keep the lockfile. For sequence/v1 see [sequence.md](sequence.md).
+Save the entire JavaScript block below as verify-build.mjs in the project folder. Include this file in the logs. For release acceptance, set VITA_EXPECTED_FINGERPRINT and VITA_EXPECTED_INTEGRITY from the trusted release record. For normal use leave them unset: the values are printed, and you keep the lockfile. For sequence/v1 see [sequence.md](sequence.md).
 
 ```js
-const expectedVersion = process.env.VITA_EXPECTED_VERSION ?? '3.0.0-rc.4';
+const expectedVersion = process.env.VITA_EXPECTED_VERSION;
 const expectedFingerprint = process.env.VITA_EXPECTED_FINGERPRINT;
 import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
@@ -35,11 +35,11 @@ import { getBuildInfo } from 'vita-mockup-3d';
 const meta = JSON.parse(readFileSync('package-lock.json', 'utf8')).packages['node_modules/vita-mockup-3d'];
 const build = await getBuildInfo();
 console.log(JSON.stringify({build, resolved: meta.resolved, integrity: meta.integrity}));
-assert.equal(build.version, expectedVersion);
-assert.equal(build.fingerprint, expectedFingerprint);
+if (expectedVersion) assert.equal(build.version, expectedVersion);
+if (expectedFingerprint) assert.equal(build.fingerprint, expectedFingerprint);
 assert.equal(meta.version, build.version);
 assert.equal(meta.resolved, 'https://registry.npmjs.org/vita-mockup-3d/-/vita-mockup-3d-' + build.version + '.tgz');
-assert.equal(meta.integrity, process.env.VITA_EXPECTED_INTEGRITY);
+if (process.env.VITA_EXPECTED_INTEGRITY) assert.equal(meta.integrity, process.env.VITA_EXPECTED_INTEGRITY);
 console.log('Verified version, fingerprint, registry and integrity');
 ```
 

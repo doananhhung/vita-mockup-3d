@@ -8,7 +8,8 @@ One JSON file for the whole video. `schema scene`, `schema shot`, `schema overla
 - `screenSegment`: `path`, `startSec`, `endSec`, `playbackRate`. A screenshot works as `path` too. `fit: "safe"` keeps controls clear of the camera and the corners.
 - Place the phone with `viewport` (`centerX`, `centerY`, `heightRatio`) and move it with `motion.preset`, or write your own path in `motion.keyframes`. Camera places and `floatAmplitude` are in metres; a phone is about 0.16 high, so a float of 0.003 is already visible.
 - Up to four phones in `devices`, each with its own recording, place, movement, blur and opacity.
-- `transitionIn`: `cut`, `crossfade`, `slide_up`, `slide_down`, `smooth_left`, `smooth_right`, `zoom_in`.
+- `transitionIn`: `cut`, `crossfade`, `slide_up`, `slide_down`, `smooth_left`, `smooth_right`, `zoom_in`. All but `cut` overlap two shots, so the video gets shorter by that time. A crossfade between two places of the phone shows two half transparent phones: cut, or let the next shot start where the last one ended.
+- `targetDurationSec` at the root holds the video to a length, to the frame.
 - `background` and `backgroundOrbs` can differ in every shot. Take colours from the product, not from habit.
 
 ## One camera move over several shots
@@ -21,6 +22,7 @@ Use the same `background`, set `motion.floatAmplitude` to 0 and let the first ke
 - Two colours in one line: put stars around the words and set the second colour: `"text": "Learn *one chord*", "accentRgb": [240, 120, 60]`.
 - Several sizes: use several overlays, such as `headline` and `subheadline`, or set `fontSizePx`.
 - Keep text off the UI it talks about. `probe` shows the boxes of both.
+- Every field stands directly in the overlay, for example `colorRgb`; there is no `style` object. On a `cta_pill`, `accentRgb` fills the button and `colorRgb` is its text.
 
 ## A close look
 

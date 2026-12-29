@@ -69,7 +69,7 @@ const PART_OF: Record<string, ApprovalPart> = {
   deviceBlurPx: "camera", deviceBlurStartSec: "camera",
   deviceId: "device", materialMode: "device",
   transitionIn: "timing", startFrame: "timing", frameCount: "timing", durationSec: "timing", outputStartFrame: "timing", shotIndex: "timing",
-  totalFrames: "timing", totalDurationSec: "timing", outputTotalFrames: "timing", outputDurationSec: "timing", beatSnappedBoundariesSec: "timing",
+  totalFrames: "timing", totalDurationSec: "timing", outputTotalFrames: "timing", outputDurationSec: "timing", targetDurationSec: "requirements", beatSnappedBoundariesSec: "timing",
   kind: "shots",
   resolution: "format", fps: "format", safeZone: "format",
   typographyPreset: "text_style",

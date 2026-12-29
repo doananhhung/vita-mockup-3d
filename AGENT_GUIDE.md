@@ -1,46 +1,54 @@
 # AGENT_GUIDE.md: Operating `vita-mockup-3d` in Vita Dream Sandbox
 
-Makes 3D phone ads from an app or website recording or screenshot, on CPU. You choose the idea, shots, camera, colours, text and sound; the package draws them and checks them. **This first page is enough to start.** Shell output may be cut at about 4,000 characters, so read further pages one at a time with `guide <topic>`.
+Makes 3D phone ads from an app or website recording or screenshot, on CPU. You are the director: idea, pictures, camera, colours, words. The package draws and measures. Shell output may be cut at 4,000 characters, so read one page per command. An edit or variation starts with `guide editing`, not here.
 
-**1. Decide the idea.** New ad: `npx vita-mockup-3d guide creative-direction`. Variation or edit: change only what was asked, see `guide editing`.
+**1. Look at the source.** `npx vita-mockup-3d analyze-app app.mp4 --out changes.png --overwrite` lists each change with its time and place. A small one can matter most.
 
-**2. Look at the source.** `npx vita-mockup-3d analyze-app app.mp4 --out changes.png` lists every change with its time and place in pixels. A small one can matter most.
+**2. Find the picture before you write JSON.** Notes for yourself; do not ask the user to approve them.
+- *Explore* three directions that differ in what the viewer **sees**, not in words or colours. Start from what only this product does, who needs it and how that feels.
+- *Choose* the one this recording can prove.
+- *Picture* the two to four images the viewer will remember, and what joins them. "It shows bus times" is a message. "No more guessing" is an idea. "The minutes left fill the frame, then shrink into the phone" is a picture. Without a picture, keep looking: a phone with a title above it, shot after shot, is a manual.
 
-**3. Write one 2.0 scene.** It does free cameras, one to four phones, own backgrounds, text, transitions, sound, rings around the real UI and cards lifted from the moving recording.
+More: `guide creative-direction`.
+
+**3. Write one 2.0 scene** that draws those pictures. `<...>` is yours to decide; `validate` refuses it as it stands.
 
 ```json
 {
-  "schemaVersion": "2.0", "purpose": "feature_demo", "resolution": { "width": 1080, "height": 1920 },
-  "background": { "type": "radial_gradient", "innerRgb": [40, 96, 120], "outerRgb": [8, 22, 34] },
+  "schemaVersion": "2.0", "purpose": "feature_demo", "targetDurationSec": "<seconds asked for, or leave out>",
+  "resolution": { "width": 1080, "height": 1920 }, "background": "<from the product>",
   "recordings": [{ "path": "app.mp4", "moments": [{ "id": "saved", "kind": "result", "startSec": 2, "rect": [60, 900, 960, 240] }] }],
-  "shots": [
-    { "id": "hook", "kind": "graphic", "durationSec": 1.2 },
-    { "id": "proof", "durationSec": 3, "viewport": { "centerX": 0.5, "centerY": 0.6, "heightRatio": 0.7 },
-      "motion": { "preset": "gentle_float" }, "screenSegment": { "path": "app.mp4", "startSec": 1 },
-      "emphasis": [{ "id": "result", "type": "ring", "region": [0.06, 0.38, 0.88, 0.11], "startSec": 1 }] }
-  ],
-  "overlays": [
-    { "id": "t1", "kind": "headline", "slot": "center", "shotId": "hook", "text": "Say *one thing*" },
-    { "id": "t2", "kind": "headline", "slot": "top_safe", "shotId": "proof", "text": "Then show it" }
-  ]
+  "shots": [{ "id": "a", "durationSec": 3, "screenSegment": { "path": "app.mp4", "startSec": 1 }, "viewport": "<place and size>", "motion": "<movement>" }],
+  "overlays": [{ "id": "t", "kind": "headline", "shotId": "a", "anchor": "<place>", "text": "<words>" }]
 }
 ```
 
-This shows the format, not a structure to copy. Fields: `schema scene`, `schema shot`, `schema overlay`, `schema audio`.
+| To | Use |
+| :--- | :--- |
+| Place the phone anywhere, or larger than the frame | `viewport`: `heightRatio` 0.15 to 1.5 |
+| Bring one part of the app close | `action`, `focusRect` |
+| Point at a control, or lift it off the screen | `emphasis`: ring, card (`guide emphasis`) |
+| Move freely; one take over several shots | `motion.keyframes` (`guide scene`) |
+| Compare, or show many states | up to four phones in `devices` |
+| Give words or colour the whole frame | `kind: "graphic"` |
+
+Fields: `schema scene`, `schema shot`, `schema overlay`, `schema audio`.
 
 **4. Check, look, render.**
 
 ```bash
 npx vita-mockup-3d validate scene.json --critique
-npx vita-mockup-3d moments scene.json --out moments.png
+npx vita-mockup-3d moments scene.json --out moments.png --overwrite
 npx vita-mockup-3d moments scene.json --confirm --save scene.v1.json
-npx vita-mockup-3d contact-sheet --scene scene.v1.json --out sheet.png
+npx vita-mockup-3d contact-sheet --scene scene.v1.json --out key.png --key-moments --overwrite
 npx vita-mockup-3d render --scene scene.v1.json --out final.mp4
 ```
 
-Look at `moments.png` before you confirm. Until then `validate` reports `RECORDING_NOT_CONFIRMED`; that is expected. `probe --scene scene.v1.json --time 2.5 --out probe.png` draws one full frame. Watch the finished MP4 before you deliver it, and deliver as many videos as were asked for.
+**Look at `key.png` as a viewer would**: does the first picture make you stay? Do words and rings name what the app shows? Does each shot add something? Is what matters large? Is it clear whose product it is? Change the scene, not only what a warning names. No warnings does not mean a good ad.
 
-**More pages:** `guide scene` (camera, layout, one take over several shots, two-colour text), `guide emphasis` (rings, cards, scrolling UI), `guide editing`, `guide troubleshooting`, `guide camera-and-shots`, `guide color-and-background`, `guide typography`, `guide audio-and-music`.
+`RECORDING_NOT_CONFIRMED` is expected until you confirm `moments.png`. `probe --scene scene.v1.json --time 2.5 --out probe.png` draws one full frame. Watch the MP4, and deliver as many videos as were asked for.
+
+**More:** `guide scene`, `guide editing`, `guide troubleshooting`, `guide camera-and-shots`, `guide color-and-background`, `guide typography`, `guide audio-and-music`.
 
 **Other formats, only when a 2.0 scene cannot do it:** [sequence](docs/sequence.md) puts filmed footage between phone shots. [showcase](docs/showcase.md) and `sequence` stay for projects already made with them.
 
@@ -110,7 +118,7 @@ For a 2.0 scene: place the phone with `viewport` or `framing`, move towards a fi
 
 `direct` and `compose` below are optional shortcuts, good for a quick first version or if the creator wants one of their storyboards. Their variants share a structure, so do not use them alone if the creator asks for different ideas.
 
-`SAME_FRAMING`, `LATE_PHONE` and `FLAT_CAMERA` from `critique` are advice on style. Keep a choice that serves the idea and say why. Fix errors, unreadable text and hidden UI in every case.
+`SAME_FRAMING`, `LATE_PHONE`, `FLAT_CAMERA`, `PHONES_OVERLAP_IN_FADE` and `EFFECT_TOO_SHORT` from `critique` are advice on style, and `notes` are only facts about the shots. Keep a choice that serves the idea and say why. Do not turn the phone just to make one go away. Fix errors, unreadable text and hidden UI in every case.
 
 ### From a recording to an ad: `direct`
 
@@ -304,7 +312,7 @@ It tries several layouts for each shot and keeps the one that `critique` has the
 
 ### Is the video finished? `acceptance`
 
-`render` prints `acceptance.status`. Only `verified` means that every check ran and passed. `unverified`: the scene does not say what it is for. `bypassed`: `--skip-critique` was used. `draft`: a preview. Tell the creator the status and its `reasons`; do not call a `bypassed` or `draft` video finished.
+`render` prints `acceptance.status`. `verified` means that every automatic check ran and passed. It does not say that a text is true of the picture or that the ad is good; look at `contact-sheet --key-moments` for that. `unverified`: the scene does not say what it is for. `bypassed`: `--skip-critique` was used. `draft`: a preview. Tell the creator the status and its `reasons`; do not call a `bypassed` or `draft` video finished.
 
 ### Shadow while the phone flies in
 
@@ -313,7 +321,8 @@ The floor shadow stays on the floor, so it looks detached from a phone that is s
 ### Time the text: `shotId`, `startSec`, `endSec`
 
 - `shotId` ties an overlay to a shot and shows it for that whole shot. This is the usual choice: one shot, one title.
-- `startSec` and `endSec` are seconds of the finished video, also when `shotId` is given.
+- `startSec` and `endSec` are seconds of the finished video, also when `shotId` is given. The times of `emphasis` count from the start of its shot.
+- A crossfade or slide overlaps two shots and makes the video shorter. If a length was asked for, set `targetDurationSec`: `validate` says how many frames are missing, and `render` stops before it draws a video of another length.
 - An overlay that lasts until the video ends stays; others fade out unless `exitAnimation` is `"none"`.
 - A title must not appear before the thing it names. Something at second `r` of the recording is on screen at `shot start + (r - segment startSec) / playbackRate`, so start the title there, or start a new shot at that moment.
 

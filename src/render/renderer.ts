@@ -24,7 +24,13 @@ import {
   sha256Hex,
   Step2Cache,
   type CachedPass1Frame,
+  type FileFingerprint,
 } from "./cache.js";
+import { findWrongDuration, timingOf, type SceneTiming } from "../director/timing.js";
+import { findKeyMoments, type KeyMoment } from "../director/key-moments.js";
+import type { RecordingEvent } from "../director/recording.js";
+import { drawSheet, type SheetCell } from "../director/sheet.js";
+import { forgetContentHashes, hashContent } from "../media/identity.js";
 import {
   compositePass2,
   computeEffectiveDeviceBlurPx,
@@ -54,7 +60,7 @@ import {
 import { renderClipSoundBed } from "../media/clip-sound.js";
 import { solveActionShot, type ActionWarning } from "../director/action.js";
 import { onCancel, throwIfCancelled, withCancel } from "../cancel.js";
-import { checkSceneMoments, findDoubtfulMoments, findRepeatedParts, findUnsaid, findTextsCrossingPhones, screenLocator, type MomentIssue, type MomentReport, type MomentScene, type MomentSighting } from "../director/moments.js";
+import { changesOf, checkSceneMoments, findDoubtfulMoments, findRepeatedParts, findUnsaid, findTextsCrossingPhones, screenLocator, type MomentIssue, type MomentReport, type MomentScene, type MomentSighting } from "../director/moments.js";
 import { prepareOutput, publishOutput } from "../media/publish.js";
 import { createLayerClips, openScreenFrames, prepareDeviceClip, type DeviceScreens, type LayerClip, type ScreenFrames } from "../media/screen.js";
 import {
@@ -754,20 +760,15 @@ async function validateAllBackgroundImages(timeline: NormalizedTimeline): Promis
 
 async function fingerprintBackgroundImages(
   timeline: NormalizedTimeline,
-): Promise<Array<{ shotIndex: number; path: string; size: number; mtimeMs: number }>> {
-  const fingerprints: Array<{ shotIndex: number; path: string; size: number; mtimeMs: number }> = [];
+): Promise<Array<{ shotIndex: number } & FileFingerprint>> {
+  const fingerprints: Array<{ shotIndex: number } & FileFingerprint> = [];
   for (const shot of timeline.shots) {
     if (shot.background.type !== "image") continue;
     const bgPath = shot.background.path;
-    const fileStat = await stat(bgPath).catch(() => {
+    const sha256 = await hashContent(bgPath).catch(() => {
       throw new Error(`Background image file not found: "${bgPath}"`);
     });
-    fingerprints.push({
-      shotIndex: shot.shotIndex,
-      path: path.resolve(bgPath),
-      size: fileStat.size,
-      mtimeMs: fileStat.mtimeMs,
-    });
+    fingerprints.push({ shotIndex: shot.shotIndex, path: path.resolve(bgPath), sha256 });
   }
   return fingerprints;
 }
@@ -1629,6 +1630,11 @@ export interface RenderContactSheetOptions {
   rows?: number;
   cellWidth?: number;
   gapPx?: number;
+  /**
+   * Instead of frames at even distances: those where a text, an effect, the app or the shot changes, with
+   * labels. Only for version 2.0 scenes; `cols` and `rows` do not apply.
+   */
+  keyMoments?: boolean;
   safeZone?: SafeZonePresetId;
   runtime?: Partial<RuntimeConfig>;
 }
@@ -1642,28 +1648,51 @@ export interface RenderContactSheetResult {
   cellWidth: number;
   cellHeight: number;
   sampledFrameIndices: number[];
+  /** With `keyMoments`: what each picture shows, in the order of the sheet. */
+  keyMoments?: KeyMoment[];
+  /** Moments there was no room for. */
+  keyMomentsLeftOut?: number;
   elapsedMs: number;
   warnings: string[];
   /** The same warnings with a stable `code`. Only for version 1.0 scenes. */
   warningDetails?: RenderWarning[];
 }
 
+/** One shot in one frame. A frame inside a crossfade has two. */
+interface SheetSample {
+  id: string;
+  shot: ResolvedShot;
+  localFrame: number;
+}
+
+interface SheetFrame {
+  frame: number;
+  shown: SheetSample;
+  /** The shot that is fading out, and how much of the new one covers it. */
+  leaving?: { sample: SheetSample; covered: number };
+}
+
+function sheetFrame(timeline: NormalizedTimeline, frame: number): SheetFrame {
+  const { shot, localFrameIndex } = locateShotForOutputFrame(timeline, frame);
+  const shown = { id: String(frame), shot, localFrame: localFrameIndex };
+  const { type, overlapFrames } = shot.transitionIn;
+  const before = timeline.shots[shot.shotIndex - 1];
+  if (type !== "crossfade" || localFrameIndex >= overlapFrames || !before) return { frame, shown };
+  const localFrame = Math.min(before.frameCount - 1, frame - before.outputStartFrame);
+  return { frame, shown, leaving: { sample: { id: `${frame}-leaving`, shot: before, localFrame }, covered: (localFrameIndex + 1) / (overlapFrames + 1) } };
+}
+
 async function decodeSampledScreenFrames(
   timeline: NormalizedTimeline,
-  sampledFrameIndices: number[],
+  samples: readonly SheetSample[],
   modelAssetsById: Map<string, LoadedModelAssets>,
   runtime: RuntimeConfig,
   warnings: string[],
   emphasis?: Map<ResolvedShot, PlacedEmphasis[]>,
 ): Promise<Map<string, DeviceScreens>> {
   const screenFrames = new Map<string, DeviceScreens>();
-  const sampledByShot = new Map<number, Array<{ globalFrame: number; localFrame: number }>>();
-  for (const globalFrame of sampledFrameIndices) {
-    const { shot, localFrameIndex } = locateShotForOutputFrame(timeline, globalFrame);
-    const list = sampledByShot.get(shot.shotIndex) ?? [];
-    list.push({ globalFrame, localFrame: localFrameIndex });
-    sampledByShot.set(shot.shotIndex, list);
-  }
+  const sampledByShot = new Map<number, SheetSample[]>();
+  for (const sample of samples) sampledByShot.set(sample.shot.shotIndex, [...(sampledByShot.get(sample.shot.shotIndex) ?? []), sample]);
   const prepareClip = createLayerClips(timeline.fps, runtime, warnings);
   for (const [shotIdx, items] of sampledByShot.entries()) {
     const shot = timeline.shots[shotIdx]!;
@@ -1676,7 +1705,7 @@ async function decodeSampledScreenFrames(
       const screen = openScreenFrames(clip, ordered.map((item) => item.localFrame));
       try {
         for (const item of ordered) {
-          screenFrames.set(`${item.globalFrame}:${dev.id}`, await screen.at(item.localFrame));
+          screenFrames.set(`${item.id}:${dev.id}`, await screen.at(item.localFrame));
         }
       } finally {
         await screen.close();
@@ -1719,24 +1748,18 @@ function blitCellToSheet(
 interface SheetCellContext {
   wasm: WasmModuleBindings;
   cellTimeline: NormalizedTimeline;
-  sampledFrameIndices: number[];
+  frames: SheetFrame[];
   modelAssetsById: Map<string, LoadedModelAssets>;
   hdrMap: Map<string, LoadedHdrAsset>;
   screenFrames: Map<string, DeviceScreens>;
   emphasis: Map<ResolvedShot, PlacedEmphasis[]>;
   overlaySession: OverlaySession;
   runtime: RuntimeConfig;
-  canvas: Uint8Array;
-  sheetW: number;
-  cols: number;
-  gapPx: number;
 }
 
 function renderSingleSheetCellRgba(
   params: SheetCellContext,
-  shot: ResolvedShot,
-  globalFrame: number,
-  localFrameIndex: number,
+  { id, shot, localFrame: localFrameIndex }: SheetSample,
   bgRgb: Buffer | undefined,
   sessionsByKey: Map<string, WasmMockupSessionHandle>,
 ): Uint8Array {
@@ -1755,7 +1778,7 @@ function renderSingleSheetCellRgba(
     sessionsByKey.set(sKey, session);
     const { cachedFrame } = renderSingleDeviceFramePass1(session, params.cellTimeline, shot, dev, localFrameIndex, params.runtime, modelAssets.meta);
     const cellParams = JSON.stringify({ anisoMaxTaps: params.runtime.anisoMaxTaps, glassReflectionIntensity: dev.glassReflectionIntensity ?? shot.glassReflectionIntensity ?? params.runtime.glassReflectionIntensity, background: layered ? { type: "transparent" } : toRustBackground(shot.background), rgbaOutput: true });
-    const scrEntry = params.screenFrames.get(`${globalFrame}:${dev.id}`);
+    const scrEntry = params.screenFrames.get(`${id}:${dev.id}`);
     let devRgba = compositePass2(params.wasm, cachedFrame, scrEntry ?? {}, layered ? undefined : bgRgb, cellParams);
     const blurPx = computeEffectiveDeviceBlurPx(dev, localFrameIndex, params.cellTimeline.fps, cellWidth, cellHeight);
     if (blurPx > 0.4) devRgba = applyOpticalBlurRgba(devRgba, cellWidth, cellHeight, blurPx);
@@ -1768,31 +1791,50 @@ function renderSingleSheetCellRgba(
   return finalRgba ?? new Uint8Array(cellWidth * cellHeight * 4);
 }
 
-async function renderContactSheetCells(params: SheetCellContext): Promise<void> {
+async function renderContactSheetCells(params: SheetCellContext, use: (rgba: Uint8Array, index: number) => void): Promise<void> {
   const { width: cellWidth, height: cellHeight } = params.cellTimeline.resolution;
   const sessionsByHdr = new Map<string, WasmMockupSessionHandle>();
   const bgCacheByShot = new Map<number, Buffer>();
   try {
-    for (let idx = 0; idx < params.sampledFrameIndices.length; idx++) {
-      const globalFrame = params.sampledFrameIndices[idx]!;
-      const { shot, localFrameIndex } = locateShotForOutputFrame(params.cellTimeline, globalFrame);
+    const draw = async (sample: SheetSample) => {
+      const { shot } = sample;
       if (shot.background.type === "image" && !bgCacheByShot.has(shot.shotIndex)) {
         bgCacheByShot.set(shot.shotIndex, await decodeBackgroundImageRgb24({ imagePath: shot.background.path, width: cellWidth, height: cellHeight, blur: shot.background.blur }));
       }
-      const cellRgba = renderSingleSheetCellRgba(params, shot, globalFrame, localFrameIndex, bgCacheByShot.get(shot.shotIndex), sessionsByHdr);
-      const overlayRgba = params.overlaySession.renderFrameRgba(globalFrame / params.cellTimeline.fps);
+      return renderSingleSheetCellRgba(params, sample, bgCacheByShot.get(shot.shotIndex), sessionsByHdr);
+    };
+    for (const [index, { frame, shown, leaving }] of params.frames.entries()) {
+      let cellRgba = await draw(shown);
+      if (leaving) {
+        const below = await draw(leaving.sample);
+        cellRgba = cellRgba.map((value, i) => Math.round(below[i]! + (value - below[i]!) * leaving.covered));
+      }
+      const overlayRgba = params.overlaySession.renderFrameRgba(frame / params.cellTimeline.fps);
       if (overlayRgba) blendRgbaOverRgba(cellRgba, overlayRgba);
-      blitCellToSheet(params.canvas, params.sheetW, cellRgba, cellWidth, cellHeight, idx % params.cols, Math.floor(idx / params.cols), params.gapPx);
+      use(cellRgba, index);
     }
   } finally {
     for (const session of sessionsByHdr.values()) session.free();
   }
 }
 
+function dropAlpha(rgba: Uint8Array): Uint8Array {
+  const rgb = new Uint8Array((rgba.length / 4) * 3);
+  for (let from = 0, to = 0; from < rgba.length; from += 4) for (let c = 0; c < 3; c++) rgb[to++] = rgba[from + c]!;
+  return rgb;
+}
+
+/** The changes of each recording the shots play. A picture has none, and a file that cannot be read is reported by the render. */
+async function changesByFile(timeline: NormalizedTimeline): Promise<Map<string, RecordingEvent[]>> {
+  const files = new Set(timeline.shots.flatMap((shot) => shot.devices.flatMap(({ screenSegment }) => (screenSegment ? [screenSegment.path] : []))));
+  return new Map(await Promise.all([...files].map(async (file) => [file, (await changesOf(file).catch(() => undefined))?.events ?? []] as const)));
+}
+
 export async function renderContactSheet(
   options: RenderContactSheetOptions,
 ): Promise<RenderContactSheetResult> {
   const single = asSingleScene(options.scene, options);
+  if (single && options.keyMoments) throw new Error('keyMoments needs a scene with schemaVersion "2.0".');
   if (single) return renderSingleContactSheet(options, single);
   const t0 = performance.now();
   const actions = await applyActions(normalizeScene(options.scene));
@@ -1803,13 +1845,16 @@ export async function renderContactSheet(
   const cols = Math.max(1, Math.min(6, Math.round(options.cols ?? 3)));
   const rows = Math.max(1, Math.min(6, Math.round(options.rows ?? 3)));
   const gapPx = Math.max(0, Math.min(32, Math.round(options.gapPx ?? 4)));
-  const cellWidth = Math.max(120, Math.round((options.cellWidth ?? 360) / 2) * 2);
+  const cellWidth = Math.max(120, Math.round((options.cellWidth ?? (options.keyMoments ? 240 : 360)) / 2) * 2);
   const cellHeight = Math.max(120, Math.round(cellWidth / (baseTimeline.resolution.width / baseTimeline.resolution.height) / 2) * 2);
   const cellTimeline: NormalizedTimeline = { ...baseTimeline, resolution: { width: cellWidth, height: cellHeight } };
   const cellCount = cols * rows;
-  const sampledFrameIndices = Array.from({ length: cellCount }, (_, idx) =>
+  const key = options.keyMoments ? findKeyMoments(baseTimeline, await changesByFile(baseTimeline)) : undefined;
+  const sampledFrameIndices = key ? key.moments.map(({ frame }) => frame) : Array.from({ length: cellCount }, (_, idx) =>
     Math.round((cellCount <= 1 ? 0.5 : idx / (cellCount - 1)) * Math.max(0, cellTimeline.outputTotalFrames - 1)),
   );
+  const frames = sampledFrameIndices.map((frame) => sheetFrame(cellTimeline, frame));
+  const samples = frames.flatMap(({ shown, leaving }) => (leaving ? [leaving.sample, shown] : [shown]));
   return publishOutput(options.outputPath, options.overwrite, sceneInputs(cellTimeline), async (tempPath) => {
   await validateOverlayAssets(cellTimeline.overlays);
   const [modelAssetsById, hdrMap, overlaySession] = await Promise.all([
@@ -1819,14 +1864,27 @@ export async function renderContactSheet(
   ]);
   const warnings: string[] = [];
   const emphasis = new Map<ResolvedShot, PlacedEmphasis[]>();
-  const screenFrames = await decodeSampledScreenFrames(cellTimeline, sampledFrameIndices, modelAssetsById, runtime, warnings, emphasis);
+  const screenFrames = await decodeSampledScreenFrames(cellTimeline, samples, modelAssetsById, runtime, warnings, emphasis);
+  const context: SheetCellContext = { wasm: loadWasmBindings(), cellTimeline, frames, modelAssetsById, hdrMap, screenFrames, emphasis, overlaySession, runtime };
+  const result = { outputPath: options.outputPath, cellWidth, cellHeight, sampledFrameIndices, ...withActionWarnings(warnings, actions.warnings), warnings: [...warnings, ...[...actions.warnings, ...content.issues].map((w) => w.message)] };
+  if (key) {
+    const cells: SheetCell[] = [];
+    await renderContactSheetCells(context, (rgba, i) => {
+      const { timeSec, shotId, why } = key.moments[i]!;
+      const note = why.length > 2 ? `${why.slice(0, 2).join(", ")} +${why.length - 2}` : why.join(", ");
+      cells.push({ label: `${i + 1}. ${timeSec.toFixed(2)} s, ${shotId}`, note, width: cellWidth, height: cellHeight, rgb: dropAlpha(rgba) });
+    });
+    const columns = Math.max(3, Math.min(8, Math.round(6 * (240 / cellWidth))));
+    const size = await drawSheet({ rows: [], cells, columns, outputPath: tempPath, overwrite: true, inputs: [] });
+    return { ...result, ...size, cols: columns, rows: Math.ceil(cells.length / columns), keyMoments: key.moments, ...(key.leftOut > 0 ? { keyMomentsLeftOut: key.leftOut } : {}), elapsedMs: performance.now() - t0 };
+  }
   const sheetW = cols * cellWidth + (cols + 1) * gapPx;
   const sheetH = rows * cellHeight + (rows + 1) * gapPx;
   const canvas = createSheetCanvas(sheetW, sheetH);
-  await renderContactSheetCells({ wasm: loadWasmBindings(), cellTimeline, sampledFrameIndices, modelAssetsById, hdrMap, screenFrames, emphasis, overlaySession, runtime, canvas, sheetW, cols, gapPx });
+  await renderContactSheetCells(context, (rgba, i) => blitCellToSheet(canvas, sheetW, rgba, cellWidth, cellHeight, i % cols, Math.floor(i / cols), gapPx));
   await encodeRgbaToPng(canvas, sheetW, sheetH, tempPath);
   await verifyOutput(tempPath, { width: sheetW, height: sheetH, frames: 1 });
-  return { outputPath: options.outputPath, width: sheetW, height: sheetH, cols, rows, cellWidth, cellHeight, sampledFrameIndices, elapsedMs: performance.now() - t0, ...withActionWarnings(warnings, actions.warnings), warnings: [...warnings, ...[...actions.warnings, ...content.issues].map((w) => w.message)] };
+  return { ...result, width: sheetW, height: sheetH, cols, rows, elapsedMs: performance.now() - t0 };
   });
 }
 
@@ -1852,6 +1910,8 @@ export interface RenderVideoOptions {
 
 export interface RenderVideoResult {
   outputPath: string;
+  /** The exact length. Not for version 1.0 scenes. */
+  timing?: SceneTiming;
   cacheKey: string;
   step2CacheKey?: string;
   step2CacheHit: boolean;
@@ -1886,7 +1946,7 @@ export interface RenderVideoResult {
 
 interface ScreenProbeResult {
   clips: Map<ResolvedDeviceLayer, LayerClip>;
-  screenClipHashes: Array<{ shotIndex: number; deviceLayerId?: string; path: string; size: number; mtimeMs: number; segment: ScreenSegmentConfig }>;
+  screenClipHashes: Array<{ shotIndex: number; deviceLayerId?: string; path: string; sha256: string; segment: ScreenSegmentConfig }>;
   inputMediaInfo?: MediaInfo;
 }
 
@@ -1905,10 +1965,10 @@ async function probeScreenClips(
       for (const segment of [dev.screenSegment, dev.coverScreenSegment]) {
         if (!segment) continue;
         const resolvedPath = path.resolve(segment.path);
-        const fileStat = await stat(resolvedPath).catch(() => {
+        const sha256 = await hashContent(resolvedPath).catch(() => {
           throw new Error(`Screen clip file not found: "${segment.path}"`);
         });
-        screenClipHashes.push({ shotIndex: shot.shotIndex, deviceLayerId: dev.id, path: resolvedPath, size: fileStat.size, mtimeMs: fileStat.mtimeMs, segment });
+        screenClipHashes.push({ shotIndex: shot.shotIndex, deviceLayerId: dev.id, path: resolvedPath, sha256, segment });
       }
       const clip = await prepareDeviceClip(prepareClip, dev, modelAssetsById.get(dev.deviceId)!.meta, shot.frameCount, clipLabel(shot, dev));
       if (!clip) continue;
@@ -2387,6 +2447,7 @@ export function renderVideo(options: RenderVideoOptions): Promise<RenderVideoRes
 }
 
 export async function renderSceneVideo(options: RenderVideoOptions, cuts?: CutPipeline): Promise<RenderVideoResult> {
+  forgetContentHashes();
   const single = asSingleScene(options.scene, options);
   if (single && options.highlights) throw new Error("highlights need a scene with schemaVersion \"2.0\"; put them in shots[].emphasis there");
   if (single) return renderSingleVideo(options, single);
@@ -2394,12 +2455,14 @@ export async function renderSceneVideo(options: RenderVideoOptions, cuts?: CutPi
   const draftMode = Boolean(options.draft);
   const actions = await applyActions(normalizeScene(options.scene));
   const content = await checkMoments(actions.timeline, options.runtime);
+  content.issues.unshift(...findWrongDuration(actions.timeline));
   if (content.issues.length > 0 && !draftMode && !options.allowContentProblems) {
     throw new Error(
       `The scene is not ready for a final video:\n${content.issues.map((issue) => `- ${issue.code}: ${issue.message} ${issue.suggestedFix}`).join("\n")}\n` +
         "Render a draft to look at it as it is.",
     );
   }
+  const timing = timingOf(actions.timeline);
   const moments = content.sightings.length > 0 ? { moments: content.sightings } : {};
   const { timeline, runtime } = applyDraftTransform(actions.timeline, resolveRuntimeConfig(options.runtime), draftMode);
   for (const id of Object.keys(options.highlights ?? {})) {
@@ -2499,13 +2562,13 @@ export async function renderSceneVideo(options: RenderVideoOptions, cuts?: CutPi
       return fromShots(false);
     });
     await publish();
-    return { ...actionDetails, ...moments, ...result };
+    return { timing, ...actionDetails, ...moments, ...result };
   }
   const step1Stats = await step1();
   const step2Timing = await runStep2EncodePipeline(pipeline);
   await verify();
   await publish();
-  return { ...actionDetails, ...moments, ...buildRenderVideoResult({
+  return { timing, ...actionDetails, ...moments, ...buildRenderVideoResult({
     outputPath: options.outputPath, primaryCacheKey, draftMode, timeline, step1Stats, step2Timing, wallStart,
     ...(screenProbe.inputMediaInfo ? { inputMediaInfo: screenProbe.inputMediaInfo } : {}), warnings,
   }) };
