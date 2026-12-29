@@ -4,10 +4,10 @@ Makes 3D phone ads from an app or website recording or screenshot, on CPU. You a
 
 **1. Look at the source.** `npx vita-mockup-3d analyze-app app.mp4 --out changes.png --overwrite` lists each change with its time and place. A small one can matter most.
 
-**2. Find the picture before you write JSON.** Notes for yourself; do not ask the user to approve them.
+**2. Find the picture before you write JSON.** Notes for yourself, not for approval.
 - *Explore* three directions that differ in what the viewer **sees**, not in words or colours. Start from what only this product does, who needs it and how that feels.
-- *Choose* the one this recording can prove.
-- *Picture* the two to four images the viewer will remember, and what joins them. "It shows bus times" is a message. "No more guessing" is an idea. "The minutes left fill the frame, then shrink into the phone" is a picture. Without a picture, keep looking: a phone with a title above it, shot after shot, is a manual.
+- *Choose* the one this recording can prove. Then pick its shots. The order of the recording is not the story: open with the result, leave parts out, or stay on one detail.
+- *Picture* the two to four images the viewer will remember, and what joins them. "It shows bus times" is a message. "No more guessing" is an idea. "The minutes left fill the frame, then shrink into the phone" is a picture. A phone with a title above it, shot after shot, is a manual.
 
 More: `guide creative-direction`.
 
@@ -44,13 +44,15 @@ npx vita-mockup-3d contact-sheet --scene scene.v1.json --out key.png --key-momen
 npx vita-mockup-3d render --scene scene.v1.json --out final.mp4
 ```
 
-**Look at `key.png` as a viewer would**: does the first picture make you stay? Do words and rings name what the app shows? Does each shot add something? Is what matters large? Is it clear whose product it is? Change the scene, not only what a warning names. No warnings does not mean a good ad.
+Draw `key.png` once, again only after a fix. Without rings, cards, close-ups or words about the app, leave out `--key-moments`.
+
+**Look at it as a viewer would**: does the first picture make you stay? Is each word true on screen when it appears? Does each shot add something? Is what matters large? Is it clear whose product it is?
 
 `RECORDING_NOT_CONFIRMED` is expected until you confirm `moments.png`. `probe --scene scene.v1.json --time 2.5 --out probe.png` draws one full frame. Watch the MP4, and deliver as many videos as were asked for.
 
 **More:** `guide scene`, `guide editing`, `guide troubleshooting`, `guide camera-and-shots`, `guide color-and-background`, `guide typography`, `guide audio-and-music`.
 
-**Other formats, only when a 2.0 scene cannot do it:** [sequence](docs/sequence.md) puts filmed footage between phone shots. [showcase](docs/showcase.md) and `sequence` stay for projects already made with them.
+**Other formats, only when a 2.0 scene cannot do it:** [sequence](docs/sequence.md) puts filmed footage between phone shots. [showcase](docs/showcase.md) and `sequence` are for projects already made with them.
 
 ## Install, versions and hand over
 
@@ -118,7 +120,7 @@ For a 2.0 scene: place the phone with `viewport` or `framing`, move towards a fi
 
 `direct` and `compose` below are optional shortcuts, good for a quick first version or if the creator wants one of their storyboards. Their variants share a structure, so do not use them alone if the creator asks for different ideas.
 
-`SAME_FRAMING`, `LATE_PHONE`, `FLAT_CAMERA`, `PHONES_OVERLAP_IN_FADE` and `EFFECT_TOO_SHORT` from `critique` are advice on style, and `notes` are only facts about the shots. Keep a choice that serves the idea and say why. Do not turn the phone just to make one go away. Fix errors, unreadable text and hidden UI in every case.
+`SAME_FRAMING`, `LATE_PHONE`, `FLAT_CAMERA`, `PHONES_OVERLAP_IN_FADE` and `EFFECT_TOO_SHORT` from `critique` are advice on style, and `notes` are only facts about the shots. `EMPHASIS_CUTS_UI`, `EMPHASIS_UI_CHANGED` and `BUTTON_ON_APP` are about what the viewer sees of the app: look at the frame they name, and fix it unless it is meant. Keep a choice that serves the idea and say why. Do not turn the phone just to make one go away. Fix errors, unreadable text and hidden UI in every case.
 
 ### From a recording to an ad: `direct`
 

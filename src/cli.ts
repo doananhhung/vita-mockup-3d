@@ -679,7 +679,7 @@ async function handleRender(rest: string[]): Promise<void> {
       ? "Undo the changes in notAllowed, or name their part in --allow if the creator wants them. For one place only write part@id, for example copy@cta."
       : "Fix critique errors above (check suggestedFix). --skip-critique renders anyway, and the result is marked as bypassed."
     : result.acceptance.status === "verified"
-      ? "Every automatic check passed. They cannot tell whether a text is true of the picture or whether the ad is good: watch the video, and look at both sides of each change with contact-sheet --key-moments, before it goes out."
+      ? "Every automatic check passed. They cannot tell whether a text is true of the picture or whether the ad is good: watch the video before it goes out, above all where a text or an effect comes and goes."
       : "This is not a finished video: see acceptance.reasons.";
   // The names of 2.3.1 and before, for programs that read them.
   const blocked = "blockedBy" in result ? { [result.blockedBy === "critique" ? "blockedByCritique" : "blockedByApproval"]: true } : {};

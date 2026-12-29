@@ -36,6 +36,7 @@ export type CritiqueIssueCode =
   | MomentIssueCode
   | "RECORDING_NOT_LISTED"
   | "TEXT_COVERS_APP"
+  | "BUTTON_ON_APP"
   | "TEXT_LEAVES_FRAME"
   | "ACTION_TEXT_TOO_SMALL"
   | "RECORDING_TOO_SMALL"
@@ -955,6 +956,35 @@ async function checkTextOnApp(params: {
   }
 }
 
+/** From this share of its area on, a button seems to be on the display. */
+const ON_DISPLAY_SHARE = 0.5;
+
+/** A button of the ad that lies on the display looks like one of the app. It is allowed, so allowScreenOverlap does not settle it. */
+function checkButtonOnApp(timeline: NormalizedTimeline, checkpoints: ProjectedCheckpoint[], measureAtTime: (timeSec: number) => MeasuredOverlayPlacement[], issues: CritiqueIssue[]): void {
+  if (!timeline.overlays.some(({ kind }) => kind === "cta_pill")) return;
+  const minBlurPx = 4 * computeReferenceScale(timeline.resolution.width, timeline.resolution.height);
+  for (const shot of timeline.shots) {
+    const own = checkpoints.filter((c) => c.shotIndex === shot.shotIndex && c.deviceLayerId);
+    if (own.length === 0) continue;
+    for (const timeSec of contrastMoments(shot, timeline, own)) {
+      const nearest = Math.min(...own.map((c) => Math.abs(c.timeSec - timeSec)));
+      const screens = own.filter((c) => Math.abs(c.timeSec - timeSec) <= nearest + 1e-6 && c.screenVisible && c.effectiveBlurPx < minBlurPx).map((c) => c.screenBbox);
+      for (const { overlay, rect } of measureAtTime(timeSec)) {
+        if (overlay.kind !== "cta_pill" || issues.some((issue) => issue.overlayId === overlay.id && issue.shotId === shot.id && (issue.code === "BUTTON_ON_APP" || issue.code === "TEXT_OVERLAPS_SCREEN"))) continue;
+        const share = Math.max(0, ...screens.map((s) =>
+          (Math.max(0, Math.min(rect.x + rect.width, s.x + s.width) - Math.max(rect.x, s.x)) * Math.max(0, Math.min(rect.y + rect.height, s.y + s.height) - Math.max(rect.y, s.y))) / Math.max(1, rect.width * rect.height)));
+        if (share < ON_DISPLAY_SHARE) continue;
+        issues.push({
+          code: "BUTTON_ON_APP", severity: "warning", shotId: shot.id, overlayId: overlay.id, timeSec: Number(timeSec.toFixed(2)),
+          measuredValue: `${Math.round(share * 100)}% of the button lies on the phone display`, threshold: `< ${ON_DISPLAY_SHARE * 100}%`,
+          message: `The button "${overlay.id}" lies on the display in shot "${shot.id}", so it looks like a button of the app.`,
+          suggestedFix: "Put it above, below or beside the phone, make the phone smaller, or give the call to action a shot without a phone.",
+        });
+      }
+    }
+  }
+}
+
 function minContrastRatio(overlay: ResolvedOverlay): number {
   return (overlay.kind === "headline" || overlay.kind === "counter") && overlay.fontSizePx >= 48 ? 3.0 : 4.5;
 }
@@ -1028,6 +1058,7 @@ export async function critiqueScene(options: CritiqueSceneOptions): Promise<Crit
   const probe = createFrameProbe(options, timeline);
   try {
     const measureAtTime = (timeSec: number) => measurer.measureAtTime(timeSec);
+    checkButtonOnApp(timeline, checkpoints, measureAtTime, issues);
     await checkTextContrast({ timeline, checkpoints, measureAtTime, probe, issues });
     await checkTextOnApp({ timeline, checkpoints, measureAtTime, probe, safeRect, issues });
   } finally {

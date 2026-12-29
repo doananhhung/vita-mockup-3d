@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.0.0-rc.10 (candidate)
+
+- `validate`, `critique` and `render` compare the recording under each ring and card. `EMPHASIS_CUTS_UI` warns when an edge of a card goes through text or a control and gives a region that cuts nothing. `EMPHASIS_UI_CHANGED` warns when the page is replaced while the effect stays, or appears after it starts, and gives the time that fits. A control that changes on its own is not reported.
+- `critique` warns with `BUTTON_ON_APP` when a `cta_pill` lies on the phone display, also with `allowScreenOverlap`.
+- The guide says to settle the idea first and then pick shots, in any order the recording can prove, and to let words appear only once the app shows what they say.
+- The default way of working looks at `contact-sheet --key-moments` once when a scene has rings, cards, close-ups or words about the app, and again only after a fix.
+
 ## 3.0.0-rc.9 (candidate)
 
 - A recording, picture or font is told apart by its SHA-256. A file replaced under its old name, size and date no longer brings back pictures of the old one, in one program or in several that share a cache. Shots cached by earlier releases are drawn once more.

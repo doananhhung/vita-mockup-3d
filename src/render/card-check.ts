@@ -3,6 +3,7 @@ import { resolveRuntimeConfig, type RuntimeConfig } from "../config.js";
 import { createLayerClips, prepareDeviceClip, type LayerClip } from "../media/screen.js";
 import type { NormalizedTimeline, ResolvedDeviceLayer, ResolvedShot } from "../scene/schema.js";
 import { createOverlayMeasurer } from "./overlay.js";
+import { cutSides, isReplaced, readGrey, uncutRegion, type Grey } from "./effect-content.js";
 import { computeEffectiveDeviceOpacity } from "./compose-frame.js";
 import { placeEmphasis, placeRing, type PlacedEmphasis } from "./emphasis.js";
 import { normalizeScene } from "../scene/schema.js";
@@ -248,6 +249,8 @@ export type EmphasisIssueCode =
   | "EMPHASIS_LOST"
   | "EMPHASIS_CUT_OFF"
   | "EMPHASIS_REPEATS_UI"
+  | "EMPHASIS_CUTS_UI"
+  | "EMPHASIS_UI_CHANGED"
   | "EMPHASIS_COVERED"
   | "EMPHASIS_UNDER_TEXT";
 export interface EmphasisIssue {
@@ -279,6 +282,77 @@ const REPEAT_SHARE = 0.35;
 /** A phone fainter than this no longer shows a second control. */
 const FAINT = 0.35;
 
+/** A page that changes this shortly before an effect is half gone is not noticed under it. */
+const STAYS_SEC = 0.1;
+/** A shorter effect is gone before a viewer has found it. */
+const LEAST_SEC = 0.5;
+
+interface ContentLook {
+  item: PlacedEmphasis;
+  clip: LayerClip;
+  /** The frames of the shot in which it is on, and those looked at closely. */
+  frames: readonly number[];
+  close: readonly number[];
+  report: (issue: Pick<EmphasisIssue, "code" | "severity" | "message" | "suggestedFix"> & { measured?: number; limit?: number }, frame: number) => void;
+}
+type Pictures = ReadonlyMap<number, Grey>;
+
+/** Reads each recording once for all effects: a file is decoded from its start every time. */
+async function lookAtContents(looks: readonly ContentLook[], fps: number): Promise<void> {
+  const byClip = new Map<string, ContentLook[]>();
+  for (const look of looks) byClip.set(look.clip.segment.path, [...(byClip.get(look.clip.segment.path) ?? []), look]);
+  for (const same of byClip.values()) {
+    const { clip } = same[0]!;
+    const indices = (framesOf: (look: ContentLook) => readonly number[]) =>
+      [...new Set(same.flatMap((look) => framesOf(look).map((frame) => look.clip.frames[frame]!.sourceIndex)))].sort((a, b) => a - b);
+    const sharp = await readGrey(clip, indices(({ item, close }) => (item.spec.type === "card" ? close : [])), "read");
+    const coarse = await readGrey(clip, indices((look) => (staysInPlace(look) ? look.frames : [])), "compare");
+    for (const look of same) lookAtContent(look, sharp, coarse, fps);
+  }
+}
+
+/** A region that moves is looked for in every picture already. */
+const staysInPlace = ({ item: { spec }, clip }: ContentLook) => !spec.follow && !spec.track && !clip.probe.timeline.still;
+
+/** Looks at the recording under an effect: letters cut by the edge of a card, and a page that is replaced while the effect stays. */
+function lookAtContent(look: ContentLook, sharp: Pictures, coarse: Pictures, fps: number): void {
+  const { item: { spec, card }, clip, frames, close, report } = look;
+  const sourceOf = (frame: number) => clip.frames[frame]!.sourceIndex;
+  const unique = (list: readonly number[]) => [...new Set(list.map(sourceOf))].sort((a, b) => a - b);
+  if (spec.type === "card" && close.length > 0) {
+    const seen = close.filter((frame) => regionAt(card, frame));
+    const cuts = seen.map((frame) => cutSides([sharp.get(sourceOf(frame))!], regionAt(card, frame)!));
+    const sides = (["left", "top", "right", "bottom"] as const).filter((side) => cuts.filter((cut) => cut.includes(side)).length > seen.length / 2);
+    if (sides.length > 0) {
+      const fixed = spec.follow || spec.track ? undefined : uncutRegion(unique(seen).map((index) => sharp.get(index)!), spec.region);
+      report({
+        code: "EMPHASIS_CUTS_UI", severity: "warning",
+        message: `the ${sides.join(" and ")} ${sides.length > 1 ? "edges go" : "edge goes"} through text or controls of the app, so the card shows them cut in half`,
+        suggestedFix: fixed ? `Try region ${JSON.stringify(fixed)}, which cuts nothing, then validate and look again.` : "Make the region end between two lines or controls.",
+      }, seen[cuts.findIndex((cut) => cut.includes(sides[0]!))]!);
+    }
+  }
+  if (!staysInPlace(look) || frames.length < 2) return;
+  const middle = frames[frames.length >> 1]!;
+  const other = (frame: number) => isReplaced(coarse.get(sourceOf(middle))!, coarse.get(sourceOf(frame))!, spec.region);
+  const after = frames.find((frame) => frame > middle && other(frame));
+  const before = frames.filter((frame) => frame < middle && other(frame)).at(-1);
+  const [from, to] = [spec.startSec + spec.easeSec / 2, spec.endSec - spec.easeSec / 2];
+  const late = after !== undefined && to - after / fps >= STAYS_SEC - 1e-6 ? after : undefined;
+  const early = before !== undefined && (before + 1) / fps - from >= STAYS_SEC - 1e-6 ? before : undefined;
+  if (late === undefined && early === undefined) return;
+  const start = early === undefined ? spec.startSec : Math.ceil(((early + 1) / fps) * 100 - 1e-6) / 100;
+  const end = late === undefined ? spec.endSec : Math.floor((late / fps) * 100 + 1e-6) / 100;
+  const change = late === undefined ? `only appears at ${seconds(start)} s of the shot, ${seconds(start - spec.startSec)} s after it starts` : `is replaced at ${seconds(end)} s of the shot, but it stays ${seconds(spec.endSec - end)} s longer`;
+  report({
+    code: "EMPHASIS_UI_CHANGED", severity: "warning", measured: Number((late === undefined ? start - spec.startSec : spec.endSec - end).toFixed(2)), limit: STAYS_SEC,
+    message: `the page it points at ${change}${late !== undefined && early !== undefined ? `, and it starts before the page is there (${seconds(start)} s)` : ""}`,
+    suggestedFix: end - start < LEAST_SEC
+      ? `That page is on for ${seconds(end - start)} s only: show it for longer (a slower or earlier part of the recording), use follow if it scrolls, or leave the effect out.`
+      : `Set ${[...(early === undefined ? [] : [`startSec ${seconds(start)}`]), ...(late === undefined ? [] : [`endSec ${seconds(end)}`])].join(" and ")}, or use follow if the page scrolls.`,
+  }, late ?? spec.startSec * fps);
+}
+
 /**
  * Looks at every ring and card of a scene in the frames in which it is shown, with the decisions of the
  * renderer and before anything is rendered. It reports all problems at once. Every tenth of a second is looked at,
@@ -307,6 +381,7 @@ let last: { key: string; partly: boolean; issues: Promise<EmphasisIssue[]> } | u
 
 async function lookAtEmphasis(timeline: NormalizedTimeline, runtime: RuntimeConfig, ready: Parameters<typeof checkEmphasis>[2] & {}): Promise<EmphasisIssue[]> {
   const issues: EmphasisIssue[] = [];
+  const contents: ContentLook[] = [];
   const { fps, resolution: { width, height } } = timeline;
   const measurer = await createOverlayMeasurer({ width, height, overlays: timeline.overlays, layoutSafeZone: timeline.safeZone });
   for (const shot of timeline.shots) {
@@ -415,6 +490,8 @@ async function lookAtEmphasis(timeline: NormalizedTimeline, runtime: RuntimeConf
             suggestedFix: "Let the card lie over its source (a larger area), use a ring, bring the camera closer with action, or fade the phone. If it is wanted, set allowDuplicate true.",
           }, repeated.frame);
         }
+        // What was drawn before has been looked at before.
+        if (shown > 0 && !ready.drawn?.has(shot)) contents.push({ item, clip, frames, close: [...close].sort((a, b) => a - b), report });
         const text = [...boxes].flatMap(([frame, { box, target }]) =>
           measurer.measureAtTime((shot.outputStartFrame + frame) / fps)
             .filter((placement) => !placement.overlay.allowScreenOverlap)
@@ -442,5 +519,6 @@ async function lookAtEmphasis(timeline: NormalizedTimeline, runtime: RuntimeConf
       check.close();
     }
   }
+  await lookAtContents(contents, fps);
   return issues;
 }

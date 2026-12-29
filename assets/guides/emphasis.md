@@ -41,6 +41,8 @@ Say when `region` is right, and give a larger patch that moves with it. A small 
 
 - `EMPHASIS_NOT_VISIBLE`, `EMPHASIS_LOST`: the target is hidden, out of the picture or not found again. The package does not guess another place. Change what the message says; `"whenHidden": "hide"` accepts the gap.
 - `EMPHASIS_REPEATS_UI`: the card and its source are both in view, so there seem to be two buttons. Use a ring, let the card lie over its source, or move the camera. If it is meant, set `allowDuplicate`.
+- `EMPHASIS_CUTS_UI`: an edge of the card goes through text or a control. It gives a region that cuts nothing.
+- `EMPHASIS_UI_CHANGED`: the page is replaced while the effect stays. It gives the time that fits. A tick or a number that changes inside the region is fine.
 - `EMPHASIS_UNDER_TEXT`, `EMPHASIS_COVERED`: something lies on it.
 
 Never point at something else because the requested target is hard to show. A ring is not a tap: do not use one to claim an action the recording does not contain.

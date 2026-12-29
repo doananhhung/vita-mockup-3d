@@ -10,7 +10,11 @@ Rồi nghĩ ba hướng khác nhau ở **thứ người xem nhìn thấy**. Đ�
 
 ## 2. Lựa chọn
 
-Chọn hướng mà nguồn chứng minh được, hợp mục tiêu và dựng được. Không bịa tính năng, số liệu, giá, ưu đãi. Loại hướng mà đổi tên và màu sang ứng dụng khác vẫn dùng được: nó chưa chạm vào điều riêng của sản phẩm.
+Chọn hướng mà nguồn chứng minh được, hợp mục tiêu và dựng được. Không bịa tính năng, số liệu, giá, ưu đãi.
+
+Có ý chính rồi mới chọn cảnh cho ý đó. Thứ tự thao tác trong clip là tư liệu, không phải kịch bản: có thể mở bằng kết quả, bỏ hẳn một đoạn, hay dành cả video cho một chi tiết. Đi đúng thứ tự clip cũng được, nếu ý tưởng cần vậy. Đảo cảnh thì không được làm sai điều app làm.
+
+Loại hướng mà đổi tên và màu sang ứng dụng khác vẫn dùng được: nó chưa chạm vào điều riêng của sản phẩm.
 
 ## 3. Hình dung
 
@@ -35,9 +39,10 @@ Xem các khung lúc chữ, hiệu ứng, màn hình hoặc cảnh thay đổi, n
 - Che chữ đi, còn thấy lợi ích không? Thứ quan trọng nhất có đủ lớn không?
 - Mỗi cảnh có thêm điều mới, hay đang kể lại cảnh trước?
 - Người chưa biết sản phẩm có biết đây là của ai không, nếu mục tiêu cần điều đó?
-- Chữ và vòng sáng có nói đúng thứ đang hiện trên màn hình không?
+- Lúc chữ hiện ra, màn hình đã cho thấy điều đó chưa? Ô chưa tích thì chưa nói là đã chọn; việc app chưa xác nhận thì không nói là đã xong.
+- Vòng sáng, thẻ có đúng chỗ và còn trọn chữ không?
 
-Chưa ổn thì quay lại bước 3 và đổi hình ảnh. Xoay máy cho hết cảnh báo không làm ý tưởng hay hơn. Sửa một, hai vòng rồi dựng.
+Chưa ổn thì quay lại bước 3 và đổi hình ảnh. Xoay máy cho hết cảnh báo không làm ý tưởng hay hơn. Xem một lần, chỉ xem lại nếu có sửa, rồi dựng.
 
 ## Khi cần nhiều video khác nhau
 
